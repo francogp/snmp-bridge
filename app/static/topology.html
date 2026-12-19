@@ -383,10 +383,20 @@
     const cams = byType("camera");
     const wifi = byType("wifi_client");
 
+    const nodeGap = 24;
+    const rowWidth = (arr, gap) => {
+      if (!arr.length) return 0;
+      return arr.reduce((sum, n) => sum + nodeSize(n).w, 0) + (arr.length - 1) * gap;
+    };
     const placeRow = (arr, y, xCenter, gap) => {
       if (!arr.length) return;
-      const total = (arr.length - 1) * gap;
-      arr.forEach((n, i) => { pos[n.id] = { x: xCenter - total / 2 + i * gap, y }; });
+      const totalW = rowWidth(arr, gap);
+      let cursor = xCenter - totalW / 2;
+      arr.forEach((n) => {
+        const w = nodeSize(n).w;
+        pos[n.id] = { x: cursor + w / 2, y };
+        cursor += w + gap;
+      });
     };
 
     // Dynamic non-overlapping 3-lane layout (left: Switch+wired+NVR cams, center: router ARP cache, right: APs+Wi-Fi)
@@ -401,23 +411,26 @@
     const camRowGap = 46;
     const camW = cams.length ? (Math.min(camCols, cams.length) - 1) * camColGap + 102 : 0;
 
-    const swGap = swNodes.length > 4 ? 156 : 168;
-    const swRowW = swNodes.length ? (swNodes.length - 1) * swGap + 156 : 156;
+    const swGap = nodeGap;
+    const swRowW = swNodes.length ? rowWidth(swNodes, swGap) : 156;
+    const hubRowW = hubKids.length ? rowWidth(hubKids, nodeGap) : 0;
+    const lastSwW = swNodes.length ? nodeSize(swNodes[swNodes.length - 1]).w : 156;
     // Extra right padding if the rightmost switch child is the NVR with a 4-col camera grid
-    const nvrExtraRight = (nvrs.length && cams.length) ? Math.max(0, camW / 2 - 78) : 0;
-    const leftWidth = Math.max(swRowW, camW, 200) + nvrExtraRight;
+    const nvrExtraRight = (nvrs.length && cams.length) ? Math.max(0, camW / 2 - lastSwW / 2) : 0;
+    const leftWidth = Math.max(swRowW, hubRowW, camW, 200) + nvrExtraRight;
 
     const arpCols = Math.max(1, Math.min(3, arpList.length || 1));
-    const colGap = 152;
+    const maxArpW = arpList.length ? Math.max(...arpList.map((n) => nodeSize(n).w)) : 132;
+    const colGap = Math.max(152, maxArpW + nodeGap);
     const rowGap = 72;
-    const arpLaneW = arpList.length ? (arpCols - 1) * colGap + 144 : 0;
+    const arpLaneW = arpList.length ? (arpCols - 1) * colGap + maxArpW : 0;
 
     const cols = 4;
     const maxWifiW = rightClients.length ? Math.max(...rightClients.map((n) => nodeSize(n).w)) : 132;
-    const wifiColGap = Math.max(colGap, maxWifiW + 18);
+    const wifiColGap = Math.max(152, maxWifiW + nodeGap);
     const rightGridCols = Math.max(1, Math.min(cols, rightClients.length || 1));
     const rightGridW = (rightGridCols - 1) * wifiColGap + maxWifiW;
-    const apsW = aps.length ? (aps.length - 1) * 320 + 156 : 156;
+    const apsW = aps.length ? rowWidth(aps, 160) : 156;
     const rightWidth = Math.max(rightGridW, apsW, 200);
 
     const SUBTREE_GAP = 80;
@@ -426,11 +439,11 @@
     const rootCenter = leftWidth + centerWidth / 2;
     const rightCenter = leftWidth + centerWidth + rightWidth / 2;
 
-    placeRow(wans, 64, rootCenter, 300);
-    placeRow(router, 190, rootCenter, 200);
+    placeRow(wans, 64, rootCenter, 150);
+    placeRow(router, 190, rootCenter, 40);
 
     if (sw.length) pos[sw[0].id] = { x: leftCenter, y: 318 };
-    placeRow(aps, 318, rightCenter, 320);
+    placeRow(aps, 318, rightCenter, 160);
 
     // Place switch children left of center lane (always strictly <= leftWidth)
     const swRowCenter = leftCenter - nvrExtraRight / 2;
@@ -451,7 +464,7 @@
       });
     }
 
-    placeRow(hubKids, Math.max(600, camBottomY + 72), swRowCenter, 152);
+    placeRow(hubKids, Math.max(600, camBottomY + 72), swRowCenter, nodeGap);
 
     // Center lane: ARP-only hosts directly under router (no crossing AP cards)
     if (arpList.length) {
@@ -475,10 +488,10 @@
       rowIdx++;
     }
 
-    const xs = Object.values(pos).map((p) => p.x);
+    const xs = nodes.filter((n) => pos[n.id]).map((n) => [pos[n.id].x - nodeSize(n).w / 2, pos[n.id].x + nodeSize(n).w / 2]).flat();
     const ys = Object.values(pos).map((p) => p.y);
-    const minX = Math.min(...xs, 0) - 100;
-    const maxX = Math.max(...xs, 1200) + 100;
+    const minX = Math.min(...xs, 0) - 60;
+    const maxX = Math.max(...xs, 1200) + 60;
     const maxY = Math.max(...ys, 620) + 70;
     if (!userMoved) {
       vb = { x: minX, y: 0, w: maxX - minX, h: maxY };

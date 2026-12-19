@@ -67,6 +67,8 @@ def parse_windows_exporter_metrics(text: str, now_ts: float | None = None) -> di
     sys_descr: str | None = None
     tz_hp_temps: list[float] = []
     tz_k_temps: list[float] = []
+    disk_size: dict[str, float] = {}
+    disk_free: dict[str, float] = {}
 
     for raw in text.splitlines():
         if not raw or raw.startswith("#"):
@@ -108,6 +110,14 @@ def parse_windows_exporter_metrics(text: str, now_ts: float | None = None) -> di
             c = val - 273.15
             if _valid_temp(c):
                 tz_k_temps.append(round(c, 1))
+        elif name in ("windows_logical_disk_size_bytes", "windows_logical_disk_free_bytes"):
+            labels = _parse_labels(label_raw)
+            vol = (labels.get("volume") or "").strip().upper()
+            if re.fullmatch(r"[A-Z]:", vol) and val >= 0:
+                if name == "windows_logical_disk_size_bytes":
+                    disk_size[vol] = val
+                else:
+                    disk_free[vol] = val
 
     mem_used_pct: float | None = None
     if mem_total and mem_total > 0 and mem_avail is not None:
@@ -125,6 +135,24 @@ def parse_windows_exporter_metrics(text: str, now_ts: float | None = None) -> di
     elif tz_k_temps:
         temp_c = max(tz_k_temps)
 
+    storage: list[dict[str, Any]] = []
+    for vol in sorted(disk_size):
+        tot = disk_size[vol]
+        free = disk_free.get(vol)
+        if tot <= 0 or free is None:
+            continue
+        free = min(tot, max(0.0, free))
+        used_pct = round(((tot - free) / tot) * 100.0, 1)
+        storage.append(
+            {
+                "name": vol,
+                "total_gb": round(tot / (1024.0**3), 2),
+                "free_gb": round(free / (1024.0**3), 2),
+                "used_pct": used_pct,
+            }
+        )
+    storage_used_pct = max((d["used_pct"] for d in storage), default=None)
+
     return {
         "idle_sec": idle_sec if has_cpu else None,
         "total_sec": total_sec if has_cpu else None,
@@ -132,6 +160,8 @@ def parse_windows_exporter_metrics(text: str, now_ts: float | None = None) -> di
         "uptime_sec": uptime_sec,
         "sys_descr": sys_descr,
         "temp_c": temp_c,
+        "storage": storage or None,
+        "storage_used_pct": storage_used_pct,
     }
 
 

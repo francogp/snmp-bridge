@@ -180,6 +180,8 @@ class BridgeState:
                         "mem_used_pct": data.get("mem_used_pct"),
                         "temp_c": data.get("temp_c"),
                         "fan_rpm": data.get("fan_rpm"),
+                        "storage": data.get("storage"),
+                        "storage_used_pct": data.get("storage_used_pct"),
                         "interfaces": interfaces,
                     }
                     self.router_online = True
@@ -528,6 +530,12 @@ class BridgeState:
                         merged["uptime_sec"] = we["uptime_sec"]
                     if we.get("sys_descr") is not None:
                         merged["sys_descr"] = we["sys_descr"]
+                    if we.get("storage") is not None:
+                        merged["storage"] = we["storage"]
+                        merged["storage_used_pct"] = we["storage_used_pct"]
+                    else:
+                        merged.pop("storage", None)
+                        merged.pop("storage_used_pct", None)
                     if we.get("temp_c") is not None and hw_txt is None:
                         merged["temp_c"] = we["temp_c"]
                     hw_inline = parse_hardware_exporter_metrics(win_txt)
@@ -694,23 +702,25 @@ class BridgeState:
 
         # Router node
         router_node_id = "router"
-        nodes.append(
-            {
-                "id": router_node_id,
-                "name": self.s.router_name,
-                "type": "router",
-                "ip": self.s.router_host,
-                "mac": None,
-                "status": "up" if self.router_online else "down",
-                "cpu_pct": self.router_metrics.get("cpu_pct"),
-                "mem_used_pct": self.router_metrics.get("mem_used_pct"),
-                "temp_c": self.router_metrics.get("temp_c"),
-                "fan_rpm": self.router_metrics.get("fan_rpm"),
-                "uptime_sec": self.router_metrics.get("uptime_sec"),
-                "source": "snmpv3",
-                "details": {"interfaces": self.router_metrics.get("interfaces", [])},
-            }
-        )
+        router_node: dict[str, Any] = {
+            "id": router_node_id,
+            "name": self.s.router_name,
+            "type": "router",
+            "ip": self.s.router_host,
+            "mac": None,
+            "status": "up" if self.router_online else "down",
+            "cpu_pct": self.router_metrics.get("cpu_pct"),
+            "mem_used_pct": self.router_metrics.get("mem_used_pct"),
+            "temp_c": self.router_metrics.get("temp_c"),
+            "fan_rpm": self.router_metrics.get("fan_rpm"),
+            "uptime_sec": self.router_metrics.get("uptime_sec"),
+            "source": "snmpv3",
+            "details": {"interfaces": self.router_metrics.get("interfaces", [])},
+        }
+        if self.router_metrics.get("storage"):
+            router_node["storage"] = self.router_metrics["storage"]
+            router_node["storage_used_pct"] = self.router_metrics.get("storage_used_pct")
+        nodes.append(router_node)
 
         # WAN nodes (auto-discovered)
         router_if_map = {it["name"]: it for it in self.router_metrics.get("interfaces", [])}
@@ -828,6 +838,9 @@ class BridgeState:
                     host_node["hdd_temp_c"] = hstats["hdd_temp_c"]
                 if hstats.get("hdd") is not None:
                     host_node["hdd"] = hstats["hdd"]
+                if hstats.get("storage"):
+                    host_node["storage"] = hstats["storage"]
+                    host_node["storage_used_pct"] = hstats.get("storage_used_pct")
                 nodes.append(host_node)
                 links.append(
                     {
@@ -893,18 +906,30 @@ class BridgeState:
             ap_id_by_name[mn["name"]] = ap_id
             if mn.get("mac"):
                 placed_macs.add(mn["mac"])
-            nodes.append(
-                {
-                    "id": ap_id,
-                    "name": mn["name"],
-                    "type": "ap",
-                    "ip": mn.get("ip"),
-                    "mac": mn.get("mac"),
-                    "status": "up" if self.wifi_online else ("stale" if self.wifi_stale else "down"),
-                    "location": mn.get("location"),
-                    "source": "easymesh" if self.wifi_online else "easymesh_stale",
-                }
-            )
+            ap_node: dict[str, Any] = {
+                "id": ap_id,
+                "name": mn["name"],
+                "type": "ap",
+                "ip": mn.get("ip"),
+                "mac": mn.get("mac"),
+                "model": mn.get("model"),
+                "firmware_version": mn.get("firmware_version"),
+                "status": "up" if self.wifi_online else ("stale" if self.wifi_stale else "down"),
+                "location": mn.get("location"),
+                "cpu_pct": mn.get("cpu_pct"),
+                "mem_used_pct": mn.get("mem_used_pct"),
+                "source": "easymesh" if self.wifi_online else "easymesh_stale",
+            }
+            ap_details: dict[str, Any] = {}
+            if mn.get("ports"):
+                ap_details["ports"] = mn["ports"]
+            if mn.get("mlo") is not None:
+                ap_details["mlo"] = mn["mlo"]
+            if mn.get("hardware_version"):
+                ap_details["hardware_version"] = mn["hardware_version"]
+            if ap_details:
+                ap_node["details"] = ap_details
+            nodes.append(ap_node)
             if mn.get("role") == "main_router" or controller_node_id is None:
                 controller_node_id = ap_id
 
@@ -1077,8 +1102,8 @@ class BridgeState:
                 ws = self.host_win_stats[ip_s]
                 if ws.get("mac") and n.get("mac") and ws["mac"] != n["mac"]:
                     continue
-                for field in ("cpu_pct", "mem_used_pct", "uptime_sec", "sys_descr", "temp_c", "hdd_temp_c", "fan_rpm"):
-                    if n.get(field) is None and ws.get(field) is not None:
+                for field in ("cpu_pct", "mem_used_pct", "uptime_sec", "sys_descr", "temp_c", "hdd_temp_c", "fan_rpm", "storage", "storage_used_pct"):
+                    if not n.get(field) and ws.get(field) is not None:
                         n[field] = ws[field]
                 src = str(n.get("source") or "")
                 if ws.get("has_win") and "win_exp" not in src:
@@ -1129,6 +1154,8 @@ class BridgeState:
             "uptime_sec": self.router_metrics.get("uptime_sec"),
             "cpu_pct": self.router_metrics.get("cpu_pct"),
             "mem_used_pct": self.router_metrics.get("mem_used_pct"),
+            "storage_used_pct": self.router_metrics.get("storage_used_pct"),
+            "storage": self.router_metrics.get("storage", []),
             "interfaces": self.router_metrics.get("interfaces", []),
         }
 

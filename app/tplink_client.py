@@ -124,11 +124,31 @@ def _filter_ghost_duplicates(clients_by_mac: dict[str, dict[str, Any]]) -> dict[
     return filtered
 
 
+def _normalize_pct(raw: Any) -> float | None:
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+        return None
+    val = float(raw)
+    if val < 0:
+        return None
+    if val <= 1.0:
+        val *= 100.0
+    if val > 100.0:
+        return None
+    return round(val, 1)
+
+
+def _apply_ap_details(node: dict[str, Any], details: dict[str, Any]) -> None:
+    for key in ("cpu_pct", "mem_used_pct", "hardware_version", "firmware_version", "ports", "mlo"):
+        if details.get(key) is not None:
+            node[key] = details[key]
+
+
 class TplinkClient:
     def __init__(self, settings: Settings) -> None:
         self.s = settings
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tplink")
         self._satellite_backoff: dict[str, float] = {}
+        self._fw_cache: dict[str, dict[str, str | None]] = {}
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -137,7 +157,56 @@ class TplinkClient:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, self._collect_sync, force)
 
-    def _fetch_node_status_devices(self, url: str, timeout: int) -> dict[str, dict[str, Any]]:
+    def _extract_ap_details(self, client: Any, status: Any, cache_key: str) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "cpu_pct": _normalize_pct(getattr(status, "cpu_usage", None)),
+            "mem_used_pct": _normalize_pct(getattr(status, "mem_usage", None)),
+        }
+        mlo_2g = getattr(status, "wifi_mlo_2g_enable", None)
+        mlo_5g = getattr(status, "wifi_mlo_5g_enable", None)
+        if mlo_2g is not None or mlo_5g is not None:
+            out["mlo"] = {"mlo_2g": bool(mlo_2g), "mlo_5g": bool(mlo_5g)}
+
+        fw = self._fw_cache.get(cache_key)
+        if fw is None and hasattr(client, "get_firmware"):
+            try:
+                fw_obj = client.get_firmware()
+                fw = {
+                    "hardware_version": str(getattr(fw_obj, "hardware_version", "") or "") or None,
+                    "firmware_version": str(getattr(fw_obj, "firmware_version", "") or "") or None,
+                }
+                self._fw_cache[cache_key] = fw
+            except Exception as e:
+                log.debug("TP-Link get_firmware skipped (%s): %s", cache_key, e)
+        if fw:
+            out.update(fw)
+
+        if hasattr(client, "get_port_status"):
+            try:
+                ports_raw = client.get_port_status() or []
+                ports: list[dict[str, Any]] = []
+                for p in ports_raw:
+                    port_num = getattr(p, "port", None)
+                    if port_num is None:
+                        continue
+                    link_up = bool(getattr(p, "link_up", False))
+                    spd = getattr(p, "negotiated_speed", None)
+                    duplex = getattr(p, "negotiated_duplex", None)
+                    ports.append(
+                        {
+                            "port": f"Port{port_num}",
+                            "status": "up" if link_up else "down",
+                            "speed_mbps": int(spd) if isinstance(spd, (int, float)) else None,
+                            "duplex": str(duplex) if duplex else None,
+                        }
+                    )
+                if ports:
+                    out["ports"] = ports
+            except Exception as e:
+                log.debug("TP-Link get_port_status skipped (%s): %s", cache_key, e)
+        return out
+
+    def _fetch_node_status_devices(self, url: str, timeout: int, cache_key: str | None = None) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
         from tplinkrouterc6u import TplinkRouterProvider
 
         client = None
@@ -148,7 +217,8 @@ class TplinkClient:
             client.authorize()
             authorized = True
             status = client.get_status()
-            return _normalize_status_devices(status)
+            ap_details = self._extract_ap_details(client, status, cache_key or url)
+            return _normalize_status_devices(status), ap_details
         finally:
             if client is not None and authorized:
                 try:
@@ -175,6 +245,7 @@ class TplinkClient:
             mesh_nodes_raw = client.get_mesh_nodes() if hasattr(client, "get_mesh_nodes") else []
             mesh_clients_raw = client.get_mesh_clients() if hasattr(client, "get_mesh_clients") else []
             status_devices = _normalize_status_devices(status)
+            ctrl_details = self._extract_ap_details(client, status, controller_ip or self.s.tplink_host)
 
             # Build mesh nodes
             nodes: list[dict[str, Any]] = []
@@ -189,19 +260,20 @@ class TplinkClient:
                 name = str(getattr(n, "name", "") or getattr(n, "model", "") or "AP")
                 if role == "main_router":
                     controller_name = name
-                nodes.append(
-                    {
-                        "name": name,
-                        "model": str(getattr(n, "model", "") or name),
-                        "role": role,
-                        "ip": None if ip in ("", "0.0.0.0") else ip,
-                        "mac": mac,
-                        "location": str(getattr(n, "location", "") or "") or None,
-                        "connect_type": getattr(n, "connect_type", None),
-                        "client_num": getattr(n, "client_num", None),
-                        "signal_level": getattr(n, "signal_level", None),
-                    }
-                )
+                node_entry: dict[str, Any] = {
+                    "name": name,
+                    "model": str(getattr(n, "model", "") or name),
+                    "role": role,
+                    "ip": None if ip in ("", "0.0.0.0") else ip,
+                    "mac": mac,
+                    "location": str(getattr(n, "location", "") or "") or None,
+                    "connect_type": getattr(n, "connect_type", None),
+                    "client_num": getattr(n, "client_num", None),
+                    "signal_level": getattr(n, "signal_level", None),
+                }
+                if role == "main_router" or (controller_ip and ip == controller_ip):
+                    _apply_ap_details(node_entry, ctrl_details)
+                nodes.append(node_entry)
 
             # Extract backhaul MACs & link speeds, assign clients to exact AP node
             backhaul_macs: set[str] = set()
@@ -295,8 +367,14 @@ class TplinkClient:
                 continue
 
             sat_url = f"http://{sat_ip_str}"
+            sat_key = node.get("mac") or sat_ip_str
             try:
-                sat_devices = self._fetch_node_status_devices(sat_url, sat_timeout)
+                res = self._fetch_node_status_devices(sat_url, sat_timeout, cache_key=sat_key)
+                if isinstance(res, tuple):
+                    sat_devices, sat_details = res
+                else:
+                    sat_devices, sat_details = res, {}
+                _apply_ap_details(node, sat_details)
                 self._satellite_backoff.pop(sat_ip_str, None)
             except Exception as e:
                 self._satellite_backoff[sat_ip_str] = now + max(self.s.tplink_backoff, 120)

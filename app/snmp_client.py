@@ -17,9 +17,11 @@ OID_SYS_UPTIME = ".1.3.6.1.2.1.1.3.0"
 OID_HR_PROCESSOR_LOAD = ".1.3.6.1.2.1.25.3.3.1.2"
 OID_HR_STORAGE_TYPE = ".1.3.6.1.2.1.25.2.3.1.2"
 OID_HR_STORAGE_DESCR = ".1.3.6.1.2.1.25.2.3.1.3"
+OID_HR_STORAGE_ALLOC_UNITS = ".1.3.6.1.2.1.25.2.3.1.4"
 OID_HR_STORAGE_SIZE = ".1.3.6.1.2.1.25.2.3.1.5"
 OID_HR_STORAGE_USED = ".1.3.6.1.2.1.25.2.3.1.6"
 OID_HR_STORAGE_RAM = ".1.3.6.1.2.1.25.2.1.2"
+OID_HR_STORAGE_FIXED_DISK = ".1.3.6.1.2.1.25.2.1.4"
 
 OID_IF_DESCR = ".1.3.6.1.2.1.2.2.1.2"
 OID_IF_PHYS_ADDR = ".1.3.6.1.2.1.2.2.1.6"
@@ -56,6 +58,121 @@ OID_QNAP_HD_TEMP = ".1.3.6.1.4.1.24681.1.3.11.1.3"      # QNAP NAS-MIB HDD temp 
 OID_QNAP_HD_MODEL = ".1.3.6.1.4.1.24681.1.3.11.1.5"     # QNAP NAS-MIB HDD model
 OID_QNAP_HD_SMART = ".1.3.6.1.4.1.24681.1.3.11.1.7"     # QNAP NAS-MIB HDD SMART ("GOOD")
 OID_QNAP_FAN_RPM = ".1.3.6.1.4.1.24681.1.3.15.1.3"      # QNAP NAS-MIB Fan speed (RPM, int)
+OID_QNAP_VOL_DESCR = ".1.3.6.1.4.1.24681.1.3.17.1.2"     # QNAP NAS-MIB Volume name
+OID_QNAP_VOL_FS = ".1.3.6.1.4.1.24681.1.3.17.1.3"        # QNAP NAS-MIB Volume FS
+OID_QNAP_VOL_TOTAL_KB = ".1.3.6.1.4.1.24681.1.3.17.1.4"  # QNAP NAS-MIB Volume total (KB, Counter64)
+OID_QNAP_VOL_FREE_KB = ".1.3.6.1.4.1.24681.1.3.17.1.5"   # QNAP NAS-MIB Volume free (KB, Counter64)
+OID_QNAP_VOL_STATUS = ".1.3.6.1.4.1.24681.1.3.17.1.6"    # QNAP NAS-MIB Volume status
+
+_SKIP_MOUNT_PREFIXES = (
+    "/run",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/tmp",
+    "/boot/efi",
+    "/var/lib/docker/",
+    "/var/lib/containerd",
+    "/snap/",
+)
+
+
+def _parse_size_kb(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    s = _unquote(raw).strip()
+    if "No Such" in s or "noSuch" in s:
+        return None
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(TB|GB|MB|KB|B)?", s, re.IGNORECASE)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = (m.group(2) or "KB").upper()
+    mult = {"B": 1.0 / 1024.0, "KB": 1.0, "MB": 1024.0, "GB": 1024.0**2, "TB": 1024.0**3}[unit]
+    return val * mult
+
+
+def _parse_hr_storage(
+    st_type: list[tuple[str, str]],
+    st_descr: list[tuple[str, str]],
+    st_units: list[tuple[str, str]],
+    st_size: list[tuple[str, str]],
+    st_used: list[tuple[str, str]],
+    *,
+    linux_mem: bool = False,
+) -> tuple[float | None, list[dict[str, Any]], float | None]:
+    descr_m = {k.rsplit(".", 1)[-1]: _unquote(v) for k, v in st_descr}
+    unit_m = {k.rsplit(".", 1)[-1]: _parse_int(v) for k, v in st_units}
+    size_m = {k.rsplit(".", 1)[-1]: _parse_int(v) for k, v in st_size}
+    used_m = {k.rsplit(".", 1)[-1]: _parse_int(v) for k, v in st_used}
+
+    # RAM extraction
+    mem_used_pct: float | None = None
+    if linux_mem:
+        phys_size = phys_used = avail_val = None
+        buf_cache = 0
+        for k, v in st_type:
+            idx = k.rsplit(".", 1)[-1]
+            dl = descr_m.get(idx, "").lower()
+            sz, us = size_m.get(idx), used_m.get(idx)
+            if dl == "physical memory" and sz and sz > 0:
+                phys_size, phys_used = sz, us
+            elif dl == "available memory":
+                avail_val = sz if (sz and sz > 0) else us
+            elif dl in ("memory buffers", "cached memory") and us is not None and us >= 0:
+                buf_cache += us
+            elif phys_size is None and v.strip() == OID_HR_STORAGE_RAM and sz and sz > 0:
+                phys_size, phys_used = sz, us
+        if phys_size and phys_size > 0:
+            if avail_val is not None and avail_val >= 0:
+                mem_used_pct = round((max(0, phys_size - avail_val) / phys_size) * 100.0, 1)
+            elif phys_used is not None and phys_used >= 0:
+                mem_used_pct = round((max(0, phys_used - buf_cache) / phys_size) * 100.0, 1)
+    else:
+        for k, v in st_type:
+            if v.strip() == OID_HR_STORAGE_RAM:
+                idx = k.rsplit(".", 1)[-1]
+                sz, us = size_m.get(idx), used_m.get(idx)
+                if sz and sz > 0 and us is not None and us >= 0:
+                    mem_used_pct = round((us / sz) * 100.0, 1)
+                break
+
+    # Fixed disk extraction (RFC 2790 int32 overflow-safe)
+    storage: list[dict[str, Any]] = []
+    seen_devs: set[tuple[int, int]] = set()
+    for k, v in st_type:
+        idx = k.rsplit(".", 1)[-1]
+        descr = descr_m.get(idx, "").strip()
+        dl = descr.lower()
+        is_fixed = v.strip() == OID_HR_STORAGE_FIXED_DISK or dl == "system disk"
+        if not is_fixed or not descr:
+            continue
+        if any(dl == p.rstrip("/") or dl.startswith(p) for p in _SKIP_MOUNT_PREFIXES):
+            continue
+        units = unit_m.get(idx)
+        sz = size_m.get(idx)
+        us = used_m.get(idx)
+        if units is None or units <= 0 or sz is None or sz <= 0 or us is None or us < 0:
+            continue
+        total_b = sz * units
+        used_b = min(total_b, us * units)
+        sig = (total_b, used_b)
+        if descr != "/" and sig in seen_devs:
+            continue
+        seen_devs.add(sig)
+        free_b = max(0, total_b - used_b)
+        used_pct = round((used_b / total_b) * 100.0, 1)
+        storage.append(
+            {
+                "name": descr,
+                "total_gb": round(total_b / (1024.0**3), 2),
+                "free_gb": round(free_b / (1024.0**3), 2),
+                "used_pct": used_pct,
+            }
+        )
+
+    storage_used_pct = max((d["used_pct"] for d in storage), default=None)
+    return mem_used_pct, storage, storage_used_pct
 
 
 def _unquote(val: str) -> str:
@@ -329,10 +446,12 @@ class SnmpClient:
         h = self.s.router_host
         d = self._v3_dir
 
-        uptime_raw, cpu_rows, st_type, st_size, st_used = await asyncio.gather(
+        uptime_raw, cpu_rows, st_type, st_descr, st_units, st_size, st_used = await asyncio.gather(
             self._get("3", d, h, OID_SYS_UPTIME, extra=["-Ot"]),
             self._walk("3", d, h, OID_HR_PROCESSOR_LOAD),
             self._walk("3", d, h, OID_HR_STORAGE_TYPE),
+            self._walk("3", d, h, OID_HR_STORAGE_DESCR),
+            self._walk("3", d, h, OID_HR_STORAGE_ALLOC_UNITS),
             self._walk("3", d, h, OID_HR_STORAGE_SIZE),
             self._walk("3", d, h, OID_HR_STORAGE_USED),
         )
@@ -341,17 +460,9 @@ class SnmpClient:
         cpu_vals = [v for _, raw in cpu_rows if (v := _parse_int(raw)) is not None]
         cpu_pct = round(sum(cpu_vals) / len(cpu_vals), 1) if cpu_vals else None
 
-        size_map = {k.rsplit(".", 1)[-1]: _parse_int(v) for k, v in st_size}
-        used_map = {k.rsplit(".", 1)[-1]: _parse_int(v) for k, v in st_used}
-        mem_used_pct: float | None = None
-        for k, v in st_type:
-            if v.strip() == OID_HR_STORAGE_RAM:
-                idx = k.rsplit(".", 1)[-1]
-                sz = size_map.get(idx)
-                us = used_map.get(idx)
-                if sz and sz > 0 and us is not None:
-                    mem_used_pct = round((us / sz) * 100.0, 1)
-                break
+        mem_used_pct, storage, storage_used_pct = _parse_hr_storage(
+            st_type, st_descr, st_units, st_size, st_used, linux_mem=False
+        )
 
         names, statuses, speeds, in_hc, out_hc = await asyncio.gather(
             self._walk("3", d, h, OID_IF_NAME),
@@ -388,7 +499,7 @@ class SnmpClient:
             )
 
         sensors = await self._probe_sensors("3", d, h)
-        return {
+        out: dict[str, Any] = {
             "uptime_sec": uptime_sec,
             "cpu_pct": cpu_pct,
             "mem_used_pct": mem_used_pct,
@@ -396,6 +507,10 @@ class SnmpClient:
             "fan_rpm": sensors["fan_rpm"],
             "interfaces": interfaces,
         }
+        if storage:
+            out["storage"] = storage
+            out["storage_used_pct"] = storage_used_pct
+        return out
 
     async def collect_router_topo(self) -> dict[str, Any]:
         assert self._v3_dir is not None
@@ -589,46 +704,28 @@ class SnmpClient:
                 cpu_pct = round(sum(cpu_vals) / len(cpu_vals), 1)
         except Exception:
             pass
+        storage: list[dict[str, Any]] = []
+        storage_used_pct: float | None = None
         try:
-            st_type, st_descr, st_size, st_used = await asyncio.gather(
+            st_type, st_descr, st_units, st_size, st_used = await asyncio.gather(
                 self._walk("3", d, host, OID_HR_STORAGE_TYPE),
                 self._walk("3", d, host, OID_HR_STORAGE_DESCR),
+                self._walk("3", d, host, OID_HR_STORAGE_ALLOC_UNITS),
                 self._walk("3", d, host, OID_HR_STORAGE_SIZE),
                 self._walk("3", d, host, OID_HR_STORAGE_USED),
             )
-            descr_map = {k.rsplit(".", 1)[-1]: _unquote(v).lower() for k, v in st_descr}
-            size_map = {k.rsplit(".", 1)[-1]: _parse_int(v) for k, v in st_size}
-            used_map = {k.rsplit(".", 1)[-1]: _parse_int(v) for k, v in st_used}
-            phys_size: int | None = None
-            phys_used: int | None = None
-            avail_val: int | None = None
-            buf_cache = 0
-            for k, v in st_type:
-                idx = k.rsplit(".", 1)[-1]
-                desc = descr_map.get(idx, "")
-                sz = size_map.get(idx)
-                us = used_map.get(idx)
-                if desc == "physical memory" and sz and sz > 0:
-                    phys_size = sz
-                    phys_used = us
-                elif desc == "available memory":
-                    avail_val = sz if (sz and sz > 0) else us
-                elif desc in ("memory buffers", "cached memory") and us is not None:
-                    buf_cache += us
-                elif phys_size is None and v.strip() == OID_HR_STORAGE_RAM and sz and sz > 0:
-                    phys_size = sz
-                    phys_used = us
-
-            if phys_size and phys_size > 0:
-                if avail_val is not None:
-                    real_used = max(0, phys_size - avail_val)
-                    mem_used_pct = round((real_used / phys_size) * 100.0, 1)
-                elif phys_used is not None:
-                    real_used = max(0, phys_used - buf_cache)
-                    mem_used_pct = round((real_used / phys_size) * 100.0, 1)
+            mem_used_pct, storage, storage_used_pct = _parse_hr_storage(
+                st_type, st_descr, st_units, st_size, st_used, linux_mem=True
+            )
         except Exception:
             pass
         sensors = await self._probe_sensors("3", d, host)
+        # Only probe QNAP volume MIB on hosts that look like QNAP (avoids wasted walks on MikroTik/SwOS/Linux)
+        if sensors.get("hdd") is not None or "ts-" in (sys_descr or "").lower() or "qnap" in (sys_descr or "").lower():
+            q_vols = await self._probe_qnap_volumes(d, host)
+            if q_vols:
+                storage = q_vols
+                storage_used_pct = max((v["used_pct"] for v in q_vols), default=None)
         out: dict[str, Any] = {
             "sys_descr": sys_descr or None,
             "uptime_sec": uptime_sec,
@@ -641,4 +738,47 @@ class SnmpClient:
             out["hdd_temp_c"] = sensors["hdd_temp_c"]
         if sensors.get("hdd") is not None:
             out["hdd"] = sensors["hdd"]
+        if storage:
+            out["storage"] = storage
+            out["storage_used_pct"] = storage_used_pct
+        return out
+
+    async def _probe_qnap_volumes(self, conf_dir: str, host: str) -> list[dict[str, Any]]:
+        async def _safe_rows(oid: str) -> list[tuple[str, str]]:
+            try:
+                return await self._walk("3", conf_dir, host, oid, use_bulk=False)
+            except Exception:
+                return []
+
+        descr_r, fs_r, total_r, free_r, status_r = await asyncio.gather(
+            _safe_rows(OID_QNAP_VOL_DESCR),
+            _safe_rows(OID_QNAP_VOL_FS),
+            _safe_rows(OID_QNAP_VOL_TOTAL_KB),
+            _safe_rows(OID_QNAP_VOL_FREE_KB),
+            _safe_rows(OID_QNAP_VOL_STATUS),
+        )
+        descr_m = {k.rsplit(".", 1)[-1]: _unquote(v) for k, v in descr_r}
+        fs_m = {k.rsplit(".", 1)[-1]: _unquote(v) for k, v in fs_r}
+        total_m = {k.rsplit(".", 1)[-1]: _parse_size_kb(v) for k, v in total_r}
+        free_m = {k.rsplit(".", 1)[-1]: _parse_size_kb(v) for k, v in free_r}
+        status_m = {k.rsplit(".", 1)[-1]: _unquote(v) for k, v in status_r}
+        out: list[dict[str, Any]] = []
+        for idx in sorted(set(descr_m) & set(total_m), key=lambda x: int(x) if x.isdigit() else 999):
+            tot_kb = total_m.get(idx)
+            free_kb = free_m.get(idx)
+            if tot_kb is None or tot_kb <= 0 or free_kb is None or free_kb < 0:
+                continue
+            free_kb = min(tot_kb, free_kb)
+            used_pct = round(((tot_kb - free_kb) / tot_kb) * 100.0, 1)
+            item: dict[str, Any] = {
+                "name": descr_m.get(idx) or f"Volume {idx}",
+                "total_gb": round(tot_kb / (1024.0**2), 2),
+                "free_gb": round(free_kb / (1024.0**2), 2),
+                "used_pct": used_pct,
+            }
+            if fs_m.get(idx):
+                item["fs"] = fs_m[idx]
+            if status_m.get(idx):
+                item["status"] = status_m[idx]
+            out.append(item)
         return out

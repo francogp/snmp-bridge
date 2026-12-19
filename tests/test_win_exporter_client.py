@@ -83,6 +83,13 @@ windows_os_info{build_number="26300",product="Windows 11 Pro",version="10.0.2630
 windows_thermalzone_high_precision_temperature{object_instance="\\_TZ.THRM"} 3432
 windows_thermalzone_temperature_kelvin{object_instance="\\_TZ.THRM"} 343
 windows_thermalzone_temperature_kelvin{object_instance="\\_TZ.BOGUS"} 0
+windows_logical_disk_size_bytes{volume="C:"} 107374182400
+windows_logical_disk_free_bytes{volume="C:"} 53687091200
+windows_logical_disk_size_bytes{volume="HarddiskVolume2"} 205520896
+windows_logical_disk_free_bytes{volume="HarddiskVolume2"} 135266304
+windows_logical_disk_size_bytes{volume="E:"} 0
+windows_logical_disk_free_bytes{volume="E:"} 0
+windows_logical_disk_size_bytes{volume="F:"} 1000000
 """
 
 SAMPLE_HW_EXP = """# TYPE hardware_cpu_temperature_cpu_package gauge
@@ -107,6 +114,8 @@ class TestWinExporterClient(unittest.TestCase):
         self.assertEqual(p["uptime_sec"], 360)
         self.assertEqual(p["sys_descr"], "Windows 11 Pro (10.0.26300)")
         self.assertEqual(p["temp_c"], 70.1)
+        self.assertEqual(p["storage_used_pct"], 50.0)
+        self.assertEqual(p["storage"], [{"name": "C:", "total_gb": 100.0, "free_gb": 50.0, "used_pct": 50.0}])
 
         self.assertIsNone(compute_cpu_delta_pct(None, 800.0, 1000.0))
         self.assertEqual(compute_cpu_delta_pct((800.0, 1000.0), 875.0, 1100.0), 25.0)

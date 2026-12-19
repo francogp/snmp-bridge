@@ -298,6 +298,13 @@
     return "#16a34a";
   }
 
+  function fmtGb(gb) {
+    if (gb == null || Number.isNaN(gb)) return "-";
+    if (gb >= 1024) return `${(gb / 1024).toFixed(1)} TB`;
+    if (gb < 1) return `${Math.round(gb * 1024)} MB`;
+    return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1)} GB`;
+  }
+
   function gaugeColorPct(v, warn, crit) {
     if (v >= crit) return "#ef4444";
     if (v >= warn) return "#f59e0b";
@@ -305,7 +312,7 @@
   }
 
   function nodeGauges(n) {
-    if (n.type === "wan" || n.type === "camera" || n.type === "ap") return [];
+    if (n.type === "wan" || n.type === "camera") return [];
     const g = [];
     if (n.cpu_pct != null) {
       g.push({
@@ -342,6 +349,14 @@
         color: gaugeColorPct(ht, 48, 55),
       });
     }
+    if (n.storage_used_pct != null && n.type !== "nvr") {
+      g.push({
+        label: "DSK",
+        pct: Math.max(2, Math.min(100, n.storage_used_pct)),
+        text: `${Math.round(n.storage_used_pct)}%`,
+        color: gaugeColorPct(n.storage_used_pct, 80, 90),
+      });
+    }
     return g;
   }
 
@@ -353,6 +368,7 @@
       if (n.ports_total) parts.push(`${n.ports_up ?? 0}/${n.ports_total} UP`);
       if (n.uptime_sec != null) parts.push(`up ${fmtUptime(n.uptime_sec)}`);
     }
+    if (n.type === "ap" && n.location) parts.push(n.location);
     if (n.type === "nvr" && n.cameras_total != null) parts.push(`${n.cameras_online ?? 0}/${n.cameras_total} cam`);
     if (n.type === "wifi_client") {
       if (n.band && n.band !== "unknown") parts.push(n.band);
@@ -631,6 +647,14 @@
     }
     if (n.uptime_sec != null) push("Uptime", fmtUptime(n.uptime_sec), false);
     if (n.ports_total != null) push("Puertos", `${n.ports_up ?? 0}/${n.ports_total} UP`, false);
+    if (n.storage_used_pct != null && n.type !== "nvr") {
+      const totalFree = (n.storage || []).reduce((s, d) => s + (d.free_gb || 0), 0);
+      const extra = (n.storage && n.storage.length) ? ` · ${fmtGb(totalFree)} libres` : "";
+      push("Disco", `${n.storage_used_pct}% usado${extra}`, n.storage_used_pct >= 80);
+    }
+    if (n.details?.mlo) {
+      push("MLO", `2.4G ${n.details.mlo.mlo_2g ? "ON" : "OFF"} · 5G ${n.details.mlo.mlo_5g ? "ON" : "OFF"}`, false);
+    }
     if (n.sys_descr) push("OS", n.sys_descr, false);
     const alerts = getNodeAlerts(n);
     if (alerts.length) push("Alertas", alerts.map((a) => `${a.emoji} ${a.label}`).join(" · "), true);
@@ -696,6 +720,10 @@
     if (n.temp_c != null) {
       if (n.temp_c >= 75) alerts.push({ emoji: "🥵", level: "crit", label: `Temp ${n.temp_c}°C` });
       else if (n.temp_c >= 65) alerts.push({ emoji: "🌡️", level: "warn", label: `Temp ${n.temp_c}°C` });
+    }
+    if (n.storage_used_pct != null && n.type !== "nvr") {
+      if (n.storage_used_pct >= 90) alerts.push({ emoji: "💾", level: "crit", label: `Disco ${n.storage_used_pct}%` });
+      else if (n.storage_used_pct >= 80) alerts.push({ emoji: "💾", level: "warn", label: `Disco ${n.storage_used_pct}%` });
     }
     if (n.type === "wifi_client" && n.rssi != null && n.rssi <= -80) {
       alerts.push({ emoji: "📉", level: "warn", label: `Senal debil (${n.rssi} dBm)` });
@@ -1033,6 +1061,45 @@
         tdSt.appendChild(hEl("span", `badge ${it.status === "up" ? "up" : "down"}`, it.status));
         tr.appendChild(tdSt);
         tr.appendChild(hEl("td", "", (it.rx_mbps != null || it.tx_mbps != null) ? `${it.rx_mbps ?? 0}/${it.tx_mbps ?? 0}` : "-"));
+        tbl.appendChild(tr);
+      }
+      detailPanel.appendChild(tbl);
+    } else if (n.type === "ap" && n.details?.ports?.length) {
+      detailPanel.appendChild(hEl("div", "dp-sec", "Puertos Ethernet"));
+      const tbl = hEl("table", "dp-table");
+      const hr = hEl("tr");
+      ["Puerto", "Estado", "Vel.", "Duplex"].forEach((t) => hr.appendChild(hEl("th", "", t)));
+      tbl.appendChild(hr);
+      for (const p of n.details.ports) {
+        const tr = hEl("tr");
+        tr.appendChild(hEl("td", "", p.port));
+        const tdSt = hEl("td");
+        const isSlow = p.status === "up" && p.speed_mbps != null && p.speed_mbps < 1000;
+        const cls = p.status === "up" ? (isSlow ? "drop" : "up") : "down";
+        tdSt.appendChild(hEl("span", `badge ${cls}`, p.status));
+        tr.appendChild(tdSt);
+        tr.appendChild(hEl("td", "", p.speed_mbps ? `${p.speed_mbps}M` : "-"));
+        tr.appendChild(hEl("td", "", p.duplex || "-"));
+        tbl.appendChild(tr);
+      }
+      detailPanel.appendChild(tbl);
+    }
+
+    if (n.storage && n.storage.length) {
+      detailPanel.appendChild(hEl("div", "dp-sec", "Almacenamiento"));
+      const tbl = hEl("table", "dp-table");
+      const hr = hEl("tr");
+      ["Volumen", "Libre / Total", "%"].forEach((t) => hr.appendChild(hEl("th", "", t)));
+      tbl.appendChild(hr);
+      for (const d of n.storage) {
+        const tr = hEl("tr");
+        const label = d.fs ? `${d.name} (${d.fs})` : d.name;
+        tr.appendChild(hEl("td", "", label.length > 26 ? `${label.slice(0, 25)}…` : label));
+        tr.appendChild(hEl("td", "", `${fmtGb(d.free_gb)} / ${fmtGb(d.total_gb)}`));
+        const tdP = hEl("td");
+        const cls = d.used_pct >= 90 ? "err" : (d.used_pct >= 80 ? "drop" : "up");
+        tdP.appendChild(hEl("span", `badge ${cls}`, `${d.used_pct}%`));
+        tr.appendChild(tdP);
         tbl.appendChild(tr);
       }
       detailPanel.appendChild(tbl);

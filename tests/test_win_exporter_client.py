@@ -80,6 +80,9 @@ windows_memory_available_bytes 8.0e+09
 windows_memory_physical_total_bytes 1.6e+10
 windows_system_boot_time_timestamp 1000
 windows_os_info{build_number="26300",product="Windows 11 Pro",version="10.0.26300"} 1
+windows_thermalzone_high_precision_temperature{object_instance="\\_TZ.THRM"} 3432
+windows_thermalzone_temperature_kelvin{object_instance="\\_TZ.THRM"} 343
+windows_thermalzone_temperature_kelvin{object_instance="\\_TZ.BOGUS"} 0
 """
 
 SAMPLE_HW_EXP = """# TYPE hardware_cpu_temperature_cpu_package gauge
@@ -103,6 +106,7 @@ class TestWinExporterClient(unittest.TestCase):
         self.assertEqual(p["mem_used_pct"], 50.0)
         self.assertEqual(p["uptime_sec"], 360)
         self.assertEqual(p["sys_descr"], "Windows 11 Pro (10.0.26300)")
+        self.assertEqual(p["temp_c"], 70.1)
 
         self.assertIsNone(compute_cpu_delta_pct(None, 800.0, 1000.0))
         self.assertEqual(compute_cpu_delta_pct((800.0, 1000.0), 875.0, 1100.0), 25.0)

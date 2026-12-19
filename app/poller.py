@@ -528,6 +528,8 @@ class BridgeState:
                         merged["uptime_sec"] = we["uptime_sec"]
                     if we.get("sys_descr") is not None:
                         merged["sys_descr"] = we["sys_descr"]
+                    if we.get("temp_c") is not None and hw_txt is None:
+                        merged["temp_c"] = we["temp_c"]
                     hw_inline = parse_hardware_exporter_metrics(win_txt)
                     if hw_inline.get("temp_c") is not None and hw_txt is None:
                         merged["temp_c"] = hw_inline["temp_c"]

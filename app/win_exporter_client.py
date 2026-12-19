@@ -65,6 +65,8 @@ def parse_windows_exporter_metrics(text: str, now_ts: float | None = None) -> di
     mem_avail: float | None = None
     boot_ts: float | None = None
     sys_descr: str | None = None
+    tz_hp_temps: list[float] = []
+    tz_k_temps: list[float] = []
 
     for raw in text.splitlines():
         if not raw or raw.startswith("#"):
@@ -98,6 +100,14 @@ def parse_windows_exporter_metrics(text: str, now_ts: float | None = None) -> di
                 sys_descr = f"{prod} ({ver})"
             elif prod:
                 sys_descr = prod
+        elif name == "windows_thermalzone_high_precision_temperature":
+            c = (val / 10.0) - 273.15
+            if _valid_temp(c):
+                tz_hp_temps.append(round(c, 1))
+        elif name == "windows_thermalzone_temperature_kelvin":
+            c = val - 273.15
+            if _valid_temp(c):
+                tz_k_temps.append(round(c, 1))
 
     mem_used_pct: float | None = None
     if mem_total and mem_total > 0 and mem_avail is not None:
@@ -109,12 +119,19 @@ def parse_windows_exporter_metrics(text: str, now_ts: float | None = None) -> di
     if boot_ts is not None and 0 < boot_ts <= ref_ts:
         uptime_sec = int(ref_ts - boot_ts)
 
+    temp_c: float | None = None
+    if tz_hp_temps:
+        temp_c = max(tz_hp_temps)
+    elif tz_k_temps:
+        temp_c = max(tz_k_temps)
+
     return {
         "idle_sec": idle_sec if has_cpu else None,
         "total_sec": total_sec if has_cpu else None,
         "mem_used_pct": mem_used_pct,
         "uptime_sec": uptime_sec,
         "sys_descr": sys_descr,
+        "temp_c": temp_c,
     }
 
 

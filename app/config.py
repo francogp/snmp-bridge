@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+from dataclasses import dataclass
+
+PLACEHOLDER_KEYS = {"", "<generar-token-hex-32-obligatorio>", "change-me", "changeme"}
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _int(name: str, default: int, min_val: int = 1) -> int:
+    raw = os.getenv(name)
+    val = int(raw.strip()) if raw and raw.strip() else default
+    if val < min_val:
+        raise ValueError(f"{name} must be >= {min_val}, got {val}")
+    return val
+
+
+def _str(name: str, default: str = "") -> str:
+    raw = os.getenv(name)
+    return raw.strip() if raw is not None else default
+
+
+def normalize_mac(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    s = raw.strip().strip('"')
+    if s.startswith("Hex-STRING:"):
+        s = s[len("Hex-STRING:"):].strip()
+    hex_chars = re.sub(r"[^0-9A-Fa-f]", "", s)
+    if len(hex_chars) != 12:
+        return None
+    if hex_chars == "000000000000":
+        return None
+    return ":".join(hex_chars[i : i + 2].upper() for i in range(0, 12, 2))
+
+
+@dataclass(frozen=True)
+class Settings:
+    bind_host: str
+    port: int
+    api_key: str
+    lan_cidr: ipaddress.IPv4Network | ipaddress.IPv6Network
+    allowed_cidrs: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
+    frame_ancestors: str
+    rdns_enabled: bool
+    log_level: str
+
+    snmp_metrics_interval: int
+    snmp_topo_interval: int
+    tplink_poll_interval: int
+    topology_ui_refresh: int
+
+    snmp_timeout: int
+    snmp_retries: int
+    snmp_bulk_max_rep: int
+    switch_use_getbulk: bool
+
+    db_path: str
+    retention_days: int
+    db_cleanup_interval: int
+
+    router_enabled: bool
+    router_name: str
+    router_host: str
+    router_snmp_user: str
+    router_snmp_auth_proto: str
+    router_snmp_auth_pass: str
+    router_snmp_priv_proto: str
+    router_snmp_priv_pass: str
+
+    switch_enabled: bool
+    switch_name: str
+    switch_host: str
+    switch_snmp_community: str
+
+    tplink_enabled: bool
+    tplink_host: str
+    tplink_password: str
+    tplink_timeout: int
+    tplink_backoff: int
+    tplink_stale_ttl: int
+
+
+def load_settings() -> Settings:
+    api_key = _str("BRIDGE_API_KEY")
+    if api_key.lower() in PLACEHOLDER_KEYS:
+        raise RuntimeError("BRIDGE_API_KEY must be set to a strong non-placeholder value in .env")
+
+    raw_cidrs = _str("ALLOWED_CIDRS", "192.168.88.0/24,192.168.100.0/24,127.0.0.1/32")
+    cidrs = tuple(
+        ipaddress.ip_network(item.strip(), strict=False)
+        for item in raw_cidrs.split(",")
+        if item.strip()
+    )
+
+    router_enabled = _bool("ROUTER_ENABLED", True)
+    router_snmp_user = _str("ROUTER_SNMP_USER")
+    router_snmp_auth_pass = _str("ROUTER_SNMP_AUTH_PASS")
+    router_snmp_priv_pass = _str("ROUTER_SNMP_PRIV_PASS")
+    if router_enabled and not (router_snmp_user and router_snmp_auth_pass and router_snmp_priv_pass):
+        raise RuntimeError("ROUTER_ENABLED=true requires ROUTER_SNMP_USER, ROUTER_SNMP_AUTH_PASS, ROUTER_SNMP_PRIV_PASS")
+
+    switch_enabled = _bool("SWITCH_ENABLED", True)
+    switch_snmp_community = _str("SWITCH_SNMP_COMMUNITY")
+    if switch_enabled and not switch_snmp_community:
+        raise RuntimeError("SWITCH_ENABLED=true requires SWITCH_SNMP_COMMUNITY")
+
+    tplink_enabled = _bool("TPLINK_ENABLED", True)
+    tplink_password = _str("TPLINK_PASSWORD")
+    if tplink_enabled and not tplink_password:
+        raise RuntimeError("TPLINK_ENABLED=true requires TPLINK_PASSWORD")
+
+    return Settings(
+        bind_host=_str("BRIDGE_BIND_HOST", "127.0.0.1"),
+        port=_int("BRIDGE_PORT", 8010, min_val=1),
+        api_key=api_key,
+        lan_cidr=ipaddress.ip_network(_str("LAN_CIDR", "192.168.1.0/24"), strict=False),
+        allowed_cidrs=cidrs,
+        frame_ancestors=_str("FRAME_ANCESTORS", "http://127.0.0.1:8080"),
+        rdns_enabled=_bool("RDNS_ENABLED", False),
+        log_level=_str("LOG_LEVEL", "INFO").upper(),
+        snmp_metrics_interval=_int("SNMP_METRICS_INTERVAL_SECONDS", 30, min_val=5),
+        snmp_topo_interval=_int("SNMP_TOPO_INTERVAL_SECONDS", 180, min_val=30),
+        tplink_poll_interval=_int("TPLINK_POLL_INTERVAL_SECONDS", 60, min_val=15),
+        topology_ui_refresh=_int("TOPOLOGY_UI_REFRESH_SECONDS", 30, min_val=5),
+        snmp_timeout=_int("SNMP_TIMEOUT_SECONDS", 5, min_val=1),
+        snmp_retries=_int("SNMP_RETRIES", 1, min_val=0),
+        snmp_bulk_max_rep=_int("SNMP_BULK_MAX_REPETITIONS", 15, min_val=1),
+        switch_use_getbulk=_bool("SWITCH_USE_GETBULK", True),
+        db_path=_str("DB_PATH", "/app/data/metrics.db"),
+        retention_days=_int("RETENTION_DAYS", 7, min_val=1),
+        db_cleanup_interval=_int("DB_CLEANUP_INTERVAL_SECONDS", 3600, min_val=60),
+        router_enabled=router_enabled,
+        router_name=_str("ROUTER_NAME", "Router"),
+        router_host=_str("ROUTER_HOST", "192.168.1.1"),
+        router_snmp_user=router_snmp_user,
+        router_snmp_auth_proto=_str("ROUTER_SNMP_AUTH_PROTO", "SHA"),
+        router_snmp_auth_pass=router_snmp_auth_pass,
+        router_snmp_priv_proto=_str("ROUTER_SNMP_PRIV_PROTO", "AES"),
+        router_snmp_priv_pass=router_snmp_priv_pass,
+        switch_enabled=switch_enabled,
+        switch_name=_str("SWITCH_NAME", "Switch"),
+        switch_host=_str("SWITCH_HOST", "192.168.1.2"),
+        switch_snmp_community=switch_snmp_community,
+        tplink_enabled=tplink_enabled,
+        tplink_host=_str("TPLINK_HOST", "http://192.168.88.32"),
+        tplink_password=tplink_password,
+        tplink_timeout=_int("TPLINK_TIMEOUT_SECONDS", 10, min_val=2),
+        tplink_backoff=_int("TPLINK_BACKOFF_SECONDS", 120, min_val=10),
+        tplink_stale_ttl=_int("TPLINK_STALE_TTL_SECONDS", 300, min_val=30),
+    )

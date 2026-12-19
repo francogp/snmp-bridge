@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topologia de Red - Homelab</title>
+<style>
+  :root {
+    --bg: #18181b;
+    --panel: #232329;
+    --border: #32323b;
+    --text: #e4e4e7;
+    --muted: #a1a1aa;
+    --green: #22c55e;
+    --red: #ef4444;
+    --blue: #3b82f6;
+    --amber: #f59e0b;
+    --purple: #a855f7;
+    --gray: #52525b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  body.embed header { padding: 4px 10px; }
+  body.embed .title-wrap { display: none; }
+  .title-wrap { font-weight: 600; font-size: 14px; }
+  .tabs { display: flex; gap: 6px; }
+  .btn {
+    background: #2e2e36;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .btn.active { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+  .status-row { display: flex; gap: 10px; font-size: 11px; color: var(--muted); align-items: center; flex-wrap: wrap; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; background: var(--gray); }
+  .dot.up { background: var(--green); }
+  .dot.stale { background: var(--amber); }
+  .dot.down { background: var(--red); }
+  main { flex: 1; position: relative; overflow: hidden; }
+  #topo-view, #hist-view { width: 100%; height: 100%; }
+  #hist-view { display: none; padding: 14px; overflow-y: auto; }
+  svg { width: 100%; height: 100%; display: block; cursor: grab; }
+  svg:active { cursor: grabbing; }
+  #tooltip {
+    position: fixed;
+    pointer-events: none;
+    background: rgba(24, 24, 27, 0.96);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11px;
+    line-height: 1.45;
+    max-width: 280px;
+    display: none;
+    z-index: 20;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+  .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .chart-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .chart-card h3 { font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+  .chart-svg { width: 100%; height: 130px; display: block; }
+  .legend { font-size: 11px; color: var(--muted); margin-top: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title-wrap">Topologia de Red (SNMP + EasyMesh)</div>
+  <div class="tabs">
+    <button class="btn active" id="tab-topo">Topologia</button>
+    <button class="btn" id="tab-hist">Historico 24h</button>
+  </div>
+  <div class="status-row" id="status-bar"></div>
+</header>
+<main>
+  <div id="topo-view"><svg id="graph" viewBox="0 0 1320 760"></svg></div>
+  <div id="hist-view"><div class="chart-grid" id="charts"></div></div>
+</main>
+<div id="tooltip"></div>
+
+<script>
+(() => {
+  const REFRESH_MS = Math.max(5, Number("__UI_REFRESH_SECONDS__") || 30) * 1000;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("embed") === "1") document.body.classList.add("embed");
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const graph = document.getElementById("graph");
+  const tooltip = document.getElementById("tooltip");
+  const statusBar = document.getElementById("status-bar");
+  const chartsEl = document.getElementById("charts");
+
+  let lastEtag = null;
+  let lastData = null;
+  let userMoved = false;
+  let vb = { x: 0, y: 0, w: 1320, h: 760 };
+  let dragging = null;
+
+  function applyVb() {
+    graph.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  }
+  graph.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    userMoved = true;
+    const scale = e.deltaY > 0 ? 1.12 : 0.89;
+    vb.w = Math.min(3600, Math.max(360, vb.w * scale));
+    vb.h = Math.min(2400, Math.max(220, vb.h * scale));
+    applyVb();
+  }, { passive: false });
+  graph.addEventListener("mousedown", (e) => {
+    dragging = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y };
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    userMoved = true;
+    const rect = graph.getBoundingClientRect();
+    vb.x = dragging.vx - (e.clientX - dragging.x) * (vb.w / rect.width);
+    vb.y = dragging.vy - (e.clientY - dragging.y) * (vb.h / rect.height);
+    applyVb();
+  });
+  window.addEventListener("mouseup", () => { dragging = null; });
+
+  function el(tag, attrs = {}, text = null) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    if (text !== null) node.textContent = text;
+    return node;
+  }
+
+  function hEl(tag, cls = "", text = null) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== null) node.textContent = text;
+    return node;
+  }
+
+  function drawPill(parent, x, y, textOrLines, borderColor = "#32323b", textColor = "#d4d4d8", fontSize = 9.5) {
+    const lines = Array.isArray(textOrLines) ? textOrLines.filter(Boolean) : [textOrLines];
+    if (!lines.length) return;
+    const maxLen = Math.max(...lines.map((ln) => ln.length));
+    const approxW = Math.max(42, maxLen * (fontSize * 0.62) + 14);
+    const lineH = fontSize + 3.5;
+    const h = lines.length * lineH + 5;
+    parent.appendChild(el("rect", {
+      x: x - approxW / 2, y: y - h / 2, width: approxW, height: h, rx: 5,
+      fill: "#18181b", stroke: borderColor, "stroke-width": 1, "fill-opacity": 0.96
+    }));
+    const startY = y - ((lines.length - 1) * lineH) / 2 + fontSize * 0.34;
+    lines.forEach((ln, i) => {
+      parent.appendChild(el("text", {
+        x, y: startY + i * lineH, fill: i === 0 ? textColor : "#a1a1aa", "font-size": fontSize, "text-anchor": "middle"
+      }, ln));
+    });
+  }
+
+  function renderStatus(collectors) {
+    statusBar.textContent = "";
+    if (!collectors) return;
+    const items = [
+      ["Router", collectors.router?.online ? "up" : "down", collectors.router?.age_seconds],
+      ["Switch", collectors.switch?.online ? "up" : "down", collectors.switch?.age_seconds],
+      ["Wi-Fi", collectors.wifi?.online ? "up" : (collectors.wifi?.stale ? "stale" : "down"), collectors.wifi?.age_seconds],
+    ];
+    for (const [name, st, age] of items) {
+      const span = hEl("span");
+      span.appendChild(hEl("span", `dot ${st}`));
+      span.appendChild(document.createTextNode(age != null ? `${name} (${age}s)` : name));
+      statusBar.appendChild(span);
+    }
+  }
+
+  function nodeColor(n) {
+    if (n.type === "wan") return "#0ea5e9";
+    if (n.type === "router") return "#2563eb";
+    if (n.type === "switch") return "#7c3aed";
+    if (n.type === "ap") return "#d97706";
+    if (n.type === "hub") return "#475569";
+    if (n.type === "wifi_client") {
+      if (n.band === "5G") return "#3b82f6";
+      if (n.band === "2.4G") return "#f59e0b";
+      return "#16a34a";
+    }
+    return "#16a34a";
+  }
+
+  function nodeSize(n) {
+    if (n.type === "router" || n.type === "switch" || n.type === "ap") return { w: 156, h: 48 };
+    if (n.type === "wan") return { w: 146, h: 42 };
+    return { w: 132, h: 46 };
+  }
+
+  function shortPortLabel(lbl) {
+    if (!lbl) return "";
+    // "Port2 (FRANCO-NAS)" -> "Port2" (full name is already inside the device card)
+    const m = String(lbl).match(/^(Port\d+|SFP\d+)/i);
+    return m ? m[1] : lbl;
+  }
+
+  function layout(nodes, links) {
+    const pos = {};
+    const byType = (t) => nodes.filter((n) => n.type === t);
+    const wans = byType("wan");
+    const router = byType("router");
+    const sw = byType("switch");
+    const aps = byType("ap");
+    const hubs = byType("hub");
+    const hosts = nodes.filter((n) => n.type === "host");
+    const wifi = byType("wifi_client");
+
+    const placeRow = (arr, y, xCenter, gap) => {
+      if (!arr.length) return;
+      const total = (arr.length - 1) * gap;
+      arr.forEach((n, i) => { pos[n.id] = { x: xCenter - total / 2 + i * gap, y }; });
+    };
+
+    placeRow(wans, 64, 650, 300);
+    placeRow(router, 190, 650, 200);
+
+    // Switch on left, APs on right with generous gap for backhaul pill
+    const swCenter = 310;
+    if (sw.length) pos[sw[0].id] = { x: swCenter, y: 318 };
+    placeRow(aps, 318, 950, 320);
+
+    // Wired devices directly under switch (generous spacing)
+    const swChildren = new Set(links.filter((l) => sw[0] && l.source === sw[0].id).map((l) => l.target));
+    const swNodes = hosts.filter((n) => swChildren.has(n.id)).concat(hubs);
+    const swGap = swNodes.length > 4 ? 148 : 152;
+    placeRow(swNodes, 480, swCenter, swGap);
+
+    // Hub children
+    const hubKids = hosts.filter((n) => !swChildren.has(n.id) && links.some((l) => l.target === n.id && l.source.startsWith("hub:")));
+    placeRow(hubKids, 600, swCenter, 152);
+
+    // Wi-Fi clients directly under their parent AP, then ARP fallback in a clean grid below
+    const wifiGrid = [];
+    const arpGrid = [];
+    for (const c of wifi) wifiGrid.push(c);
+    for (const h of hosts) {
+      if (!swChildren.has(h.id) && !hubKids.includes(h)) arpGrid.push(h);
+    }
+
+    const apLeft = 720;
+    const cols = 4;
+    const colGap = 152;
+    const rowGap = 72;
+    let rowIdx = 0;
+
+    for (let i = 0; i < wifiGrid.length; i += cols) {
+      const slice = wifiGrid.slice(i, i + cols);
+      slice.forEach((n, c) => {
+        pos[n.id] = { x: apLeft + c * colGap, y: 480 + rowIdx * rowGap };
+      });
+      rowIdx++;
+    }
+    if (arpGrid.length) {
+      // Visual breathing room between EasyMesh clients and ARP-only hosts
+      const arpStartY = 480 + rowIdx * rowGap + (rowIdx > 0 ? 18 : 0);
+      for (let i = 0; i < arpGrid.length; i += cols) {
+        const slice = arpGrid.slice(i, i + cols);
+        const r = Math.floor(i / cols);
+        slice.forEach((n, c) => {
+          pos[n.id] = { x: apLeft + c * colGap, y: arpStartY + r * rowGap };
+        });
+      }
+    }
+
+    const xs = Object.values(pos).map((p) => p.x);
+    const ys = Object.values(pos).map((p) => p.y);
+    const minX = Math.min(...xs, 0) - 100;
+    const maxX = Math.max(...xs, 1200) + 100;
+    const maxY = Math.max(...ys, 620) + 70;
+    if (!userMoved) {
+      vb = { x: minX, y: 0, w: maxX - minX, h: maxY };
+      applyVb();
+    }
+    return pos;
+  }
+
+  function showTip(e, n, linkInfo) {
+    tooltip.textContent = "";
+    const add = (k, v) => {
+      if (v === undefined || v === null || v === "") return;
+      const line = hEl("div");
+      line.appendChild(hEl("strong", "", `${k}: `));
+      line.appendChild(document.createTextNode(String(v)));
+      tooltip.appendChild(line);
+    };
+    add("Nombre", n.name);
+    add("Tipo", n.type);
+    add("IP", n.ip);
+    add("MAC", n.mac);
+    add("Fuente", n.source);
+    if (linkInfo?.label) add("Enlace", linkInfo.label);
+    if (linkInfo?.rx_mbps != null || linkInfo?.tx_mbps != null) add("Trafico", `${linkInfo.rx_mbps ?? 0} / ${linkInfo.tx_mbps ?? 0} Mbps`);
+    add("Banda", n.band);
+    if (n.rssi != null) add("Senal", `${n.rssi} dBm`);
+    if (n.tx_rate_mbps != null) add("Link TX/RX", `${n.tx_rate_mbps} / ${n.rx_rate_mbps ?? "-"} Mbps`);
+    if (n.cpu_pct != null) add("CPU", `${n.cpu_pct}%`);
+    if (n.mem_used_pct != null) add("RAM", `${n.mem_used_pct}%`);
+    if (n.temp_c != null) add("Temp", `${n.temp_c} °C`);
+    if (n.uptime_sec != null) add("Uptime", fmtUptime(n.uptime_sec));
+    if (n.ports_total != null) add("Puertos", `${n.ports_up ?? 0}/${n.ports_total} UP`);
+    if (n.sys_descr) add("OS", n.sys_descr.slice(0, 80));
+    const alerts = getNodeAlerts(n);
+    if (alerts.length) add("Alertas", alerts.map((a) => `${a.emoji} ${a.label}`).join(" · "));
+    tooltip.style.display = "block";
+    tooltip.style.left = `${Math.min(window.innerWidth - 290, e.clientX + 12)}px`;
+    tooltip.style.top = `${Math.min(window.innerHeight - 210, e.clientY + 12)}px`;
+  }
+
+  function getNodeAlerts(n) {
+    const alerts = [];
+    if (n.status === "down") alerts.push({ emoji: "🔴", level: "crit", label: "Offline" });
+    else if (n.status === "stale") alerts.push({ emoji: "⏳", level: "warn", label: "Sin actualizar" });
+
+    if (n.cpu_pct != null) {
+      if (n.cpu_pct >= 90) alerts.push({ emoji: "🔥", level: "crit", label: `CPU ${n.cpu_pct}%` });
+      else if (n.cpu_pct >= 75) alerts.push({ emoji: "⚠️", level: "warn", label: `CPU ${n.cpu_pct}%` });
+    }
+    if (n.mem_used_pct != null) {
+      if (n.mem_used_pct >= 95) alerts.push({ emoji: "🚨", level: "crit", label: `RAM ${n.mem_used_pct}%` });
+      else if (n.mem_used_pct >= 85) alerts.push({ emoji: "⚠️", level: "warn", label: `RAM ${n.mem_used_pct}%` });
+    }
+    if (n.temp_c != null) {
+      if (n.temp_c >= 75) alerts.push({ emoji: "🥵", level: "crit", label: `Temp ${n.temp_c}°C` });
+      else if (n.temp_c >= 65) alerts.push({ emoji: "🌡️", level: "warn", label: `Temp ${n.temp_c}°C` });
+    }
+    if (n.type === "wifi_client" && n.rssi != null && n.rssi <= -80) {
+      alerts.push({ emoji: "📉", level: "warn", label: `Senal debil (${n.rssi} dBm)` });
+    }
+    return alerts;
+  }
+
+  function fmtUptime(sec) {
+    if (sec == null) return "";
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    if (d > 0) return `${d}d ${h}h`;
+    const m = Math.floor((sec % 3600) / 60);
+    return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  }
+
+  function cardSubtitle(n) {
+    if (n.type === "router") {
+      return `${n.ip || ""} · CPU ${n.cpu_pct ?? "-"}% · RAM ${n.mem_used_pct ?? "-"}%`.trim();
+    }
+    if (n.type === "switch") {
+      const parts = [];
+      if (n.ip) parts.push(n.ip);
+      if (n.ports_total) parts.push(`${n.ports_up ?? 0}/${n.ports_total} UP`);
+      if (n.uptime_sec != null) parts.push(`up ${fmtUptime(n.uptime_sec)}`);
+      return parts.join(" · ");
+    }
+    if (n.type === "host" && (n.cpu_pct != null || n.mem_used_pct != null)) {
+      const parts = [];
+      if (n.cpu_pct != null) parts.push(`CPU ${n.cpu_pct}%`);
+      if (n.mem_used_pct != null) parts.push(`RAM ${n.mem_used_pct}%`);
+      return parts.join(" · ");
+    }
+    if (n.type === "wifi_client") {
+      const parts = [];
+      if (n.ip) parts.push(n.ip);
+      if (n.band && n.band !== "unknown") parts.push(n.band);
+      if (n.rssi != null) parts.push(`${n.rssi}dBm`);
+      return parts.join(" · ") || n.mac?.slice(-8) || "";
+    }
+    return n.ip || (n.mac ? n.mac.slice(-8) : n.type);
+  }
+
+  function renderGraph(data) {
+    renderStatus(data.collectors);
+    graph.textContent = "";
+    const nodes = data.nodes || [];
+    const links = data.links || [];
+    const pos = layout(nodes, links);
+    const nodeById = Object.fromEntries(nodes.map((n) => [n.id, n]));
+    const incomingLink = Object.fromEntries(links.map((l) => [l.target, l]));
+
+    const linkLayer = el("g");
+    const labelLayer = el("g");
+    const nodeLayer = el("g");
+    graph.appendChild(linkLayer);
+    graph.appendChild(labelLayer);
+    graph.appendChild(nodeLayer);
+
+    // Draw links first (behind nodes)
+    for (const l of links) {
+      const a = pos[l.source];
+      const b = pos[l.target];
+      if (!a || !b) continue;
+      const srcType = nodeById[l.source]?.type;
+      const tgtType = nodeById[l.target]?.type;
+      let stroke = l.status === "up" ? "#22c55e" : (l.status === "stale" ? "#f59e0b" : "#52525b");
+      if (l.band === "5G") stroke = "#3b82f6";
+      if (l.band === "2.4G") stroke = "#f59e0b";
+      if (l.band === "backhaul") stroke = "#a855f7";
+      const isWireless = l.band === "2.4G" || l.band === "5G" || l.band === "backhaul";
+      const isArpFallback = l.label === "LAN/ARP";
+      const attrs = {
+        x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+        stroke: isArpFallback ? "#52525b" : stroke,
+        "stroke-width": l.band === "backhaul" ? 3 : (isArpFallback ? 1.2 : 1.8),
+        "stroke-opacity": isArpFallback ? 0.55 : 0.85,
+      };
+      if (isWireless) attrs["stroke-dasharray"] = "6,4";
+      linkLayer.appendChild(el("line", attrs));
+
+      // Place ONLY non-overlapping summary pills on infrastructure links.
+      // Per-client Wi-Fi band/RSSI and ARP source live cleanly inside each client card + hover tooltip.
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      if (l.band === "backhaul" && l.label) {
+        const lines = String(l.label).split(" / ");
+        lines.forEach((ln, idx) => {
+          drawPill(labelLayer, mx, my - 12 + idx * 18, ln, "#a855f7", "#e9d5ff", 9);
+        });
+      } else if (srcType === "wan") {
+        const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0} / ${l.tx_mbps ?? 0} Mbps` : "";
+        drawPill(labelLayer, mx, my, [l.label || "", rate], stroke, "#e4e4e7", 9.2);
+      } else if (tgtType === "switch") {
+        const p = shortPortLabel(l.label);
+        const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
+        const txt = [p, rate].filter(Boolean).join(" · ");
+        if (txt) drawPill(labelLayer, mx, my - 2, txt, stroke, "#e4e4e7", 9.5);
+      } else if (srcType === "router" && tgtType === "ap") {
+        drawPill(labelLayer, mx, my - 2, "LAN AP", "#22c55e", "#dcfce7", 9.5);
+      } else if (srcType === "switch" && (tgtType === "host" || tgtType === "hub")) {
+        // Place pill right above the target card so sibling links never collide
+        const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
+        const txt = [shortPortLabel(l.label), rate].filter(Boolean).join(" · ");
+        if (txt) drawPill(labelLayer, b.x, b.y - 36, txt, "#7c3aed", "#e4e4e7", 8.8);
+      }
+    }
+
+    // Draw nodes on top
+    for (const n of nodes) {
+      const p = pos[n.id];
+      if (!p) continue;
+      const { w, h } = nodeSize(n);
+      const alerts = getNodeAlerts(n);
+      const hasCrit = alerts.some((a) => a.level === "crit");
+      const hasWarn = alerts.some((a) => a.level === "warn");
+      const borderStroke = hasCrit ? "#ef4444" : (hasWarn ? "#f59e0b" : nodeColor(n));
+      const g = el("g", { transform: `translate(${p.x},${p.y})` });
+      g.appendChild(el("rect", {
+        x: -w / 2, y: -h / 2, width: w, height: h, rx: 8,
+        fill: hasCrit ? "#2b1d20" : "#232329", stroke: borderStroke, "stroke-width": hasCrit ? 2.6 : 2
+      }));
+      const title = (n.name || n.id).slice(0, 21);
+      g.appendChild(el("text", {
+        x: 0, y: -4, fill: "#f4f4f5", "font-size": 10.5, "font-weight": 600, "text-anchor": "middle"
+      }, title));
+      g.appendChild(el("text", {
+        x: 0, y: 12, fill: "#a1a1aa", "font-size": 8.6, "text-anchor": "middle"
+      }, cardSubtitle(n)));
+      if (alerts.length) {
+        const badgeTxt = [...new Set(alerts.map((a) => a.emoji))].join(" ");
+        const bw = Math.max(24, badgeTxt.length * 10 + 10);
+        g.appendChild(el("rect", {
+          x: w / 2 - bw + 6, y: -h / 2 - 10, width: bw, height: 19, rx: 9,
+          fill: hasCrit ? "#7f1d1d" : "#78350f", stroke: borderStroke, "stroke-width": 1
+        }));
+        g.appendChild(el("text", {
+          x: w / 2 - bw / 2 + 6, y: -h / 2 + 3.5, "font-size": 11, "text-anchor": "middle"
+        }, badgeTxt));
+      }
+      g.addEventListener("mousemove", (e) => showTip(e, n, incomingLink[n.id]));
+      g.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+      nodeLayer.appendChild(g);
+    }
+  }
+
+  async function fetchTopology() {
+    try {
+      const headers = lastEtag ? { "If-None-Match": lastEtag } : {};
+      const res = await fetch("/topology/data", { headers });
+      if (res.status === 304 && lastData) return;
+      if (!res.ok) return;
+      lastEtag = res.headers.get("ETag");
+      lastData = await res.json();
+      renderGraph(lastData);
+    } catch (_) {}
+  }
+
+  function makeLineChart(title, points, series, unit) {
+    const card = hEl("div", "chart-card");
+    card.appendChild(hEl("h3", "", title));
+    const svg = el("svg", { class: "chart-svg", viewBox: "0 0 400 120" });
+    if (!points.length) {
+      svg.appendChild(el("text", { x: 200, y: 65, fill: "#71717a", "font-size": 11, "text-anchor": "middle" }, "Sin datos todavia"));
+      card.appendChild(svg);
+      return card;
+    }
+    const vals = [];
+    for (const pt of points) for (const s of series) if (pt[s.key] != null) vals.push(pt[s.key]);
+    const maxV = Math.max(1, ...vals);
+    const stepX = points.length > 1 ? 380 / (points.length - 1) : 0;
+    for (const s of series) {
+      const d = points
+        .map((pt, i) => pt[s.key] == null ? null : `${(10 + i * stepX).toFixed(1)},${(105 - (pt[s.key] / maxV) * 90).toFixed(1)}`)
+        .filter(Boolean)
+        .join(" ");
+      if (d) svg.appendChild(el("polyline", { fill: "none", stroke: s.color, "stroke-width": 2, points: d }));
+    }
+    svg.appendChild(el("text", { x: 6, y: 12, fill: "#a1a1aa", "font-size": 9 }, `max ${maxV.toFixed(1)} ${unit}`));
+    card.appendChild(svg);
+    card.appendChild(hEl("div", "legend", series.map((s) => s.label).join(" · ")));
+    return card;
+  }
+
+  async function fetchHistory() {
+    try {
+      const res = await fetch("/topology/history?hours=24");
+      if (!res.ok) return;
+      const data = await res.json();
+      chartsEl.textContent = "";
+      chartsEl.appendChild(makeLineChart(
+        "Router CPU (%)",
+        data.router || [],
+        [{ key: "cpu_pct_avg", label: "CPU avg", color: "#3b82f6" }, { key: "cpu_pct_max", label: "CPU max", color: "#f59e0b" }],
+        "%"
+      ));
+      for (const [ifName, pts] of Object.entries(data.wans || {})) {
+        chartsEl.appendChild(makeLineChart(
+          `WAN ${ifName} (Mbps)`,
+          pts,
+          [{ key: "rx_mbps_avg", label: "RX avg", color: "#22c55e" }, { key: "tx_mbps_avg", label: "TX avg", color: "#a855f7" }],
+          "Mbps"
+        ));
+      }
+    } catch (_) {}
+  }
+
+  document.getElementById("tab-topo").addEventListener("click", () => {
+    document.getElementById("tab-topo").classList.add("active");
+    document.getElementById("tab-hist").classList.remove("active");
+    document.getElementById("topo-view").style.display = "block";
+    document.getElementById("hist-view").style.display = "none";
+  });
+  document.getElementById("tab-hist").addEventListener("click", () => {
+    document.getElementById("tab-hist").classList.add("active");
+    document.getElementById("tab-topo").classList.remove("active");
+    document.getElementById("topo-view").style.display = "none";
+    document.getElementById("hist-view").style.display = "block";
+    fetchHistory();
+  });
+
+  fetchTopology();
+  setInterval(fetchTopology, REFRESH_MS);
+})();
+</script>
+</body>
+</html>

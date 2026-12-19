@@ -2,12 +2,12 @@
 
 Lightweight FastAPI bridge that auto-discovers network topology and live metrics from:
 
-- **MikroTik RouterOS** (`SNMPv3 authPriv` SHA/AES): CPU, RAM, uptime, temperature (`MIKROTIK-MIB`), WAN/LAN traffic (`IF-MIB` 64-bit), ARP, and default routes.
+- **MikroTik RouterOS** (`SNMPv3 authPriv` SHA/AES): CPU, RAM, uptime, temperature (`MIKROTIK-MIB`), **storage (`system disk` via `hrStorageTable`)**, WAN/LAN traffic (`IF-MIB` 64-bit), ARP, and default routes.
 - **MikroTik SwOS** (`SNMPv2c`): per-port status, speed, RX/TX Mbps, `BRIDGE-MIB` FDB (with automatic uplink detection and `PortX (Label)` formatting).
-- **Linux / QNAP SNMPv3 hosts** (auto-discovered via `snmpd`): CPU, real RAM (`Physical - Available memory`), uptime, OS description, and generic sensors (`LM-SENSORS-MIB`, `NET-SNMP-EXTEND-MIB` `hw_temp`/`hw_fan`, and **`QNAP NAS-MIB 1.3.6.1.4.1.24681.1.3`** CPU/system temp, fan RPM, HDD temps & S.M.A.R.T.).
-- **Windows hosts** (optional, auto-discovered): **`windows_exporter v0.32.2` (`:9182`)** with the official **`performancecounter`** collector (`Thermal Zone Information`, `objects: |-`) for zero-disk-write CPU, RAM, uptime, OS, and ACPI temperature (`K → °C`), plus optional fallback support for `:9888` (`HardwareExporterWindows`).
+- **Linux / QNAP SNMPv3 hosts** (auto-discovered via `snmpd`): CPU, real RAM (`Physical - Available memory`), uptime, OS description, **storage (`hrStorageTable` / `QNAP NAS-MIB 24681.1.3.17`)**, and generic sensors (`LM-SENSORS-MIB`, `NET-SNMP-EXTEND-MIB` `hw_temp`/`hw_fan`, and **`QNAP NAS-MIB 1.3.6.1.4.1.24681.1.3`** CPU/system temp, fan RPM, HDD temps & S.M.A.R.T.).
+- **Windows hosts** (optional, auto-discovered): **`windows_exporter v0.32.2` (`:9182`)** with the official **`performancecounter`** collector (`Thermal Zone Information`, `objects: |-`) for zero-disk-write CPU, RAM, uptime, OS, **logical disks (`C:`, `D:`)**, and ACPI temperature (`K → °C`), plus optional fallback support for `:9888` (`HardwareExporterWindows`).
 - **Hikvision NVR** (optional, `ISAPI HTTP Digest`): device info, uptime, RAM, HDD + **S.M.A.R.T.** temperature/hours/reallocated sectors, and per-camera `online`/`dropped` state.
-- **TP-Link EasyMesh** (optional, via `tplinkrouterc6u`): controller + auto-discovered **satellites**, backhaul (`2.4G`/`5G` Mbps + dBm), and clients per AP with band & RSSI.
+- **TP-Link EasyMesh** (optional, via `tplinkrouterc6u`): controller + auto-discovered **satellites**, **per-AP CPU, RAM, cached firmware, physical Ethernet ports & MLO status**, backhaul (`2.4G`/`5G` Mbps + dBm), and clients per AP with band & RSSI.
 - **RouterOS v7 REST API** (optional): DHCP lease `comment` / `host-name` enrichment.
 
 Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive SVG topology + 24h charts UI (`/topology?embed=1`) ready for a Homarr `iFrame` widget.

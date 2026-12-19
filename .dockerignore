@@ -1,0 +1,19 @@
+# Keep build context minimal (Dockerfile only copies requirements.txt + app/)
+.git
+.github
+.agents
+skills-lock.json
+tests
+data
+.env
+.env.*
+!.env.example
+**/__pycache__
+*.py[cod]
+*.db
+*.db-*
+*.sqlite*
+.venv
+venv
+.vscode
+.idea

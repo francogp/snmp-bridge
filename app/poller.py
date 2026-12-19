@@ -807,23 +807,26 @@ class BridgeState:
                 nid = f"host:{m}"
                 label = self._best_name(m, ip_s, switch_label=p["label"], switch_port=p["port"])
                 hstats = self.host_snmp_stats.get(ip_s or "", {})
-                nodes.append(
-                    {
-                        "id": nid,
-                        "name": label,
-                        "type": "host",
-                        "ip": ip_s,
-                        "mac": m,
-                        "status": "up",
-                        "cpu_pct": hstats.get("cpu_pct"),
-                        "mem_used_pct": hstats.get("mem_used_pct"),
-                        "temp_c": hstats.get("temp_c"),
-                        "fan_rpm": hstats.get("fan_rpm"),
-                        "uptime_sec": hstats.get("uptime_sec"),
-                        "sys_descr": hstats.get("sys_descr"),
-                        "source": "fdb+arp+snmpv3" if hstats else ("fdb+arp" if ip_s else "fdb"),
-                    }
-                )
+                host_node = {
+                    "id": nid,
+                    "name": label,
+                    "type": "host",
+                    "ip": ip_s,
+                    "mac": m,
+                    "status": "up",
+                    "cpu_pct": hstats.get("cpu_pct"),
+                    "mem_used_pct": hstats.get("mem_used_pct"),
+                    "temp_c": hstats.get("temp_c"),
+                    "fan_rpm": hstats.get("fan_rpm"),
+                    "uptime_sec": hstats.get("uptime_sec"),
+                    "sys_descr": hstats.get("sys_descr"),
+                    "source": "fdb+arp+snmpv3" if hstats else ("fdb+arp" if ip_s else "fdb"),
+                }
+                if hstats.get("hdd_temp_c") is not None:
+                    host_node["hdd_temp_c"] = hstats["hdd_temp_c"]
+                if hstats.get("hdd") is not None:
+                    host_node["hdd"] = hstats["hdd"]
+                nodes.append(host_node)
                 links.append(
                     {
                         "source": switch_node_id,

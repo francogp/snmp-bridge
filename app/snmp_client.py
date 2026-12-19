@@ -49,6 +49,13 @@ OID_MT_BOARD_TEMP = ".1.3.6.1.4.1.14988.1.1.3.10.0"  # MIKROTIK-MIB (tenths of C
 OID_MT_FAN_RPM = ".1.3.6.1.4.1.14988.1.1.3.17.0"     # MIKROTIK-MIB (RPM)
 OID_EXT_HW_TEMP = ".1.3.6.1.4.1.8072.1.3.2.3.1.1.7.104.119.95.116.101.109.112"  # NET-SNMP-EXTEND-MIB "hw_temp" (mC)
 OID_EXT_HW_FAN = ".1.3.6.1.4.1.8072.1.3.2.3.1.1.6.104.119.95.102.97.110"        # NET-SNMP-EXTEND-MIB "hw_fan" (RPM)
+OID_QNAP_CPU_TEMP = ".1.3.6.1.4.1.24681.1.3.5.0"        # QNAP NAS-MIB CPU temp (C, int)
+OID_QNAP_SYS_TEMP = ".1.3.6.1.4.1.24681.1.3.6.0"        # QNAP NAS-MIB System temp (C, int)
+OID_QNAP_HD_DESCR = ".1.3.6.1.4.1.24681.1.3.11.1.2"     # QNAP NAS-MIB HDD label
+OID_QNAP_HD_TEMP = ".1.3.6.1.4.1.24681.1.3.11.1.3"      # QNAP NAS-MIB HDD temp (C, int)
+OID_QNAP_HD_MODEL = ".1.3.6.1.4.1.24681.1.3.11.1.5"     # QNAP NAS-MIB HDD model
+OID_QNAP_HD_SMART = ".1.3.6.1.4.1.24681.1.3.11.1.7"     # QNAP NAS-MIB HDD SMART ("GOOD")
+OID_QNAP_FAN_RPM = ".1.3.6.1.4.1.24681.1.3.15.1.3"      # QNAP NAS-MIB Fan speed (RPM, int)
 
 
 def _unquote(val: str) -> str:
@@ -195,8 +202,8 @@ class SnmpClient:
         out = await self._run(cmd, conf_dir)
         return _split_kv(out)
 
-    async def _probe_sensors(self, version: str, conf_dir: str, host: str) -> dict[str, float | int | None]:
-        """Probe standard SNMP temperature and fan OIDs generically on any device."""
+    async def _probe_sensors(self, version: str, conf_dir: str, host: str) -> dict[str, Any]:
+        """Probe standard SNMP temperature, fan, and disk SMART OIDs generically on any device."""
         temps: list[float] = []
         fans: list[int] = []
 
@@ -213,7 +220,28 @@ class SnmpClient:
             except Exception:
                 return []
 
-        mt_cpu, mt_board, mt_fan, lm_temps, lm_fans, ext_temp, ext_fan = await asyncio.gather(
+        async def _safe_walk_rows(oid: str) -> list[tuple[str, str]]:
+            try:
+                return await self._walk(version, conf_dir, host, oid, use_bulk=False)
+            except Exception:
+                return []
+
+        (
+            mt_cpu,
+            mt_board,
+            mt_fan,
+            lm_temps,
+            lm_fans,
+            ext_temp,
+            ext_fan,
+            q_cpu,
+            q_sys,
+            q_fans,
+            q_hd_descr,
+            q_hd_temp,
+            q_hd_model,
+            q_hd_smart,
+        ) = await asyncio.gather(
             _safe_get_int(OID_MT_CPU_TEMP),
             _safe_get_int(OID_MT_BOARD_TEMP),
             _safe_get_int(OID_MT_FAN_RPM),
@@ -221,6 +249,13 @@ class SnmpClient:
             _safe_walk_ints(OID_LM_FAN_VAL),
             _safe_get_int(OID_EXT_HW_TEMP),
             _safe_get_int(OID_EXT_HW_FAN),
+            _safe_get_int(OID_QNAP_CPU_TEMP),
+            _safe_get_int(OID_QNAP_SYS_TEMP),
+            _safe_walk_ints(OID_QNAP_FAN_RPM),
+            _safe_walk_rows(OID_QNAP_HD_DESCR),
+            _safe_walk_rows(OID_QNAP_HD_TEMP),
+            _safe_walk_rows(OID_QNAP_HD_MODEL),
+            _safe_walk_rows(OID_QNAP_HD_SMART),
         )
 
         for raw_t in (mt_cpu, mt_board):
@@ -231,6 +266,9 @@ class SnmpClient:
                 temps.append(round(raw_t / 1000.0, 1))
         if ext_temp is not None and 0 < ext_temp < 150000:
             temps.append(round(ext_temp / 1000.0, 1))
+        for raw_t in (q_cpu, q_sys):
+            if raw_t is not None and 0 < raw_t < 150:
+                temps.append(float(raw_t))
 
         if mt_fan is not None and mt_fan > 0:
             fans.append(mt_fan)
@@ -239,10 +277,51 @@ class SnmpClient:
         for f in lm_fans:
             if f > 0:
                 fans.append(f)
+        for f in q_fans:
+            if f > 0:
+                fans.append(f)
+
+        hdd_temps: list[int] = []
+        disks: list[dict[str, Any]] = []
+        descr_m = {k.rsplit(".", 1)[-1]: _unquote(v) for k, v in q_hd_descr}
+        temp_m = {k.rsplit(".", 1)[-1]: _parse_int(v) for k, v in q_hd_temp}
+        model_m = {k.rsplit(".", 1)[-1]: _unquote(v) for k, v in q_hd_model}
+        smart_m = {k.rsplit(".", 1)[-1]: _unquote(v) for k, v in q_hd_smart}
+        disk_ids = sorted(set(descr_m) | set(temp_m) | set(smart_m), key=lambda x: int(x) if x.isdigit() else 999)
+        for idx in disk_ids:
+            dt = temp_m.get(idx)
+            if dt is not None and 0 < dt < 100:
+                hdd_temps.append(dt)
+            else:
+                dt = None
+            raw_sm = (smart_m.get(idx) or "").strip()
+            sm_ok = raw_sm.lower() in ("good", "ok", "functional", "")
+            sm_norm = "ok" if raw_sm.lower() == "good" else (raw_sm.lower() or None)
+            disks.append(
+                {
+                    "id": descr_m.get(idx) or f"HDD{idx}",
+                    "model": model_m.get(idx) or None,
+                    "status": "ok" if sm_ok else "error",
+                    "temp_c": dt,
+                    "smart_status": sm_norm,
+                }
+            )
+
+        hdd_temp_c = max(hdd_temps) if hdd_temps else None
+        hdd: dict[str, Any] | None = None
+        if disks:
+            all_ok = all(d["status"] == "ok" for d in disks)
+            hdd = {
+                "status": "ok" if all_ok else "error",
+                "temp_c": hdd_temp_c,
+                "disks": disks,
+            }
 
         return {
             "temp_c": max(temps) if temps else None,
             "fan_rpm": max(fans) if fans else None,
+            "hdd_temp_c": hdd_temp_c,
+            "hdd": hdd,
         }
 
     async def collect_router_metrics(self) -> dict[str, Any]:
@@ -550,7 +629,7 @@ class SnmpClient:
         except Exception:
             pass
         sensors = await self._probe_sensors("3", d, host)
-        return {
+        out: dict[str, Any] = {
             "sys_descr": sys_descr or None,
             "uptime_sec": uptime_sec,
             "cpu_pct": cpu_pct,
@@ -558,3 +637,8 @@ class SnmpClient:
             "temp_c": sensors["temp_c"],
             "fan_rpm": sensors["fan_rpm"],
         }
+        if sensors.get("hdd_temp_c") is not None:
+            out["hdd_temp_c"] = sensors["hdd_temp_c"]
+        if sensors.get("hdd") is not None:
+            out["hdd"] = sensors["hdd"]
+        return out

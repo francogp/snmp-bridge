@@ -58,8 +58,14 @@ def parse_device_info(xml_text: str) -> dict[str, Any]:
 def parse_system_status(xml_text: str) -> dict[str, Any]:
     root = ET.fromstring(xml_text)
     uptime_sec = _to_int(_find_text(root, "deviceUpTime"))
-    mem_used = _to_int(_find_text(root, "Memory", "memoryUsage"))
-    mem_avail = _to_int(_find_text(root, "Memory", "memoryAvailable"))
+    mem_used = _to_int(
+        _find_text(root, "MemoryList", "Memory", "memoryUsage")
+        or _find_text(root, "Memory", "memoryUsage")
+    )
+    mem_avail = _to_int(
+        _find_text(root, "MemoryList", "Memory", "memoryAvailable")
+        or _find_text(root, "Memory", "memoryAvailable")
+    )
     mem_pct: float | None = None
     if mem_used is not None and mem_avail is not None:
         total = mem_used + mem_avail

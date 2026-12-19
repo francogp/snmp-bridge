@@ -46,6 +46,21 @@ class TestNvrParsers(unittest.TestCase):
         </DeviceStatus>"""
         self.assertIsNone(parse_system_status(xml_zero)["mem_used_pct"])
 
+        xml_list = f"""<DeviceStatus {NS}>
+          <deviceUpTime>1618004</deviceUpTime>
+          <MemoryList>
+            <Memory>
+              <memoryDescription>DDR Memory</memoryDescription>
+              <memoryUsage>602.851562</memoryUsage>
+              <memoryAvailable>296.425781</memoryAvailable>
+            </Memory>
+          </MemoryList>
+        </DeviceStatus>"""
+        res_list = parse_system_status(xml_list)
+        self.assertEqual(res_list["memory_used_mb"], 602)
+        self.assertEqual(res_list["memory_avail_mb"], 296)
+        self.assertAlmostEqual(res_list["mem_used_pct"], 67.0, places=1)
+
     def test_storage_states(self):
         xml_ok = f"""<storage {NS}><hddList><hdd>
           <id>1</id><status>ok</status><capacity>1907729</capacity><freeSpace>0</freeSpace><property>RW</property>

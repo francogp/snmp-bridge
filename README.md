@@ -94,6 +94,7 @@ docker compose -f compose.dev.yaml up -d --build
 | `GET /api/router` | `X-API-Key` | Router CPU, RAM, uptime, and interface rates |
 | `GET /api/switch` | `X-API-Key` | Switch ports, uplink flag, rates, and mapped devices |
 | `GET /api/wifi` | `X-API-Key` | EasyMesh APs, backhaul, and wireless clients |
+| `GET /api/nvr` | `X-API-Key` | Hikvision NVR status, HDD, and per-camera `online`/`dropped` state |
 | `GET /api/topology` | `X-API-Key` | Full auto-discovered topology JSON |
 | `GET /api/history?hours=24` | `X-API-Key` | 5-minute bucketed CPU & WAN history from SQLite |
 | `GET /topology?embed=1` | `ALLOWED_CIDRS` | Interactive SVG topology + 24h charts UI |

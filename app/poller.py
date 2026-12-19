@@ -11,6 +11,8 @@ from typing import Any
 
 from app.config import Settings
 from app.db import MetricsDB
+from app.dhcp_client import collect_dhcp_leases
+from app.nvr_client import collect_nvr
 from app.snmp_client import SnmpClient
 from app.tplink_client import TplinkClient
 
@@ -85,6 +87,14 @@ class BridgeState:
         self._wifi_backoff_until = 0.0
 
         self.host_snmp_stats: dict[str, dict[str, Any]] = {}
+        self.dhcp_by_mac: dict[str, dict[str, Any]] = {}
+
+        self.nvr_data: dict[str, Any] = {}
+        self.nvr_online = False
+        self.nvr_stale = False
+        self.nvr_collected_at: int | None = None
+        self.nvr_error: str | None = None
+
         self.topology: dict[str, Any] = {"collected_at": None, "nodes": [], "links": []}
         self.topology_etag: str = '"init"'
 
@@ -93,6 +103,7 @@ class BridgeState:
             asyncio.create_task(self._snmp_metrics_loop(), name="snmp_metrics_loop"),
             asyncio.create_task(self._snmp_topo_loop(), name="snmp_topo_loop"),
             asyncio.create_task(self._wifi_loop(), name="wifi_loop"),
+            asyncio.create_task(self._nvr_loop(), name="nvr_loop"),
         ]
 
     async def stop(self) -> None:
@@ -153,6 +164,7 @@ class BridgeState:
                     self.router_collected_at = ts
                     self.router_error = None
                     await self.db.write_router_sample(ts, data.get("cpu_pct"), data.get("mem_used_pct"), up)
+                    await self.db.write_device_sample(ts, self.s.router_name, data.get("cpu_pct"), data.get("mem_used_pct"), up)
                 except Exception as e:
                     self.router_online = False
                     self.router_error = str(e)
@@ -230,16 +242,15 @@ class BridgeState:
                 except Exception as e:
                     log.warning("Switch topology poll failed: %s", e)
 
+            # Auto-discover DHCP hostnames/comments via RouterOS v7 REST API (optional)
+            if self.s.router_rest_enabled:
+                try:
+                    self.dhcp_by_mac = await collect_dhcp_leases(self.s)
+                except Exception as e:
+                    log.warning("RouterOS REST DHCP leases poll failed: %s", e)
+
             # Auto-discover SNMPv3 metrics on wired LAN hosts (e.g., minisforum)
             if self.s.router_enabled:
-                lan_ips = sorted(
-                    {
-                        r["ip"]
-                        for r in self.router_topo.get("arp", [])
-                        if r["ip"] not in (self.s.router_host, self.s.switch_host)
-                    }
-                )
-                # Probe only non-router wired switch hosts first (fast, minimal traffic)
                 arp_by_mac = {r["mac"]: r["ip"] for r in self.router_topo.get("arp", [])}
                 router_macs = set(self.router_topo.get("router_macs", []))
                 uplink_ifs = {r["if_index"] for r in self.switch_topo.get("fdb", []) if r["mac"] in router_macs}
@@ -256,6 +267,16 @@ class BridgeState:
                     stats = await self.snmp.probe_host_snmpv3(ip_s)
                     if stats is not None:
                         self.host_snmp_stats[ip_s] = stats
+                        dev_key = self._best_name(
+                            next((m for m, i in arp_by_mac.items() if i == ip_s), None),
+                            ip_s,
+                        )
+                        try:
+                            await self.db.write_device_sample(
+                                ts, dev_key, stats.get("cpu_pct"), stats.get("mem_used_pct"), stats.get("uptime_sec")
+                            )
+                        except Exception as e:
+                            log.warning("SQLite device sample write failed for %s: %s", ip_s, e)
                     else:
                         self.host_snmp_stats.pop(ip_s, None)
 
@@ -301,8 +322,86 @@ class BridgeState:
             except asyncio.TimeoutError:
                 pass
 
+    async def _nvr_loop(self) -> None:
+        if not self.s.nvr_enabled:
+            self.nvr_online = False
+            self.nvr_stale = False
+            self.nvr_error = "disabled"
+            return
+
+        while not self._stop.is_set():
+            ts = int(time.time())
+            try:
+                data = await collect_nvr(self.s)
+                cameras = data.get("cameras", [])
+                cam_hist = await self.db.update_and_get_camera_history(ts, cameras) if cameras else {}
+                dropped: list[str] = []
+                for c in cameras:
+                    h = cam_hist.get(str(c["id"]), {})
+                    ever_on = bool(h.get("ever_online", False))
+                    is_dropped = ever_on and not c.get("online", False)
+                    c["ever_online"] = ever_on
+                    c["last_online_ts"] = h.get("last_online_ts")
+                    c["dropped"] = is_dropped
+                    if is_dropped:
+                        dropped.append(c["label"])
+                data["cameras_dropped"] = dropped
+                data["cameras_dropped_count"] = len(dropped)
+                self.nvr_data = data
+                self.nvr_online = True
+                self.nvr_stale = False
+                self.nvr_collected_at = ts
+                self.nvr_error = None
+                try:
+                    await self.db.write_device_sample(
+                        ts,
+                        data.get("device_name") or f"NVR ({self.s.nvr_host})",
+                        None,
+                        data.get("mem_used_pct"),
+                        data.get("uptime_sec"),
+                    )
+                except Exception as e:
+                    log.warning("SQLite NVR sample write failed: %s", e)
+            except Exception as e:
+                self.nvr_error = str(e)
+                if self.nvr_data:
+                    self.nvr_online = False
+                    self.nvr_stale = True
+                    log.warning("NVR ISAPI poll failed (%s); preserving last-known-good snapshot", e)
+                else:
+                    self.nvr_online = False
+                    self.nvr_stale = False
+                    log.warning("NVR ISAPI poll failed: %s", e)
+
+            self.rebuild_topology()
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=self.s.nvr_poll_interval)
+            except asyncio.TimeoutError:
+                pass
+
+    def _best_name(
+        self,
+        mac: str | None,
+        ip: str | None,
+        tplink_host: str | None = None,
+        switch_label: str | None = None,
+        switch_port: str | None = None,
+    ) -> str:
+        if mac and mac in self.dhcp_by_mac:
+            lease = self.dhcp_by_mac[mac]
+            if lease.get("comment"):
+                return str(lease["comment"])
+            if lease.get("hostname"):
+                return str(lease["hostname"])
+        if tplink_host:
+            return tplink_host
+        if switch_label and (not switch_port or switch_label.lower() != switch_port.lower()):
+            return switch_label
+        return ip or mac or "unknown"
+
     def _collectors_summary(self) -> dict[str, Any]:
         wifi_status = "disabled" if not self.s.tplink_enabled else ("online" if self.wifi_online else ("stale" if self.wifi_stale else "offline"))
+        nvr_status = "disabled" if not self.s.nvr_enabled else ("online" if self.nvr_online else ("stale" if self.nvr_stale else "offline"))
         return {
             "router": {
                 "online": self.router_online,
@@ -325,6 +424,14 @@ class BridgeState:
                 "collected_at": self.wifi_collected_at,
                 "age_seconds": _age(self.wifi_collected_at),
                 "error": self.wifi_error,
+            },
+            "nvr": {
+                "status": nvr_status,
+                "online": self.nvr_online,
+                "stale": self.nvr_stale,
+                "collected_at": self.nvr_collected_at,
+                "age_seconds": _age(self.nvr_collected_at),
+                "error": self.nvr_error,
             },
         }
 
@@ -378,6 +485,7 @@ class BridgeState:
                 "mem_used_pct": self.router_metrics.get("mem_used_pct"),
                 "uptime_sec": self.router_metrics.get("uptime_sec"),
                 "source": "snmpv3",
+                "details": {"interfaces": self.router_metrics.get("interfaces", [])},
             }
         )
 
@@ -426,6 +534,10 @@ class BridgeState:
                 "ports_up": sw_up,
                 "ports_total": sw_total,
                 "source": "snmpv2c",
+                "details": {"ports": [
+                    {**p, "is_uplink": p["if_index"] in uplink_if_indices}
+                    for p in sw_ports
+                ]},
             }
         )
         placed_macs.update(router_macs)
@@ -470,7 +582,7 @@ class BridgeState:
                 m = macs[0]
                 ip_s = lan_arp_by_mac.get(m)
                 nid = f"host:{m}"
-                label = p["label"] if p["label"].lower() != p["port"].lower() else (ip_s or m)
+                label = self._best_name(m, ip_s, switch_label=p["label"], switch_port=p["port"])
                 hstats = self.host_snmp_stats.get(ip_s or "", {})
                 nodes.append(
                     {
@@ -529,7 +641,7 @@ class BridgeState:
                     nodes.append(
                         {
                             "id": nid,
-                            "name": ip_s or m,
+                            "name": self._best_name(m, ip_s),
                             "type": "host",
                             "ip": ip_s,
                             "mac": m,
@@ -602,12 +714,13 @@ class BridgeState:
                 continue
             target_ap = ap_id_by_name.get(c.get("ap_name", ""), controller_node_id or router_node_id)
             nid = f"wifi:{cmac}"
+            cip = c.get("ip") or lan_arp_by_mac.get(cmac)
             nodes.append(
                 {
                     "id": nid,
-                    "name": c.get("hostname") or c.get("ip") or cmac,
+                    "name": self._best_name(cmac, cip, tplink_host=c.get("hostname")),
                     "type": "wifi_client",
-                    "ip": c.get("ip") or lan_arp_by_mac.get(cmac),
+                    "ip": cip,
                     "mac": cmac,
                     "status": "up",
                     "band": c.get("band"),
@@ -641,7 +754,7 @@ class BridgeState:
             nodes.append(
                 {
                     "id": nid,
-                    "name": ip_s,
+                    "name": self._best_name(mac, ip_s),
                     "type": "host",
                     "ip": ip_s,
                     "mac": mac,
@@ -652,11 +765,92 @@ class BridgeState:
             links.append({"source": fallback_parent, "target": nid, "status": "up", "label": "LAN/ARP"})
             placed_macs.add(mac)
 
+        # 6. Enrich NVR node (or synthesize offline node) + camera children
+        if self.s.nvr_enabled and self.s.nvr_host:
+            nvr_node = next((n for n in nodes if n.get("ip") == self.s.nvr_host), None)
+            if nvr_node is None:
+                nvr_node = {
+                    "id": f"nvr:{self.s.nvr_host}",
+                    "name": self.nvr_data.get("device_name") or f"NVR ({self.s.nvr_host})",
+                    "type": "nvr",
+                    "ip": self.s.nvr_host,
+                    "mac": None,
+                    "status": "down",
+                    "source": "isapi",
+                }
+                nodes.append(nvr_node)
+                links.append({"source": switch_node_id, "target": nvr_node["id"], "status": "down", "label": "NVR"})
+            else:
+                nvr_node["type"] = "nvr"
+                if self.nvr_data.get("device_name"):
+                    nvr_node["name"] = self.nvr_data["device_name"]
+                base_src = nvr_node.get("source") or "fdb+arp"
+                nvr_node["source"] = f"{base_src}+isapi" if "isapi" not in base_src else base_src
+
+            if self.nvr_data:
+                hdd = self.nvr_data.get("hdd") or {"status": "unknown", "drives": []}
+                cams = self.nvr_data.get("cameras", [])
+                dropped = self.nvr_data.get("cameras_dropped", [])
+                nvr_node["status"] = "up" if self.nvr_online else ("stale" if self.nvr_stale else "down")
+                nvr_node["model"] = self.nvr_data.get("model")
+                nvr_node["firmware_version"] = self.nvr_data.get("firmware_version")
+                nvr_node["uptime_sec"] = self.nvr_data.get("uptime_sec")
+                nvr_node["memory_used_mb"] = self.nvr_data.get("memory_used_mb")
+                nvr_node["memory_avail_mb"] = self.nvr_data.get("memory_avail_mb")
+                nvr_node["mem_used_pct"] = self.nvr_data.get("mem_used_pct")
+                nvr_node["hdd"] = hdd
+                nvr_node["cameras_online"] = self.nvr_data.get("cameras_online", 0)
+                nvr_node["cameras_total"] = self.nvr_data.get("cameras_total", len(cams))
+                nvr_node["cameras_dropped"] = dropped
+                nvr_node["cameras_dropped_count"] = len(dropped)
+                nvr_node["details"] = {"cameras": cams, "drives": hdd.get("drives", [])}
+
+                for cam in cams:
+                    cid = f"cam:{cam['id']}"
+                    ever_on = bool(cam.get("ever_online", False))
+                    is_dropped = bool(cam.get("dropped", False))
+                    nodes.append(
+                        {
+                            "id": cid,
+                            "name": f"{cam['label']} {cam['name']}",
+                            "type": "camera",
+                            "ip": cam.get("ip"),
+                            "mac": None,
+                            "status": "up" if cam.get("online") else "down",
+                            "ever_online": ever_on,
+                            "dropped": is_dropped,
+                            "protocol": cam.get("protocol"),
+                            "port": cam.get("port"),
+                            "source": "isapi",
+                        }
+                    )
+                    links.append(
+                        {
+                            "source": nvr_node["id"],
+                            "target": cid,
+                            "status": "up" if cam.get("online") else ("stale" if is_dropped else "down"),
+                            "label": cam["label"],
+                        }
+                    )
+            else:
+                nvr_node["status"] = "down"
+
         collected_at = max(
-            [t for t in (self.router_collected_at, self.switch_collected_at, self.wifi_collected_at) if t is not None],
+            [
+                t
+                for t in (self.router_collected_at, self.switch_collected_at, self.wifi_collected_at, self.nvr_collected_at)
+                if t is not None
+            ],
             default=None,
         )
-        etag_payload = json.dumps({"collected_at": collected_at, "nodes": nodes, "links": links}, sort_keys=True)
+        collectors_meta = {
+            k: {mk: mv for mk, mv in v.items() if mk != "age_seconds" and not mk.endswith("_age_seconds")}
+            for k, v in self._collectors_summary().items()
+        }
+        etag_payload = json.dumps(
+            {"collected_at": collected_at, "collectors": collectors_meta, "nodes": nodes, "links": links},
+            sort_keys=True,
+        )
         self.topology_etag = f'"{hashlib.sha256(etag_payload.encode("utf-8")).hexdigest()[:16]}"'
         self.topology = {"collected_at": collected_at, "nodes": nodes, "links": links}
 
@@ -719,6 +913,32 @@ class BridgeState:
             "backhaul": self.wifi_data.get("backhaul", {}),
             "clients": self.wifi_data.get("clients", []),
             "error": self.wifi_error,
+        }
+
+    def get_nvr_payload(self) -> dict[str, Any]:
+        status = "disabled" if not self.s.nvr_enabled else ("online" if self.nvr_online else ("stale" if self.nvr_stale else "offline"))
+        hdd = self.nvr_data.get("hdd") or {"status": "unknown", "capacity_mb": None, "free_mb": None, "drives": []}
+        dropped = self.nvr_data.get("cameras_dropped", [])
+        return {
+            "status": status,
+            "online": self.nvr_online,
+            "stale": self.nvr_stale,
+            "collected_at": self.nvr_collected_at,
+            "age_seconds": _age(self.nvr_collected_at),
+            "device_name": self.nvr_data.get("device_name"),
+            "model": self.nvr_data.get("model"),
+            "firmware_version": self.nvr_data.get("firmware_version"),
+            "uptime_sec": self.nvr_data.get("uptime_sec"),
+            "memory_used_mb": self.nvr_data.get("memory_used_mb"),
+            "memory_avail_mb": self.nvr_data.get("memory_avail_mb"),
+            "mem_used_pct": self.nvr_data.get("mem_used_pct"),
+            "hdd": hdd,
+            "cameras_online": self.nvr_data.get("cameras_online", 0),
+            "cameras_total": self.nvr_data.get("cameras_total", 0),
+            "cameras_dropped_count": len(dropped),
+            "cameras_dropped": dropped,
+            "cameras": self.nvr_data.get("cameras", []),
+            "error": self.nvr_error,
         }
 
     def get_topology_payload(self) -> dict[str, Any]:

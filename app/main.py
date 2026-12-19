@@ -32,6 +32,10 @@ STATIC_HTML_PATH = os.path.join(os.path.dirname(__file__), "static", "topology.h
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if settings.nvr_enabled and not settings.nvr_isapi_verify_tls:
+        logging.getLogger("snmp_bridge").warning("NVR_ISAPI_VERIFY_TLS=false (self-signed cert accepted)")
+    if settings.router_rest_enabled and not settings.router_rest_verify_tls:
+        logging.getLogger("snmp_bridge").warning("ROUTER_REST_VERIFY_TLS=false (self-signed cert accepted)")
     db.open()
     snmp_client.setup()
     state.start()
@@ -88,6 +92,11 @@ async def api_switch() -> dict[str, Any]:
 @app.get("/api/wifi", dependencies=[Depends(require_api_key)])
 async def api_wifi() -> dict[str, Any]:
     return state.get_wifi_payload()
+
+
+@app.get("/api/nvr", dependencies=[Depends(require_api_key)])
+async def api_nvr() -> dict[str, Any]:
+    return state.get_nvr_payload()
 
 
 @app.get("/api/topology", dependencies=[Depends(require_api_key)])

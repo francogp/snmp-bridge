@@ -81,6 +81,38 @@
   .chart-card h3 { font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
   .chart-svg { width: 100%; height: 130px; display: block; }
   .legend { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  #detail-panel {
+    position: fixed;
+    top: 44px;
+    right: 0;
+    bottom: 0;
+    width: 340px;
+    max-width: 92vw;
+    background: rgba(24, 24, 27, 0.98);
+    border-left: 1px solid var(--border);
+    padding: 12px 14px;
+    overflow-y: auto;
+    display: none;
+    z-index: 30;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+    font-size: 11.5px;
+  }
+  body.embed #detail-panel { top: 34px; }
+  .dp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+  .dp-title { font-size: 13.5px; font-weight: 700; color: #f4f4f5; word-break: break-word; }
+  .dp-close { background: #2e2e36; border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 13px; }
+  .dp-kv { display: grid; grid-template-columns: 102px 1fr; gap: 4px 8px; margin-bottom: 10px; }
+  .dp-k { color: var(--muted); }
+  .dp-v { color: var(--text); word-break: break-word; }
+  .dp-sec { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 10px 0 6px; border-top: 1px solid var(--border); padding-top: 8px; }
+  .dp-table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+  .dp-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 3px 4px; border-bottom: 1px solid var(--border); }
+  .dp-table td { padding: 3px 4px; border-bottom: 1px solid rgba(50, 50, 59, 0.5); vertical-align: top; }
+  .badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 600; }
+  .badge.up { background: rgba(34, 197, 94, 0.18); color: #4ade80; }
+  .badge.down { background: rgba(113, 113, 122, 0.25); color: #a1a1aa; }
+  .badge.drop { background: rgba(245, 158, 11, 0.22); color: #fbbf24; }
+  .badge.err { background: rgba(239, 68, 68, 0.22); color: #f87171; }
 </style>
 </head>
 <body>
@@ -97,6 +129,7 @@
   <div id="hist-view"><div class="chart-grid" id="charts"></div></div>
 </main>
 <div id="tooltip"></div>
+<aside id="detail-panel" aria-label="Detalle del nodo"></aside>
 
 <script>
 (() => {
@@ -107,12 +140,15 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   const graph = document.getElementById("graph");
   const tooltip = document.getElementById("tooltip");
+  const detailPanel = document.getElementById("detail-panel");
   const statusBar = document.getElementById("status-bar");
   const chartsEl = document.getElementById("charts");
 
   let lastEtag = null;
   let lastData = null;
   let userMoved = false;
+  let selectedNodeId = null;
+  let dragStart = null;
   let vb = { x: 0, y: 0, w: 1320, h: 760 };
   let dragging = null;
 
@@ -128,17 +164,24 @@
     applyVb();
   }, { passive: false });
   graph.addEventListener("mousedown", (e) => {
+    dragStart = { x: e.clientX, y: e.clientY };
     dragging = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y };
   });
   window.addEventListener("mousemove", (e) => {
     if (!dragging) return;
-    userMoved = true;
+    if (Math.hypot(e.clientX - dragging.x, e.clientY - dragging.y) > 4) userMoved = true;
     const rect = graph.getBoundingClientRect();
     vb.x = dragging.vx - (e.clientX - dragging.x) * (vb.w / rect.width);
     vb.y = dragging.vy - (e.clientY - dragging.y) * (vb.h / rect.height);
     applyVb();
   });
   window.addEventListener("mouseup", () => { dragging = null; });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      selectedNodeId = null;
+      detailPanel.style.display = "none";
+    }
+  });
 
   function el(tag, attrs = {}, text = null) {
     const node = document.createElementNS(SVG_NS, tag);
@@ -181,6 +224,9 @@
       ["Switch", collectors.switch?.online ? "up" : "down", collectors.switch?.age_seconds],
       ["Wi-Fi", collectors.wifi?.online ? "up" : (collectors.wifi?.stale ? "stale" : "down"), collectors.wifi?.age_seconds],
     ];
+    if (collectors.nvr && collectors.nvr.status !== "disabled") {
+      items.push(["NVR", collectors.nvr.online ? "up" : (collectors.nvr.stale ? "stale" : "down"), collectors.nvr.age_seconds]);
+    }
     for (const [name, st, age] of items) {
       const span = hEl("span");
       span.appendChild(hEl("span", `dot ${st}`));
@@ -193,6 +239,12 @@
     if (n.type === "wan") return "#0ea5e9";
     if (n.type === "router") return "#2563eb";
     if (n.type === "switch") return "#7c3aed";
+    if (n.type === "nvr") return "#06b6d4";
+    if (n.type === "camera") {
+      if (n.status === "up") return "#22c55e";
+      if (n.dropped) return "#f59e0b";
+      return "#52525b";
+    }
     if (n.type === "ap") return "#d97706";
     if (n.type === "hub") return "#475569";
     if (n.type === "wifi_client") {
@@ -204,8 +256,9 @@
   }
 
   function nodeSize(n) {
-    if (n.type === "router" || n.type === "switch" || n.type === "ap") return { w: 156, h: 48 };
+    if (n.type === "router" || n.type === "switch" || n.type === "ap" || n.type === "nvr") return { w: 156, h: 48 };
     if (n.type === "wan") return { w: 146, h: 42 };
+    if (n.type === "camera") return { w: 102, h: 32 };
     return { w: 132, h: 46 };
   }
 
@@ -225,6 +278,8 @@
     const aps = byType("ap");
     const hubs = byType("hub");
     const hosts = nodes.filter((n) => n.type === "host");
+    const nvrs = byType("nvr");
+    const cams = byType("camera");
     const wifi = byType("wifi_client");
 
     const placeRow = (arr, y, xCenter, gap) => {
@@ -239,17 +294,35 @@
     // Switch on left, APs on right with generous gap for backhaul pill
     const swCenter = 310;
     if (sw.length) pos[sw[0].id] = { x: swCenter, y: 318 };
-    placeRow(aps, 318, 950, 320);
+    placeRow(aps, 318, 980, 320);
 
-    // Wired devices directly under switch (generous spacing)
+    // Wired devices (including NVR) directly under switch
     const swChildren = new Set(links.filter((l) => sw[0] && l.source === sw[0].id).map((l) => l.target));
-    const swNodes = hosts.filter((n) => swChildren.has(n.id)).concat(hubs);
-    const swGap = swNodes.length > 4 ? 148 : 152;
+    const swNodes = hosts.filter((n) => swChildren.has(n.id)).concat(nvrs, hubs);
+    const swGap = swNodes.length > 4 ? 154 : 162;
     placeRow(swNodes, 480, swCenter, swGap);
 
-    // Hub children
+    // Compact 4x2 camera grid centered under NVR node
+    let camBottomY = 500;
+    if (nvrs.length && cams.length) {
+      const nvrPos = pos[nvrs[0].id];
+      const camCols = 4;
+      const camColGap = 112;
+      const camRowGap = 46;
+      const gridW = (Math.min(camCols, cams.length) - 1) * camColGap;
+      const startX = nvrPos.x - gridW / 2;
+      const startY = nvrPos.y + 78;
+      cams.forEach((c, idx) => {
+        const r = Math.floor(idx / camCols);
+        const col = idx % camCols;
+        pos[c.id] = { x: startX + col * camColGap, y: startY + r * camRowGap };
+        camBottomY = Math.max(camBottomY, startY + r * camRowGap);
+      });
+    }
+
+    // Hub children placed cleanly below cameras if present
     const hubKids = hosts.filter((n) => !swChildren.has(n.id) && links.some((l) => l.target === n.id && l.source.startsWith("hub:")));
-    placeRow(hubKids, 600, swCenter, 152);
+    placeRow(hubKids, Math.max(600, camBottomY + 72), swCenter, 152);
 
     // Wi-Fi clients directly under their parent AP, then ARP fallback in a clean grid below
     const wifiGrid = [];
@@ -259,7 +332,7 @@
       if (!swChildren.has(h.id) && !hubKids.includes(h)) arpGrid.push(h);
     }
 
-    const apLeft = 720;
+    const apLeft = 760;
     const cols = 4;
     const colGap = 152;
     const rowGap = 72;
@@ -330,8 +403,22 @@
 
   function getNodeAlerts(n) {
     const alerts = [];
+    if (n.type === "camera") {
+      if (n.dropped) alerts.push({ emoji: "⚠️", level: "warn", label: "Camara caida" });
+      return alerts;
+    }
     if (n.status === "down") alerts.push({ emoji: "🔴", level: "crit", label: "Offline" });
     else if (n.status === "stale") alerts.push({ emoji: "⏳", level: "warn", label: "Sin actualizar" });
+
+    if (n.type === "nvr") {
+      const hs = n.hdd?.status;
+      if (hs && hs !== "ok" && hs !== "unknown") {
+        alerts.push({ emoji: "🚨", level: "crit", label: `HDD ${hs}` });
+      }
+      if ((n.cameras_dropped_count || 0) > 0) {
+        alerts.push({ emoji: "📷", level: "warn", label: `${n.cameras_dropped_count} camara(s) caida(s)` });
+      }
+    }
 
     if (n.cpu_pct != null) {
       if (n.cpu_pct >= 90) alerts.push({ emoji: "🔥", level: "crit", label: `CPU ${n.cpu_pct}%` });
@@ -370,6 +457,17 @@
       if (n.ports_total) parts.push(`${n.ports_up ?? 0}/${n.ports_total} UP`);
       if (n.uptime_sec != null) parts.push(`up ${fmtUptime(n.uptime_sec)}`);
       return parts.join(" · ");
+    }
+    if (n.type === "nvr") {
+      const parts = [];
+      if (n.cameras_total != null) parts.push(`${n.cameras_online ?? 0}/${n.cameras_total} cam`);
+      if (n.mem_used_pct != null) parts.push(`RAM ${n.mem_used_pct}%`);
+      if (n.hdd?.status) parts.push(`HDD ${n.hdd.status}`);
+      return parts.join(" · ") || n.ip || "";
+    }
+    if (n.type === "camera") {
+      if (n.status === "up") return n.ip || "online";
+      return n.dropped ? "caida" : "sin uso";
     }
     if (n.type === "host" && (n.cpu_pct != null || n.mem_used_pct != null)) {
       const parts = [];
@@ -444,7 +542,7 @@
         if (txt) drawPill(labelLayer, mx, my - 2, txt, stroke, "#e4e4e7", 9.5);
       } else if (srcType === "router" && tgtType === "ap") {
         drawPill(labelLayer, mx, my - 2, "LAN AP", "#22c55e", "#dcfce7", 9.5);
-      } else if (srcType === "switch" && (tgtType === "host" || tgtType === "hub")) {
+      } else if (srcType === "switch" && (tgtType === "host" || tgtType === "hub" || tgtType === "nvr")) {
         // Place pill right above the target card so sibling links never collide
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
         const txt = [shortPortLabel(l.label), rate].filter(Boolean).join(" · ");
@@ -466,12 +564,14 @@
         x: -w / 2, y: -h / 2, width: w, height: h, rx: 8,
         fill: hasCrit ? "#2b1d20" : "#232329", stroke: borderStroke, "stroke-width": hasCrit ? 2.6 : 2
       }));
-      const title = (n.name || n.id).slice(0, 21);
+      const isCam = n.type === "camera";
+      const title = (n.name || n.id).slice(0, isCam ? 16 : 21);
+      g.style.cursor = "pointer";
       g.appendChild(el("text", {
-        x: 0, y: -4, fill: "#f4f4f5", "font-size": 10.5, "font-weight": 600, "text-anchor": "middle"
+        x: 0, y: isCam ? -2 : -4, fill: "#f4f4f5", "font-size": isCam ? 8.8 : 10.5, "font-weight": 600, "text-anchor": "middle"
       }, title));
       g.appendChild(el("text", {
-        x: 0, y: 12, fill: "#a1a1aa", "font-size": 8.6, "text-anchor": "middle"
+        x: 0, y: isCam ? 10 : 12, fill: "#a1a1aa", "font-size": isCam ? 7.6 : 8.6, "text-anchor": "middle"
       }, cardSubtitle(n)));
       if (alerts.length) {
         const badgeTxt = [...new Set(alerts.map((a) => a.emoji))].join(" ");
@@ -486,8 +586,140 @@
       }
       g.addEventListener("mousemove", (e) => showTip(e, n, incomingLink[n.id]));
       g.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+      g.addEventListener("mouseup", (e) => {
+        if (dragStart && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) < 5) {
+          selectedNodeId = n.id;
+          renderDetail(n, incomingLink[n.id]);
+        }
+      });
       nodeLayer.appendChild(g);
     }
+
+    if (selectedNodeId) {
+      const sel = nodeById[selectedNodeId];
+      if (sel) renderDetail(sel, incomingLink[selectedNodeId]);
+    }
+  }
+
+  function renderDetail(n, linkInfo) {
+    detailPanel.textContent = "";
+    const head = hEl("div", "dp-head");
+    head.appendChild(hEl("div", "dp-title", n.name || n.id));
+    const closeBtn = hEl("button", "dp-close", "×");
+    closeBtn.addEventListener("click", () => {
+      selectedNodeId = null;
+      detailPanel.style.display = "none";
+    });
+    head.appendChild(closeBtn);
+    detailPanel.appendChild(head);
+
+    const kv = hEl("div", "dp-kv");
+    const addKv = (k, v) => {
+      if (v === undefined || v === null || v === "") return;
+      kv.appendChild(hEl("div", "dp-k", k));
+      kv.appendChild(hEl("div", "dp-v", String(v)));
+    };
+    addKv("Tipo", n.type);
+    addKv("Estado", n.status);
+    addKv("IP", n.ip);
+    addKv("MAC", n.mac);
+    addKv("Fuente", n.source);
+    if (n.model) addKv("Modelo", n.model);
+    if (n.firmware_version) addKv("Firmware", n.firmware_version);
+    if (n.uptime_sec != null) addKv("Uptime", fmtUptime(n.uptime_sec));
+    if (n.cpu_pct != null) addKv("CPU", `${n.cpu_pct}%`);
+    if (n.mem_used_pct != null) {
+      const memExtra = (n.memory_used_mb != null && n.memory_avail_mb != null)
+        ? ` (${n.memory_used_mb} / ${n.memory_used_mb + n.memory_avail_mb} MB)`
+        : "";
+      addKv("RAM", `${n.mem_used_pct}%${memExtra}`);
+    }
+    if (n.band) addKv("Banda", n.band);
+    if (n.rssi != null) addKv("Senal", `${n.rssi} dBm`);
+    if (n.tx_rate_mbps != null) addKv("Link TX/RX", `${n.tx_rate_mbps} / ${n.rx_rate_mbps ?? "-"} Mbps`);
+    if (linkInfo?.label) addKv("Enlace", linkInfo.label);
+    if (linkInfo?.rx_mbps != null || linkInfo?.tx_mbps != null) {
+      addKv("Trafico", `${linkInfo.rx_mbps ?? 0} / ${linkInfo.tx_mbps ?? 0} Mbps`);
+    }
+    if (n.sys_descr) addKv("OS", n.sys_descr);
+    detailPanel.appendChild(kv);
+
+    if (n.type === "nvr" && n.details) {
+      const drives = n.details.drives || [];
+      if (drives.length) {
+        detailPanel.appendChild(hEl("div", "dp-sec", "Discos HDD"));
+        const tbl = hEl("table", "dp-table");
+        const hr = hEl("tr");
+        ["ID", "Estado", "Capacidad", "Libre"].forEach((t) => hr.appendChild(hEl("th", "", t)));
+        tbl.appendChild(hr);
+        for (const d of drives) {
+          const tr = hEl("tr");
+          tr.appendChild(hEl("td", "", d.id));
+          const tdSt = hEl("td");
+          tdSt.appendChild(hEl("span", `badge ${d.status === "ok" ? "up" : "err"}`, d.status));
+          tr.appendChild(tdSt);
+          tr.appendChild(hEl("td", "", d.capacity_mb != null ? `${Math.round(d.capacity_mb / 1024)} GB` : "-"));
+          tr.appendChild(hEl("td", "", d.free_mb != null ? `${Math.round(d.free_mb / 1024)} GB` : "-"));
+          tbl.appendChild(tr);
+        }
+        detailPanel.appendChild(tbl);
+      }
+      const cams = n.details.cameras || [];
+      if (cams.length) {
+        detailPanel.appendChild(hEl("div", "dp-sec", `Camaras (${n.cameras_online ?? 0}/${n.cameras_total ?? cams.length})`));
+        const tbl = hEl("table", "dp-table");
+        const hr = hEl("tr");
+        ["Canal", "Nombre", "IP", "Estado"].forEach((t) => hr.appendChild(hEl("th", "", t)));
+        tbl.appendChild(hr);
+        for (const c of cams) {
+          const tr = hEl("tr");
+          tr.appendChild(hEl("td", "", c.label));
+          tr.appendChild(hEl("td", "", c.name || "-"));
+          tr.appendChild(hEl("td", "", c.ip || "-"));
+          const tdSt = hEl("td");
+          const cls = c.online ? "up" : (c.dropped ? "drop" : "down");
+          const txt = c.online ? "online" : (c.dropped ? "caida" : "sin uso");
+          tdSt.appendChild(hEl("span", `badge ${cls}`, txt));
+          tr.appendChild(tdSt);
+          tbl.appendChild(tr);
+        }
+        detailPanel.appendChild(tbl);
+      }
+    } else if (n.type === "switch" && n.details?.ports) {
+      detailPanel.appendChild(hEl("div", "dp-sec", `Puertos (${n.ports_up ?? 0}/${n.ports_total ?? n.details.ports.length} UP)`));
+      const tbl = hEl("table", "dp-table");
+      const hr = hEl("tr");
+      ["Puerto", "Estado", "Vel.", "RX/TX Mbps"].forEach((t) => hr.appendChild(hEl("th", "", t)));
+      tbl.appendChild(hr);
+      for (const p of n.details.ports) {
+        const tr = hEl("tr");
+        tr.appendChild(hEl("td", "", p.display || p.port));
+        const tdSt = hEl("td");
+        tdSt.appendChild(hEl("span", `badge ${p.status === "up" ? "up" : "down"}`, p.is_uplink ? "uplink" : p.status));
+        tr.appendChild(tdSt);
+        tr.appendChild(hEl("td", "", p.speed_mbps ? `${p.speed_mbps}` : "-"));
+        tr.appendChild(hEl("td", "", (p.rx_mbps != null || p.tx_mbps != null) ? `${p.rx_mbps ?? 0}/${p.tx_mbps ?? 0}` : "-"));
+        tbl.appendChild(tr);
+      }
+      detailPanel.appendChild(tbl);
+    } else if (n.type === "router" && n.details?.interfaces) {
+      detailPanel.appendChild(hEl("div", "dp-sec", "Interfaces"));
+      const tbl = hEl("table", "dp-table");
+      const hr = hEl("tr");
+      ["Interfaz", "Estado", "RX/TX Mbps"].forEach((t) => hr.appendChild(hEl("th", "", t)));
+      tbl.appendChild(hr);
+      for (const it of n.details.interfaces) {
+        const tr = hEl("tr");
+        tr.appendChild(hEl("td", "", it.name));
+        const tdSt = hEl("td");
+        tdSt.appendChild(hEl("span", `badge ${it.status === "up" ? "up" : "down"}`, it.status));
+        tr.appendChild(tdSt);
+        tr.appendChild(hEl("td", "", (it.rx_mbps != null || it.tx_mbps != null) ? `${it.rx_mbps ?? 0}/${it.tx_mbps ?? 0}` : "-"));
+        tbl.appendChild(tr);
+      }
+      detailPanel.appendChild(tbl);
+    }
+    detailPanel.style.display = "block";
   }
 
   async function fetchTopology() {
@@ -534,17 +766,40 @@
       if (!res.ok) return;
       const data = await res.json();
       chartsEl.textContent = "";
-      chartsEl.appendChild(makeLineChart(
-        "Router CPU (%)",
-        data.router || [],
-        [{ key: "cpu_pct_avg", label: "CPU avg", color: "#3b82f6" }, { key: "cpu_pct_max", label: "CPU max", color: "#f59e0b" }],
-        "%"
-      ));
+      const devEntries = Object.entries(data.devices || {});
+      if (devEntries.length) {
+        for (const [devName, pts] of devEntries) {
+          const hasCpu = pts.some((p) => p.cpu_pct_avg != null);
+          const hasMem = pts.some((p) => p.mem_used_pct_avg != null);
+          const s = [];
+          if (hasCpu) s.push({ key: "cpu_pct_avg", label: "CPU avg", color: "#3b82f6" });
+          if (hasCpu) s.push({ key: "cpu_pct_max", label: "CPU max", color: "#a855f7" });
+          if (hasMem) s.push({ key: "mem_used_pct_avg", label: "RAM avg", color: "#f59e0b" });
+          if (s.length) {
+            chartsEl.appendChild(makeLineChart(`${devName} (CPU/RAM %)`, pts, s, "%"));
+          }
+        }
+      } else {
+        chartsEl.appendChild(makeLineChart(
+          "Router CPU (%)",
+          data.router || [],
+          [{ key: "cpu_pct_avg", label: "CPU avg", color: "#3b82f6" }, { key: "cpu_pct_max", label: "CPU max", color: "#f59e0b" }],
+          "%"
+        ));
+      }
       for (const [ifName, pts] of Object.entries(data.wans || {})) {
         chartsEl.appendChild(makeLineChart(
           `WAN ${ifName} (Mbps)`,
           pts,
           [{ key: "rx_mbps_avg", label: "RX avg", color: "#22c55e" }, { key: "tx_mbps_avg", label: "TX avg", color: "#a855f7" }],
+          "Mbps"
+        ));
+      }
+      for (const [portName, pts] of Object.entries(data.switch_ports || {})) {
+        chartsEl.appendChild(makeLineChart(
+          `Switch ${portName} (Mbps)`,
+          pts,
+          [{ key: "rx_mbps_avg", label: "RX avg", color: "#22c55e" }, { key: "tx_mbps_avg", label: "TX avg", color: "#06b6d4" }],
           "Mbps"
         ));
       }

@@ -88,6 +88,21 @@ class Settings:
     tplink_backoff: int
     tplink_stale_ttl: int
 
+    nvr_enabled: bool
+    nvr_host: str
+    nvr_poll_interval: int
+    nvr_timeout: int
+    nvr_isapi_user: str
+    nvr_isapi_pass: str
+    nvr_isapi_verify_tls: bool
+
+    router_rest_enabled: bool
+    router_rest_url: str
+    router_rest_user: str
+    router_rest_pass: str
+    router_rest_verify_tls: bool
+    router_rest_timeout: int
+
 
 def load_settings() -> Settings:
     api_key = _str("BRIDGE_API_KEY")
@@ -117,6 +132,20 @@ def load_settings() -> Settings:
     tplink_password = _str("TPLINK_PASSWORD")
     if tplink_enabled and not tplink_password:
         raise RuntimeError("TPLINK_ENABLED=true requires TPLINK_PASSWORD")
+
+    nvr_enabled = _bool("NVR_ENABLED", False)
+    nvr_host = _str("NVR_HOST")
+    nvr_isapi_user = _str("NVR_ISAPI_USER")
+    nvr_isapi_pass = _str("NVR_ISAPI_PASS")
+    if nvr_enabled and not (nvr_host and nvr_isapi_user and nvr_isapi_pass):
+        raise RuntimeError("NVR_ENABLED=true requires NVR_HOST, NVR_ISAPI_USER, NVR_ISAPI_PASS")
+
+    router_rest_enabled = _bool("ROUTER_REST_ENABLED", False)
+    router_rest_url = _str("ROUTER_REST_URL", "https://192.168.1.1").rstrip("/")
+    router_rest_user = _str("ROUTER_REST_USER")
+    router_rest_pass = _str("ROUTER_REST_PASS")
+    if router_rest_enabled and not (router_rest_url and router_rest_user and router_rest_pass):
+        raise RuntimeError("ROUTER_REST_ENABLED=true requires ROUTER_REST_URL, ROUTER_REST_USER, ROUTER_REST_PASS")
 
     return Settings(
         bind_host=_str("BRIDGE_BIND_HOST", "127.0.0.1"),
@@ -156,4 +185,17 @@ def load_settings() -> Settings:
         tplink_timeout=_int("TPLINK_TIMEOUT_SECONDS", 10, min_val=2),
         tplink_backoff=_int("TPLINK_BACKOFF_SECONDS", 120, min_val=10),
         tplink_stale_ttl=_int("TPLINK_STALE_TTL_SECONDS", 300, min_val=30),
+        nvr_enabled=nvr_enabled,
+        nvr_host=nvr_host,
+        nvr_poll_interval=_int("NVR_POLL_INTERVAL_SECONDS", 300, min_val=30),
+        nvr_timeout=_int("NVR_TIMEOUT_SECONDS", 5, min_val=1),
+        nvr_isapi_user=nvr_isapi_user,
+        nvr_isapi_pass=nvr_isapi_pass,
+        nvr_isapi_verify_tls=_bool("NVR_ISAPI_VERIFY_TLS", False),
+        router_rest_enabled=router_rest_enabled,
+        router_rest_url=router_rest_url,
+        router_rest_user=router_rest_user,
+        router_rest_pass=router_rest_pass,
+        router_rest_verify_tls=_bool("ROUTER_REST_VERIFY_TLS", False),
+        router_rest_timeout=_int("ROUTER_REST_TIMEOUT_SECONDS", 5, min_val=1),
     )

@@ -633,7 +633,7 @@
       push("Trafico", `${linkInfo.rx_mbps ?? 0} / ${linkInfo.tx_mbps ?? 0} Mbps`, false);
     }
     if (n.band) push("Banda", n.band, n.type === "wifi_client");
-    if (n.rssi != null) push("Senal", `${n.rssi} dBm`, n.rssi <= -75);
+    if (n.rssi != null) push("Senal", `${n.rssi} dBm`, n.type === "wifi_client" || n.rssi <= -75);
     if (n.tx_rate_mbps != null) push("Link TX/RX", `${n.tx_rate_mbps} / ${n.rx_rate_mbps ?? "-"} Mbps`, false);
     if (n.cpu_pct != null) push("CPU", `${n.cpu_pct}%`, true);
     if (n.mem_used_pct != null) {
@@ -646,7 +646,7 @@
     if (n.fan_rpm != null) push("Ventilador", `${n.fan_rpm} RPM`, true);
     const hddTemp = n.hdd_temp_c ?? n.hdd?.temp_c;
     if (hddTemp != null) push("Temp HDD", `${hddTemp} °C`, true);
-    if (n.hdd?.status) push("HDD", n.hdd.status, n.hdd.status !== "ok");
+    if (n.hdd?.status) push("HDD", n.hdd.status, true);
     for (const d of (n.details?.drives || [])) {
       const smartParts = [];
       if (d.smart_status) smartParts.push(d.smart_status);
@@ -664,10 +664,10 @@
     if (n.cameras_total != null) {
       const dropped = n.cameras_dropped_count || 0;
       const camExtra = dropped > 0 ? ` (${dropped} caida(s))` : "";
-      push("Camaras", `${n.cameras_online ?? 0}/${n.cameras_total} online${camExtra}`, dropped > 0);
+      push("Camaras", `${n.cameras_online ?? 0}/${n.cameras_total} online${camExtra}`, true);
     }
     if (n.uptime_sec != null) push("Uptime", fmtUptime(n.uptime_sec), true);
-    if (n.ports_total != null) push("Puertos", `${n.ports_up ?? 0}/${n.ports_total} UP`, false);
+    if (n.ports_total != null) push("Puertos", `${n.ports_up ?? 0}/${n.ports_total} UP`, true);
     if (n.storage_used_pct != null && n.type !== "nvr") {
       const fd = fullestDisk(n);
       const dName = fd?.name ? ` (${fd.name})` : "";

@@ -47,6 +47,8 @@ OID_LM_FAN_VAL = ".1.3.6.1.4.1.2021.16.3.1.3"        # LM-SENSORS-MIB (RPM)
 OID_MT_CPU_TEMP = ".1.3.6.1.4.1.14988.1.1.3.11.0"    # MIKROTIK-MIB (tenths of Celsius)
 OID_MT_BOARD_TEMP = ".1.3.6.1.4.1.14988.1.1.3.10.0"  # MIKROTIK-MIB (tenths of Celsius)
 OID_MT_FAN_RPM = ".1.3.6.1.4.1.14988.1.1.3.17.0"     # MIKROTIK-MIB (RPM)
+OID_EXT_HW_TEMP = ".1.3.6.1.4.1.8072.1.3.2.3.1.1.7.104.119.95.116.101.109.112"  # NET-SNMP-EXTEND-MIB "hw_temp" (mC)
+OID_EXT_HW_FAN = ".1.3.6.1.4.1.8072.1.3.2.3.1.1.6.104.119.95.102.97.110"        # NET-SNMP-EXTEND-MIB "hw_fan" (RPM)
 
 
 def _unquote(val: str) -> str:
@@ -211,12 +213,14 @@ class SnmpClient:
             except Exception:
                 return []
 
-        mt_cpu, mt_board, mt_fan, lm_temps, lm_fans = await asyncio.gather(
+        mt_cpu, mt_board, mt_fan, lm_temps, lm_fans, ext_temp, ext_fan = await asyncio.gather(
             _safe_get_int(OID_MT_CPU_TEMP),
             _safe_get_int(OID_MT_BOARD_TEMP),
             _safe_get_int(OID_MT_FAN_RPM),
             _safe_walk_ints(OID_LM_TEMP_VAL),
             _safe_walk_ints(OID_LM_FAN_VAL),
+            _safe_get_int(OID_EXT_HW_TEMP),
+            _safe_get_int(OID_EXT_HW_FAN),
         )
 
         for raw_t in (mt_cpu, mt_board):
@@ -225,9 +229,13 @@ class SnmpClient:
         for raw_t in lm_temps:
             if 0 < raw_t < 150000:
                 temps.append(round(raw_t / 1000.0, 1))
+        if ext_temp is not None and 0 < ext_temp < 150000:
+            temps.append(round(ext_temp / 1000.0, 1))
 
         if mt_fan is not None and mt_fan > 0:
             fans.append(mt_fan)
+        if ext_fan is not None and ext_fan > 0:
+            fans.append(ext_fan)
         for f in lm_fans:
             if f > 0:
                 fans.append(f)

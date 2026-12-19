@@ -334,6 +334,11 @@
     }
     if (n.type === "wan") return { w: 146, h: 42 };
     if (n.type === "camera") return { w: 102, h: 32 };
+    if (n.type === "host" && (n.cpu_pct != null || n.mem_used_pct != null || n.temp_c != null)) {
+      const sub = cardSubtitle(n);
+      const w = Math.max(146, Math.round(Math.max((n.name || n.id).length, sub.length) * 5.4 + 22));
+      return { w, h: 48 };
+    }
     return { w: 132, h: 46 };
   }
 
@@ -601,6 +606,13 @@
       const parts = [];
       if (n.cpu_pct != null) parts.push(`CPU ${n.cpu_pct}%`);
       if (n.mem_used_pct != null) parts.push(`RAM ${n.mem_used_pct}%`);
+      return parts.join(" · ");
+    }
+    if (n.type === "host" && (n.cpu_pct != null || n.mem_used_pct != null || n.temp_c != null)) {
+      const parts = [];
+      if (n.cpu_pct != null) parts.push(`CPU ${n.cpu_pct}%`);
+      if (n.mem_used_pct != null) parts.push(`RAM ${n.mem_used_pct}%`);
+      if (n.temp_c != null) parts.push(`${n.temp_c}°C`);
       return parts.join(" · ");
     }
     if (n.type === "wifi_client") {

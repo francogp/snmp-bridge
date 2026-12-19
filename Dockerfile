@@ -1,19 +1,29 @@
-FROM python:3.12-slim
+# syntax=docker/dockerfile:1
+ARG PYTHON_IMAGE=python:3.12.16-slim-trixie
+FROM ${PYTHON_IMAGE} AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends snmp \
-    && rm -rf /var/lib/apt/lists/*
+ARG APP_UID=1000
+ARG APP_GID=1000
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && apt-get update && apt-get install -y --no-install-recommends snmp
 
 ENV MIBS="" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=bind,source=requirements.txt,target=requirements.txt \
+    pip install -r requirements.txt
 
-COPY app/ ./app/
-RUN mkdir -p /app/data && chown -R 1000:1000 /app
+COPY --link --chown=${APP_UID}:${APP_GID} app/ ./app/
+RUN install -d -o ${APP_UID} -g ${APP_GID} /app/data
 
+USER ${APP_UID}:${APP_GID}
 EXPOSE 8010
-
-CMD ["sh", "-c", "exec uvicorn app.main:app --host ${BRIDGE_BIND_HOST:-192.168.88.210} --port ${BRIDGE_PORT:-8010}"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python", "-m", "app.healthcheck"]
+ENTRYPOINT ["python", "-m", "app"]

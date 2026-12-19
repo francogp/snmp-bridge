@@ -443,7 +443,7 @@ class BridgeState:
         }
 
     def rebuild_topology(self) -> None:
-        # 1. Filter ARP to 192.168.88.0/24
+        # 1. Filter ARP to LAN_CIDR
         lan_arp_by_mac: dict[str, str] = {}
         lan_arp_by_ip: dict[str, str] = {}
         for row in self.router_topo.get("arp", []):

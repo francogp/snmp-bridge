@@ -2,7 +2,9 @@ import asyncio
 import os
 import tempfile
 import unittest
+import unittest.mock
 
+from app.config import load_settings
 from app.db import MetricsDB
 from app.dhcp_client import parse_dhcp_leases
 from app.nvr_client import (
@@ -175,6 +177,37 @@ class TestCameraStateDB(unittest.TestCase):
                     db.close()
 
         asyncio.run(_run())
+
+
+class TestConfigDefaults(unittest.TestCase):
+    def _base_env(self) -> dict[str, str]:
+        return {
+            "BRIDGE_API_KEY": "a" * 32,
+            "ROUTER_ENABLED": "false",
+            "SWITCH_ENABLED": "false",
+            "NVR_ENABLED": "false",
+            "ROUTER_REST_ENABLED": "false",
+        }
+
+    def test_allowed_cidrs_derived_from_lan_cidr_and_tplink_opt_in(self):
+        env = self._base_env()
+        env["LAN_CIDR"] = "10.20.30.0/24"
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            s = load_settings()
+        self.assertEqual(
+            [str(c) for c in s.allowed_cidrs],
+            ["10.20.30.0/24", "127.0.0.1/32"],
+        )
+        self.assertFalse(s.tplink_enabled)
+        self.assertEqual(s.tplink_host, "")
+
+    def test_tplink_enabled_requires_host_and_password(self):
+        env = self._base_env()
+        env["TPLINK_ENABLED"] = "true"
+        env["TPLINK_PASSWORD"] = "secret"
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(RuntimeError):
+                load_settings()
 
 
 if __name__ == "__main__":

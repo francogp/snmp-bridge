@@ -1,10 +1,14 @@
-# Keep build context minimal (Dockerfile only copies requirements.txt + app/)
+# Keep build context minimal (Dockerfile only mounts requirements.txt + copies app/)
 .git
 .github
 .agents
 skills-lock.json
 tests
 data
+*.md
+LICENSE
+Dockerfile
+compose*.yaml
 .env
 .env.*
 !.env.example

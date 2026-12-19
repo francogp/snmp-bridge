@@ -109,7 +109,8 @@ def load_settings() -> Settings:
     if api_key.lower() in PLACEHOLDER_KEYS:
         raise RuntimeError("BRIDGE_API_KEY must be set to a strong non-placeholder value in .env")
 
-    raw_cidrs = _str("ALLOWED_CIDRS", "192.168.88.0/24,192.168.100.0/24,127.0.0.1/32")
+    lan_cidr = ipaddress.ip_network(_str("LAN_CIDR", "192.168.1.0/24"), strict=False)
+    raw_cidrs = _str("ALLOWED_CIDRS", f"{lan_cidr},127.0.0.1/32")
     cidrs = tuple(
         ipaddress.ip_network(item.strip(), strict=False)
         for item in raw_cidrs.split(",")
@@ -128,10 +129,11 @@ def load_settings() -> Settings:
     if switch_enabled and not switch_snmp_community:
         raise RuntimeError("SWITCH_ENABLED=true requires SWITCH_SNMP_COMMUNITY")
 
-    tplink_enabled = _bool("TPLINK_ENABLED", True)
+    tplink_enabled = _bool("TPLINK_ENABLED", False)
+    tplink_host = _str("TPLINK_HOST")
     tplink_password = _str("TPLINK_PASSWORD")
-    if tplink_enabled and not tplink_password:
-        raise RuntimeError("TPLINK_ENABLED=true requires TPLINK_PASSWORD")
+    if tplink_enabled and not (tplink_host and tplink_password):
+        raise RuntimeError("TPLINK_ENABLED=true requires TPLINK_HOST, TPLINK_PASSWORD")
 
     nvr_enabled = _bool("NVR_ENABLED", False)
     nvr_host = _str("NVR_HOST")
@@ -151,7 +153,7 @@ def load_settings() -> Settings:
         bind_host=_str("BRIDGE_BIND_HOST", "127.0.0.1"),
         port=_int("BRIDGE_PORT", 8010, min_val=1),
         api_key=api_key,
-        lan_cidr=ipaddress.ip_network(_str("LAN_CIDR", "192.168.1.0/24"), strict=False),
+        lan_cidr=lan_cidr,
         allowed_cidrs=cidrs,
         frame_ancestors=_str("FRAME_ANCESTORS", "http://127.0.0.1:8080"),
         rdns_enabled=_bool("RDNS_ENABLED", False),
@@ -180,7 +182,7 @@ def load_settings() -> Settings:
         switch_host=_str("SWITCH_HOST", "192.168.1.2"),
         switch_snmp_community=switch_snmp_community,
         tplink_enabled=tplink_enabled,
-        tplink_host=_str("TPLINK_HOST", "http://192.168.88.32"),
+        tplink_host=tplink_host,
         tplink_password=tplink_password,
         tplink_timeout=_int("TPLINK_TIMEOUT_SECONDS", 10, min_val=2),
         tplink_backoff=_int("TPLINK_BACKOFF_SECONDS", 120, min_val=10),

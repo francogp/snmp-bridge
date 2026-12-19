@@ -16,20 +16,39 @@ Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON 
 ```yaml
 services:
   snmp-bridge:
-    image: ghcr.io/francogp/snmp-bridge:latest
+    image: ghcr.io/${GHCR_IMAGE:-francogp/snmp-bridge:latest}
+    pull_policy: always
     container_name: snmp-bridge
     restart: unless-stopped
-    user: "1000:1000"
+    user: "${PUID:-1000}:${PGID:-1000}"
     network_mode: host
     env_file:
       - .env
     volumes:
-      - ./data:/app/data
+      - snmp-bridge-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=${TMPFS_SIZE:-16m},mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${MEM_LIMIT:-256m}
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-10m}
+        max-file: "${LOG_MAX_FILE:-3}"
     healthcheck:
-      test: ["CMD", "python3", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://{os.getenv(\"BRIDGE_BIND_HOST\", \"127.0.0.1\")}:{os.getenv(\"BRIDGE_PORT\", \"8010\")}/health', timeout=3).read()"]
-      interval: 30s
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: ${HEALTHCHECK_INTERVAL:-30s}
       timeout: 5s
       retries: 3
+      start_period: 20s
+
+volumes:
+  snmp-bridge-data:
+    name: ${DATA_VOLUME_NAME:-snmp-bridge-data}
 ```
 
 ### 2. `.env`
@@ -76,9 +95,10 @@ TPLINK_PASSWORD=your-tplink-admin-password
 ### 3. Deploy
 
 ```bash
-mkdir -p data && chown 1000:1000 data
 docker compose up -d
 ```
+
+SQLite data lives in the named Docker volume `snmp-bridge-data` (no manual `mkdir`/`chown` needed). With `latest` + `pull_policy: always`, redeploying automatically pulls the newest CI-tested image.
 
 To build locally instead of pulling from GHCR:
 

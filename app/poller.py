@@ -528,6 +528,13 @@ class BridgeState:
                         merged["uptime_sec"] = we["uptime_sec"]
                     if we.get("sys_descr") is not None:
                         merged["sys_descr"] = we["sys_descr"]
+                    hw_inline = parse_hardware_exporter_metrics(win_txt)
+                    if hw_inline.get("temp_c") is not None and hw_txt is None:
+                        merged["temp_c"] = hw_inline["temp_c"]
+                    if hw_inline.get("hdd_temp_c") is not None and hw_txt is None:
+                        merged["hdd_temp_c"] = hw_inline["hdd_temp_c"]
+                    if hw_inline.get("fan_rpm") is not None and hw_txt is None:
+                        merged["fan_rpm"] = hw_inline["fan_rpm"]
                 if hw_txt is not None:
                     hw = parse_hardware_exporter_metrics(hw_txt)
                     merged["has_lhm"] = True

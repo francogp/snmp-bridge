@@ -438,6 +438,8 @@
     };
     add("Nombre", n.name);
     add("Tipo", n.type);
+    if (n.status === "arp") add("Estado", "En caché ARP, no confirmado");
+    else if (n.status && n.status !== "up") add("Estado", n.status);
     add("IP", n.ip);
     add("MAC", n.mac);
     add("Fuente", n.source);
@@ -449,14 +451,33 @@
     if (n.cpu_pct != null) add("CPU", `${n.cpu_pct}%`);
     if (n.mem_used_pct != null) add("RAM", `${n.mem_used_pct}%`);
     if (n.temp_c != null) add("Temp", `${n.temp_c} °C`);
+    if (n.fan_rpm != null) add("Ventilador", `${n.fan_rpm} RPM`);
+    const hddTemp = n.hdd_temp_c ?? n.hdd?.temp_c;
+    if (hddTemp != null) add("Temp HDD", `${hddTemp} °C`);
+    if (n.hdd?.status) add("HDD", n.hdd.status);
+    for (const d of (n.details?.drives || [])) {
+      const smartParts = [];
+      if (d.smart_status) smartParts.push(d.smart_status);
+      if (d.temp_c != null) smartParts.push(`${d.temp_c} °C`);
+      if (d.power_on_days != null) smartParts.push(`${d.power_on_days}d`);
+      if (d.power_on_hours != null) smartParts.push(`${d.power_on_hours}h`);
+      if (d.reallocated_sectors != null && d.reallocated_sectors > 0) smartParts.push(`realloc=${d.reallocated_sectors}`);
+      if (smartParts.length) add(`SMART HDD ${d.id}`, smartParts.join(" · "));
+    }
+    if (n.cameras_total != null) {
+      const camExtra = (n.cameras_dropped_count || 0) > 0 ? ` (${n.cameras_dropped_count} caida(s))` : "";
+      add("Camaras", `${n.cameras_online ?? 0}/${n.cameras_total} online${camExtra}`);
+    }
     if (n.uptime_sec != null) add("Uptime", fmtUptime(n.uptime_sec));
     if (n.ports_total != null) add("Puertos", `${n.ports_up ?? 0}/${n.ports_total} UP`);
     if (n.sys_descr) add("OS", n.sys_descr.slice(0, 80));
     const alerts = getNodeAlerts(n);
     if (alerts.length) add("Alertas", alerts.map((a) => `${a.emoji} ${a.label}`).join(" · "));
     tooltip.style.display = "block";
-    tooltip.style.left = `${Math.min(window.innerWidth - 290, e.clientX + 12)}px`;
-    tooltip.style.top = `${Math.min(window.innerHeight - 210, e.clientY + 12)}px`;
+    const maxL = window.innerWidth - Math.max(290, tooltip.offsetWidth + 16);
+    const maxT = window.innerHeight - Math.max(210, tooltip.offsetHeight + 16);
+    tooltip.style.left = `${Math.max(8, Math.min(maxL, e.clientX + 12))}px`;
+    tooltip.style.top = `${Math.max(8, Math.min(maxT, e.clientY + 12))}px`;
   }
 
   function getNodeAlerts(n) {

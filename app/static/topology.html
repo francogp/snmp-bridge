@@ -666,13 +666,13 @@
       const camExtra = dropped > 0 ? ` (${dropped} caida(s))` : "";
       push("Camaras", `${n.cameras_online ?? 0}/${n.cameras_total} online${camExtra}`, dropped > 0);
     }
-    if (n.uptime_sec != null) push("Uptime", fmtUptime(n.uptime_sec), false);
+    if (n.uptime_sec != null) push("Uptime", fmtUptime(n.uptime_sec), true);
     if (n.ports_total != null) push("Puertos", `${n.ports_up ?? 0}/${n.ports_total} UP`, false);
     if (n.storage_used_pct != null && n.type !== "nvr") {
       const fd = fullestDisk(n);
       const dName = fd?.name ? ` (${fd.name})` : "";
       const freeVal = fd?.free_gb != null ? ` · ${fmtGb(fd.free_gb)} libres` : "";
-      push(`Disco${dName}`, `${n.storage_used_pct}% usado${freeVal}`, n.storage_used_pct >= 80);
+      push(`Disco${dName}`, `${n.storage_used_pct}% usado${freeVal}`, true);
     }
     if (n.details?.mlo) {
       push("MLO", `2.4G ${n.details.mlo.mlo_2g ? "ON" : "OFF"} · 5G ${n.details.mlo.mlo_5g ? "ON" : "OFF"}`, false);

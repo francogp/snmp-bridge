@@ -113,13 +113,34 @@ def _filter_ghost_duplicates(clients_by_mac: dict[str, dict[str, Any]]) -> dict[
         for c in clients_by_mac.values()
         if c.get("hostname") and c.get("ip")
     }
+    # Active client MAC signatures (first_byte & ~0x02, bytes 2..5) to drop Wi-Fi 7 MLO / virtual LAA ghosts without IP
+    known_laa_tails = set()
+    for mac, c in clients_by_mac.items():
+        if not c.get("ip"):
+            continue
+        parts = mac.split(":")
+        if len(parts) == 6:
+            try:
+                base_b0 = int(parts[0], 16) & ~0x02
+                known_laa_tails.add((base_b0, ":".join(parts[1:5])))
+            except ValueError:
+                pass
     filtered: dict[str, dict[str, Any]] = {}
     for mac, entry in clients_by_mac.items():
         if _is_placeholder(mac, entry.get("ip")):
             continue
-        norm_name = re.sub(r"[^a-z0-9]", "", (entry.get("hostname") or "").lower())
-        if not entry.get("ip") and norm_name and norm_name in known_names:
-            continue
+        if not entry.get("ip"):
+            norm_name = re.sub(r"[^a-z0-9]", "", (entry.get("hostname") or "").lower())
+            if norm_name and norm_name in known_names:
+                continue
+            parts = mac.split(":")
+            if len(parts) == 6:
+                try:
+                    b0 = int(parts[0], 16)
+                    if (b0 & 0x02) and ((b0 & ~0x02, ":".join(parts[1:5])) in known_laa_tails):
+                        continue
+                except ValueError:
+                    pass
         filtered[mac] = entry
     return filtered
 

@@ -128,6 +128,13 @@ async def topology_data(request: Request) -> Response:
     return JSONResponse(content=state.get_topology_payload(), headers={"ETag": state.topology_etag})
 
 
+@app.post("/topology/refresh", dependencies=[Depends(require_lan_cidr)])
+async def topology_refresh() -> JSONResponse:
+    result = await state.force_refresh()
+    payload = {**result, "topology": state.get_topology_payload()}
+    return JSONResponse(content=payload, headers={"ETag": state.topology_etag})
+
+
 @app.get("/topology/history", dependencies=[Depends(require_lan_cidr)])
 async def topology_history(hours: int = Query(default=24, ge=1, le=settings.retention_days * 24)) -> dict[str, Any]:
     hist = await db.get_history(hours, state.detected_wan_ifaces())

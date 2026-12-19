@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from urllib.parse import urlparse
 
 from app.config import Settings, normalize_mac
 
@@ -24,58 +27,154 @@ def _enum_band(conn_type: Any) -> str:
     return "unknown"
 
 
+def _normalize_status_devices(status: Any) -> dict[str, dict[str, Any]]:
+    status_devices: dict[str, dict[str, Any]] = {}
+    for d in getattr(status, "devices", []) or []:
+        mac = normalize_mac(str(getattr(d, "macaddr", "") or ""))
+        if not mac:
+            continue
+        ip = str(getattr(d, "ipaddr", "") or "")
+        tx_raw = getattr(d, "tx_rate", None)
+        rx_raw = getattr(d, "rx_rate", None)
+        status_devices[mac] = {
+            "mac": mac,
+            "ip": None if ip in ("", "0.0.0.0") else ip,
+            "hostname": str(getattr(d, "hostname", "") or "") or None,
+            "band": _enum_band(getattr(d, "type", None)),
+            "rssi": getattr(d, "signal", None),
+            "tx_rate_mbps": round(tx_raw / 1000.0, 1) if isinstance(tx_raw, (int, float)) else None,
+            "rx_rate_mbps": round(rx_raw / 1000.0, 1) if isinstance(rx_raw, (int, float)) else None,
+        }
+    return status_devices
+
+
+def _set_client_timeout(client: Any, timeout: int) -> None:
+    for attr in ("timeout", "_timeout"):
+        if hasattr(client, attr):
+            try:
+                setattr(client, attr, timeout)
+            except Exception:
+                pass
+
+
+def _extract_host_ip(host_or_url: str) -> str | None:
+    raw = (host_or_url or "").strip()
+    if not raw:
+        return None
+    if "://" in raw:
+        parsed = urlparse(raw)
+        return parsed.hostname
+    return raw.split("/")[0].split(":")[0]
+
+
+def _is_placeholder(mac: str, ip: str | None) -> bool:
+    return mac.startswith("02:00:00:00:00:") and not ip
+
+
+def _merge_client_record(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Merge satellite/status detail into an existing client entry without losing valid data."""
+    if existing.get("ip") and not incoming.get("ip"):
+        return existing
+
+    merged = dict(existing)
+    for key in ("ip", "hostname", "tx_rate_mbps", "rx_rate_mbps"):
+        if incoming.get(key) is not None:
+            merged[key] = incoming[key]
+
+    in_band = incoming.get("band")
+    if in_band and in_band != "unknown":
+        merged["band"] = in_band
+    elif not merged.get("band"):
+        merged["band"] = in_band or "unknown"
+
+    in_rssi = incoming.get("rssi")
+    if in_rssi is not None and (merged.get("rssi") is None or in_rssi != 0):
+        merged["rssi"] = in_rssi
+
+    # If the incoming entry is from a satellite with a real wireless RSSI/band, trust its AP attribution
+    if incoming.get("ap_name") and (
+        not existing.get("ap_name")
+        or (in_rssi is not None and existing.get("rssi") is None)
+        or (not existing.get("ip") and incoming.get("ip"))
+    ):
+        merged["ap_name"] = incoming["ap_name"]
+
+    if "is_wired" in incoming and merged.get("band") == "wired":
+        merged["is_wired"] = True
+    elif merged.get("band") in ("2.4G", "5G", "6G"):
+        merged["is_wired"] = False
+
+    return merged
+
+
+def _filter_ghost_duplicates(clients_by_mac: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    known_names = {
+        re.sub(r"[^a-z0-9]", "", (c.get("hostname") or "").lower())
+        for c in clients_by_mac.values()
+        if c.get("hostname") and c.get("ip")
+    }
+    filtered: dict[str, dict[str, Any]] = {}
+    for mac, entry in clients_by_mac.items():
+        if _is_placeholder(mac, entry.get("ip")):
+            continue
+        norm_name = re.sub(r"[^a-z0-9]", "", (entry.get("hostname") or "").lower())
+        if not entry.get("ip") and norm_name and norm_name in known_names:
+            continue
+        filtered[mac] = entry
+    return filtered
+
+
 class TplinkClient:
     def __init__(self, settings: Settings) -> None:
         self.s = settings
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tplink")
+        self._satellite_backoff: dict[str, float] = {}
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
-    async def collect(self) -> dict[str, Any]:
+    async def collect(self, force: bool = False) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, self._collect_sync)
+        return await loop.run_in_executor(self._executor, self._collect_sync, force)
 
-    def _collect_sync(self) -> dict[str, Any]:
+    def _fetch_node_status_devices(self, url: str, timeout: int) -> dict[str, dict[str, Any]]:
         from tplinkrouterc6u import TplinkRouterProvider
 
         client = None
         authorized = False
         try:
-            client = TplinkRouterProvider.get_client(self.s.tplink_host, self.s.tplink_password)
-            # Best-effort HTTP timeout if supported by the client session
-            for attr in ("timeout", "_timeout"):
-                if hasattr(client, attr):
-                    try:
-                        setattr(client, attr, self.s.tplink_timeout)
-                    except Exception:
-                        pass
+            client = TplinkRouterProvider.get_client(url, self.s.tplink_password)
+            _set_client_timeout(client, timeout)
+            client.authorize()
+            authorized = True
+            status = client.get_status()
+            return _normalize_status_devices(status)
+        finally:
+            if client is not None and authorized:
+                try:
+                    client.logout()
+                except Exception as e:
+                    log.debug("TP-Link logout warning (%s): %s", url, e)
 
+    def _collect_sync(self, force: bool = False) -> dict[str, Any]:
+        from tplinkrouterc6u import TplinkRouterProvider
+
+        if force:
+            self._satellite_backoff.clear()
+
+        controller_ip = _extract_host_ip(self.s.tplink_host)
+        client = None
+        authorized = False
+        try:
+            client = TplinkRouterProvider.get_client(self.s.tplink_host, self.s.tplink_password)
+            _set_client_timeout(client, self.s.tplink_timeout)
             client.authorize()
             authorized = True
 
             status = client.get_status()
             mesh_nodes_raw = client.get_mesh_nodes() if hasattr(client, "get_mesh_nodes") else []
             mesh_clients_raw = client.get_mesh_clients() if hasattr(client, "get_mesh_clients") else []
-
-            # Build device detail lookup from get_status()
-            status_devices: dict[str, dict[str, Any]] = {}
-            for d in getattr(status, "devices", []) or []:
-                mac = normalize_mac(str(getattr(d, "macaddr", "") or ""))
-                if not mac:
-                    continue
-                ip = str(getattr(d, "ipaddr", "") or "")
-                tx_raw = getattr(d, "tx_rate", None)
-                rx_raw = getattr(d, "rx_rate", None)
-                status_devices[mac] = {
-                    "mac": mac,
-                    "ip": None if ip in ("", "0.0.0.0") else ip,
-                    "hostname": str(getattr(d, "hostname", "") or "") or None,
-                    "band": _enum_band(getattr(d, "type", None)),
-                    "rssi": getattr(d, "signal", None),
-                    "tx_rate_mbps": round(tx_raw / 1000.0, 1) if isinstance(tx_raw, (int, float)) else None,
-                    "rx_rate_mbps": round(rx_raw / 1000.0, 1) if isinstance(rx_raw, (int, float)) else None,
-                }
+            status_devices = _normalize_status_devices(status)
 
             # Build mesh nodes
             nodes: list[dict[str, Any]] = []
@@ -144,7 +243,7 @@ class TplinkClient:
                     ip = str(getattr(c, "ipaddr", "") or getattr(c, "_ipaddr", "") or "")
                     detail = status_devices.get(cmac, {})
                     resolved_ip = detail.get("ip") or (None if ip in ("", "0.0.0.0") else ip)
-                    if cmac.startswith("02:00:00:00:00:") and not resolved_ip:
+                    if _is_placeholder(cmac, resolved_ip):
                         continue  # TP-Link EasyMesh internal placeholder
                     clients_by_mac[cmac] = {
                         "mac": cmac,
@@ -159,36 +258,79 @@ class TplinkClient:
                     }
 
             # Any get_status().devices entry missing from get_mesh_clients() attaches to controller
-            known_names = {
-                re.sub(r"[^a-z0-9]", "", (c.get("hostname") or "").lower())
-                for c in clients_by_mac.values()
-                if c.get("hostname") and c.get("ip")
-            }
             for mac, detail in status_devices.items():
                 if mac in clients_by_mac or mac in backhaul_macs or mac in node_macs:
                     continue
-                if mac.startswith("02:00:00:00:00:") and not detail.get("ip"):
-                    continue  # TP-Link EasyMesh internal placeholder
-                norm_name = re.sub(r"[^a-z0-9]", "", (detail.get("hostname") or "").lower())
-                if not detail.get("ip") and norm_name and norm_name in known_names:
-                    continue  # Ghost roaming duplicate (e.g., "Pixel 8" wired 0dBm without IP)
+                if _is_placeholder(mac, detail.get("ip")):
+                    continue
                 clients_by_mac[mac] = {
                     **detail,
                     "ap_name": controller_name,
                     "is_wired": detail.get("band") == "wired",
                 }
-
-            return {
-                "controller_name": controller_name,
-                "nodes": nodes,
-                "backhaul": backhaul,
-                "backhaul_macs": sorted(backhaul_macs),
-                "node_macs": sorted(node_macs),
-                "clients": list(clients_by_mac.values()),
-            }
         finally:
             if client is not None and authorized:
                 try:
                     client.logout()
                 except Exception as e:
                     log.debug("TP-Link logout warning: %s", e)
+
+        # Query discovered EasyMesh satellites directly (controllers like BE400 can omit satellite clients)
+        now = time.monotonic()
+        sat_timeout = min(self.s.tplink_timeout, 5)
+        for node in nodes:
+            if node.get("role") == "main_router":
+                continue
+            sat_ip_str = node.get("ip")
+            if not sat_ip_str or sat_ip_str == controller_ip:
+                continue
+            try:
+                sat_ip = ipaddress.ip_address(sat_ip_str)
+            except ValueError:
+                continue
+            if self.s.lan_cidr and sat_ip not in self.s.lan_cidr:
+                log.warning("Skipping EasyMesh satellite outside LAN_CIDR: %s", sat_ip_str)
+                continue
+            if now < self._satellite_backoff.get(sat_ip_str, 0.0):
+                continue
+
+            sat_url = f"http://{sat_ip_str}"
+            try:
+                sat_devices = self._fetch_node_status_devices(sat_url, sat_timeout)
+                self._satellite_backoff.pop(sat_ip_str, None)
+            except Exception as e:
+                self._satellite_backoff[sat_ip_str] = now + max(self.s.tplink_backoff, 120)
+                log.warning(
+                    "EasyMesh satellite %s (%s) poll failed; backing off: %s",
+                    node.get("name"),
+                    sat_ip_str,
+                    e,
+                )
+                continue
+
+            sat_name = node.get("name") or sat_ip_str
+            for mac, detail in sat_devices.items():
+                if mac in backhaul_macs or mac in node_macs:
+                    continue
+                if _is_placeholder(mac, detail.get("ip")):
+                    continue
+                incoming = {
+                    **detail,
+                    "ap_name": sat_name,
+                    "is_wired": detail.get("band") == "wired",
+                }
+                if mac in clients_by_mac:
+                    clients_by_mac[mac] = _merge_client_record(clients_by_mac[mac], incoming)
+                else:
+                    clients_by_mac[mac] = incoming
+
+        clients_by_mac = _filter_ghost_duplicates(clients_by_mac)
+
+        return {
+            "controller_name": controller_name,
+            "nodes": nodes,
+            "backhaul": backhaul,
+            "backhaul_macs": sorted(backhaul_macs),
+            "node_macs": sorted(node_macs),
+            "clients": list(clients_by_mac.values()),
+        }

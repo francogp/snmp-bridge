@@ -5,6 +5,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import re
 import time
 from typing import Any
@@ -19,6 +20,8 @@ from app.tplink_client import TplinkClient
 log = logging.getLogger("snmp_bridge.poller")
 
 WAN_NAME_RE = re.compile(r"(isp|wan|pppoe)", re.IGNORECASE)
+FORCE_REFRESH_COOLDOWN_SEC = 10.0
+FORCE_REFRESH_TIMEOUT_SEC = 25.0
 
 
 def _compute_rate(
@@ -62,6 +65,11 @@ class BridgeState:
         self._last_cleanup = 0.0
         self._tasks: list[asyncio.Task[Any]] = []
         self._stop = asyncio.Event()
+        self._metrics_lock = asyncio.Lock()
+        self._topo_lock = asyncio.Lock()
+        self._wifi_lock = asyncio.Lock()
+        self._nvr_lock = asyncio.Lock()
+        self._last_force_refresh = 0.0
 
         self.router_metrics: dict[str, Any] = {}
         self.router_online = False
@@ -126,8 +134,8 @@ class BridgeState:
                     wans.append(name)
         return sorted(wans)
 
-    async def _snmp_metrics_loop(self) -> None:
-        while not self._stop.is_set():
+    async def _collect_metrics_once(self) -> None:
+        async with self._metrics_lock:
             ts = int(time.time())
             mono = time.monotonic()
             db_if_rows: list[tuple[int, str, str, str, float | None, float | None, float | None]] = []
@@ -220,13 +228,17 @@ class BridgeState:
                     log.warning("SQLite cleanup failed: %s", e)
 
             self.rebuild_topology()
+
+    async def _snmp_metrics_loop(self) -> None:
+        while not self._stop.is_set():
+            await self._collect_metrics_once()
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.s.snmp_metrics_interval)
             except asyncio.TimeoutError:
                 pass
 
-    async def _snmp_topo_loop(self) -> None:
-        while not self._stop.is_set():
+    async def _collect_topo_once(self) -> None:
+        async with self._topo_lock:
             ts = int(time.time())
             if self.s.router_enabled:
                 try:
@@ -288,24 +300,30 @@ class BridgeState:
                         self.host_snmp_stats.pop(ip_s, None)
 
             self.rebuild_topology()
+
+    async def _snmp_topo_loop(self) -> None:
+        while not self._stop.is_set():
+            await self._collect_topo_once()
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.s.snmp_topo_interval)
             except asyncio.TimeoutError:
                 pass
 
-    async def _wifi_loop(self) -> None:
+    async def _collect_wifi_once(self, force: bool = False) -> None:
         if not self.s.tplink_enabled:
             self.wifi_online = False
             self.wifi_stale = False
             self.wifi_error = "disabled"
             return
 
-        while not self._stop.is_set():
+        async with self._wifi_lock:
             now_mono = time.monotonic()
             ts = int(time.time())
+            if force:
+                self._wifi_backoff_until = 0.0
             if now_mono >= self._wifi_backoff_until:
                 try:
-                    self.wifi_data = await self.tplink.collect()
+                    self.wifi_data = await self.tplink.collect(force=force)
                     self.wifi_online = True
                     self.wifi_stale = False
                     self.wifi_collected_at = ts
@@ -324,19 +342,28 @@ class BridgeState:
                         log.warning("TP-Link poll failed (%s); expired TTL, falling back to ARP", e)
                 self.rebuild_topology()
 
+    async def _wifi_loop(self) -> None:
+        if not self.s.tplink_enabled:
+            self.wifi_online = False
+            self.wifi_stale = False
+            self.wifi_error = "disabled"
+            return
+
+        while not self._stop.is_set():
+            await self._collect_wifi_once(force=False)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.s.tplink_poll_interval)
             except asyncio.TimeoutError:
                 pass
 
-    async def _nvr_loop(self) -> None:
+    async def _collect_nvr_once(self) -> None:
         if not self.s.nvr_enabled:
             self.nvr_online = False
             self.nvr_stale = False
             self.nvr_error = "disabled"
             return
 
-        while not self._stop.is_set():
+        async with self._nvr_lock:
             ts = int(time.time())
             try:
                 data = await collect_nvr(self.s)
@@ -381,10 +408,49 @@ class BridgeState:
                     log.warning("NVR ISAPI poll failed: %s", e)
 
             self.rebuild_topology()
+
+    async def _nvr_loop(self) -> None:
+        if not self.s.nvr_enabled:
+            self.nvr_online = False
+            self.nvr_stale = False
+            self.nvr_error = "disabled"
+            return
+
+        while not self._stop.is_set():
+            await self._collect_nvr_once()
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.s.nvr_poll_interval)
             except asyncio.TimeoutError:
                 pass
+
+    async def force_refresh(self) -> dict[str, Any]:
+        now = time.monotonic()
+        elapsed = now - self._last_force_refresh
+        if self._last_force_refresh > 0.0 and elapsed < FORCE_REFRESH_COOLDOWN_SEC:
+            remaining = max(1, math.ceil(FORCE_REFRESH_COOLDOWN_SEC - elapsed))
+            return {"triggered": False, "cooldown_seconds": remaining}
+
+        self._last_force_refresh = now
+        tasks: list[Any] = []
+        if self.s.router_enabled or self.s.switch_enabled:
+            tasks.append(self._collect_metrics_once())
+            tasks.append(self._collect_topo_once())
+        if self.s.tplink_enabled:
+            tasks.append(self._collect_wifi_once(force=True))
+        if self.s.nvr_enabled:
+            tasks.append(self._collect_nvr_once())
+
+        if tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=FORCE_REFRESH_TIMEOUT_SEC,
+                )
+            except asyncio.TimeoutError:
+                log.warning("Force refresh timed out after %.1fs", FORCE_REFRESH_TIMEOUT_SEC)
+
+        self.rebuild_topology()
+        return {"triggered": True, "cooldown_seconds": 0}
 
     def _best_name(
         self,
@@ -752,8 +818,8 @@ class BridgeState:
             )
             placed_macs.add(cmac)
 
-        # 5. Remaining ARP hosts on LAN (fallback / wired clients behind APs)
-        fallback_parent = controller_node_id or router_node_id
+        # 5. Remaining ARP hosts on LAN (fallback / not confirmed by AP or Switch FDB)
+        fallback_parent = router_node_id
         for mac, ip_s in sorted(lan_arp_by_mac.items(), key=lambda x: ipaddress.ip_address(x[1])):
             if mac in placed_macs or mac in wifi_backhaul_macs or mac in wifi_node_macs or mac in wifi_mac_set:
                 continue
@@ -765,11 +831,11 @@ class BridgeState:
                     "type": "host",
                     "ip": ip_s,
                     "mac": mac,
-                    "status": "up",
+                    "status": "arp",
                     "source": "arp_fallback",
                 }
             )
-            links.append({"source": fallback_parent, "target": nid, "status": "up", "label": "LAN/ARP"})
+            links.append({"source": fallback_parent, "target": nid, "status": "arp", "label": "Caché ARP"})
             placed_macs.add(mac)
 
         # 6. Enrich NVR node (or synthesize offline node) + camera children

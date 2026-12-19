@@ -541,7 +541,9 @@
 
   function cardSubtitle(n) {
     if (n.type === "router") {
-      return `${n.ip || ""} · CPU ${n.cpu_pct ?? "-"}% · RAM ${n.mem_used_pct ?? "-"}%`.trim();
+      const parts = [n.ip || "", `CPU ${n.cpu_pct ?? "-"}%`, `RAM ${n.mem_used_pct ?? "-"}%`];
+      if (n.temp_c != null) parts.push(`${n.temp_c}°C`);
+      return parts.filter(Boolean).join(" · ");
     }
     if (n.type === "switch") {
       const parts = [];

@@ -41,6 +41,13 @@ OID_FDB_ADDR = ".1.3.6.1.2.1.17.4.3.1.1"
 OID_FDB_PORT = ".1.3.6.1.2.1.17.4.3.1.2"
 OID_FDB_STATUS = ".1.3.6.1.2.1.17.4.3.1.3"
 
+# Generic hardware sensor OIDs (probed on every SNMP device; absent OIDs return None)
+OID_LM_TEMP_VAL = ".1.3.6.1.4.1.2021.16.2.1.3"       # LM-SENSORS-MIB (milli-Celsius)
+OID_LM_FAN_VAL = ".1.3.6.1.4.1.2021.16.3.1.3"        # LM-SENSORS-MIB (RPM)
+OID_MT_CPU_TEMP = ".1.3.6.1.4.1.14988.1.1.3.11.0"    # MIKROTIK-MIB (tenths of Celsius)
+OID_MT_BOARD_TEMP = ".1.3.6.1.4.1.14988.1.1.3.10.0"  # MIKROTIK-MIB (tenths of Celsius)
+OID_MT_FAN_RPM = ".1.3.6.1.4.1.14988.1.1.3.17.0"     # MIKROTIK-MIB (RPM)
+
 
 def _unquote(val: str) -> str:
     s = val.strip()
@@ -186,6 +193,50 @@ class SnmpClient:
         out = await self._run(cmd, conf_dir)
         return _split_kv(out)
 
+    async def _probe_sensors(self, version: str, conf_dir: str, host: str) -> dict[str, float | int | None]:
+        """Probe standard SNMP temperature and fan OIDs generically on any device."""
+        temps: list[float] = []
+        fans: list[int] = []
+
+        async def _safe_get_int(oid: str) -> int | None:
+            try:
+                return _parse_int(await self._get(version, conf_dir, host, oid))
+            except Exception:
+                return None
+
+        async def _safe_walk_ints(oid: str) -> list[int]:
+            try:
+                rows = await self._walk(version, conf_dir, host, oid, use_bulk=False)
+                return [v for _, raw in rows if (v := _parse_int(raw)) is not None]
+            except Exception:
+                return []
+
+        mt_cpu, mt_board, mt_fan, lm_temps, lm_fans = await asyncio.gather(
+            _safe_get_int(OID_MT_CPU_TEMP),
+            _safe_get_int(OID_MT_BOARD_TEMP),
+            _safe_get_int(OID_MT_FAN_RPM),
+            _safe_walk_ints(OID_LM_TEMP_VAL),
+            _safe_walk_ints(OID_LM_FAN_VAL),
+        )
+
+        for raw_t in (mt_cpu, mt_board):
+            if raw_t is not None and 0 < raw_t < 1500:
+                temps.append(round(raw_t / 10.0, 1))
+        for raw_t in lm_temps:
+            if 0 < raw_t < 150000:
+                temps.append(round(raw_t / 1000.0, 1))
+
+        if mt_fan is not None and mt_fan > 0:
+            fans.append(mt_fan)
+        for f in lm_fans:
+            if f > 0:
+                fans.append(f)
+
+        return {
+            "temp_c": max(temps) if temps else None,
+            "fan_rpm": max(fans) if fans else None,
+        }
+
     async def collect_router_metrics(self) -> dict[str, Any]:
         assert self._v3_dir is not None
         h = self.s.router_host
@@ -249,10 +300,13 @@ class SnmpClient:
                 }
             )
 
+        sensors = await self._probe_sensors("3", d, h)
         return {
             "uptime_sec": uptime_sec,
             "cpu_pct": cpu_pct,
             "mem_used_pct": mem_used_pct,
+            "temp_c": sensors["temp_c"],
+            "fan_rpm": sensors["fan_rpm"],
             "interfaces": interfaces,
         }
 
@@ -360,8 +414,11 @@ class SnmpClient:
                 }
             )
 
+        sensors = await self._probe_sensors("2c", d, h)
         return {
             "uptime_sec": _parse_timeticks_sec(uptime_raw),
+            "temp_c": sensors["temp_c"],
+            "fan_rpm": sensors["fan_rpm"],
             "ports": ports,
         }
 
@@ -484,9 +541,12 @@ class SnmpClient:
                     mem_used_pct = round((real_used / phys_size) * 100.0, 1)
         except Exception:
             pass
+        sensors = await self._probe_sensors("3", d, host)
         return {
             "sys_descr": sys_descr or None,
             "uptime_sec": uptime_sec,
             "cpu_pct": cpu_pct,
             "mem_used_pct": mem_used_pct,
+            "temp_c": sensors["temp_c"],
+            "fan_rpm": sensors["fan_rpm"],
         }

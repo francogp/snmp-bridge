@@ -166,6 +166,8 @@ class BridgeState:
                         "uptime_sec": up,
                         "cpu_pct": data.get("cpu_pct"),
                         "mem_used_pct": data.get("mem_used_pct"),
+                        "temp_c": data.get("temp_c"),
+                        "fan_rpm": data.get("fan_rpm"),
                         "interfaces": interfaces,
                     }
                     self.router_online = True
@@ -203,7 +205,12 @@ class BridgeState:
                         )
                         if p["status"] == "up":
                             db_if_rows.append((ts, "switch", p["port"], p["status"], p["speed_mbps"], rx, tx))
-                    self.switch_metrics = {"uptime_sec": up, "ports": ports}
+                    self.switch_metrics = {
+                        "uptime_sec": up,
+                        "temp_c": data.get("temp_c"),
+                        "fan_rpm": data.get("fan_rpm"),
+                        "ports": ports,
+                    }
                     self.switch_online = True
                     self.switch_collected_at = ts
                     self.switch_error = None
@@ -556,6 +563,8 @@ class BridgeState:
                 "status": "up" if self.router_online else "down",
                 "cpu_pct": self.router_metrics.get("cpu_pct"),
                 "mem_used_pct": self.router_metrics.get("mem_used_pct"),
+                "temp_c": self.router_metrics.get("temp_c"),
+                "fan_rpm": self.router_metrics.get("fan_rpm"),
                 "uptime_sec": self.router_metrics.get("uptime_sec"),
                 "source": "snmpv3",
                 "details": {"interfaces": self.router_metrics.get("interfaces", [])},
@@ -604,6 +613,8 @@ class BridgeState:
                 "mac": self.switch_topo.get("bridge_mac"),
                 "status": "up" if self.switch_online else "down",
                 "uptime_sec": self.switch_metrics.get("uptime_sec"),
+                "temp_c": self.switch_metrics.get("temp_c"),
+                "fan_rpm": self.switch_metrics.get("fan_rpm"),
                 "ports_up": sw_up,
                 "ports_total": sw_total,
                 "source": "snmpv2c",
@@ -667,6 +678,8 @@ class BridgeState:
                         "status": "up",
                         "cpu_pct": hstats.get("cpu_pct"),
                         "mem_used_pct": hstats.get("mem_used_pct"),
+                        "temp_c": hstats.get("temp_c"),
+                        "fan_rpm": hstats.get("fan_rpm"),
                         "uptime_sec": hstats.get("uptime_sec"),
                         "sys_descr": hstats.get("sys_descr"),
                         "source": "fdb+arp+snmpv3" if hstats else ("fdb+arp" if ip_s else "fdb"),

@@ -305,6 +305,22 @@
     return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1)} GB`;
   }
 
+  function fullestDisk(n) {
+    const list = n.storage || [];
+    if (!list.length) return null;
+    return list.reduce((a, b) => ((b.used_pct ?? -1) > (a.used_pct ?? -1) ? b : a));
+  }
+
+  function shortDiskLabel(name, multi) {
+    if (!multi || !name) return "DSK";
+    const s = String(name).trim();
+    if (/^[A-Z]:$/.test(s)) return s;
+    if (s === "/") return "/";
+    const m = s.match(/Volume\s*Data(\d+)/i);
+    if (m) return `V${m[1]}`;
+    return s.replace(/^\//, "").slice(0, 4) || "DSK";
+  }
+
   function gaugeColorPct(v, warn, crit) {
     if (v >= crit) return "#ef4444";
     if (v >= warn) return "#f59e0b";
@@ -350,8 +366,11 @@
       });
     }
     if (n.storage_used_pct != null && n.type !== "nvr") {
+      const fd = fullestDisk(n);
+      const multi = (n.storage || []).length > 1;
+      const lbl = shortDiskLabel(fd?.name, multi);
       g.push({
-        label: "DSK",
+        label: lbl,
         pct: Math.max(2, Math.min(100, n.storage_used_pct)),
         text: `${Math.round(n.storage_used_pct)}%`,
         color: gaugeColorPct(n.storage_used_pct, 80, 90),
@@ -648,9 +667,10 @@
     if (n.uptime_sec != null) push("Uptime", fmtUptime(n.uptime_sec), false);
     if (n.ports_total != null) push("Puertos", `${n.ports_up ?? 0}/${n.ports_total} UP`, false);
     if (n.storage_used_pct != null && n.type !== "nvr") {
-      const totalFree = (n.storage || []).reduce((s, d) => s + (d.free_gb || 0), 0);
-      const extra = (n.storage && n.storage.length) ? ` · ${fmtGb(totalFree)} libres` : "";
-      push("Disco", `${n.storage_used_pct}% usado${extra}`, n.storage_used_pct >= 80);
+      const fd = fullestDisk(n);
+      const dName = fd?.name ? ` (${fd.name})` : "";
+      const freeVal = fd?.free_gb != null ? ` · ${fmtGb(fd.free_gb)} libres` : "";
+      push(`Disco${dName}`, `${n.storage_used_pct}% usado${freeVal}`, n.storage_used_pct >= 80);
     }
     if (n.details?.mlo) {
       push("MLO", `2.4G ${n.details.mlo.mlo_2g ? "ON" : "OFF"} · 5G ${n.details.mlo.mlo_5g ? "ON" : "OFF"}`, false);
@@ -722,8 +742,10 @@
       else if (n.temp_c >= 65) alerts.push({ emoji: "🌡️", level: "warn", label: `Temp ${n.temp_c}°C` });
     }
     if (n.storage_used_pct != null && n.type !== "nvr") {
-      if (n.storage_used_pct >= 90) alerts.push({ emoji: "💾", level: "crit", label: `Disco ${n.storage_used_pct}%` });
-      else if (n.storage_used_pct >= 80) alerts.push({ emoji: "💾", level: "warn", label: `Disco ${n.storage_used_pct}%` });
+      const fd = fullestDisk(n);
+      const dn = fd?.name ? ` ${fd.name}` : "";
+      if (n.storage_used_pct >= 90) alerts.push({ emoji: "💾", level: "crit", label: `Disco${dn} ${n.storage_used_pct}%` });
+      else if (n.storage_used_pct >= 80) alerts.push({ emoji: "💾", level: "warn", label: `Disco${dn} ${n.storage_used_pct}%` });
     }
     if (n.type === "wifi_client" && n.rssi != null && n.rssi <= -80) {
       alerts.push({ emoji: "📉", level: "warn", label: `Senal debil (${n.rssi} dBm)` });

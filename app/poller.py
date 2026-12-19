@@ -267,10 +267,17 @@ class BridgeState:
                     stats = await self.snmp.probe_host_snmpv3(ip_s)
                     if stats is not None:
                         self.host_snmp_stats[ip_s] = stats
-                        dev_key = self._best_name(
-                            next((m for m, i in arp_by_mac.items() if i == ip_s), None),
-                            ip_s,
-                        )
+                        host_mac = next((m for m, i in arp_by_mac.items() if i == ip_s), None)
+                        sw_label = None
+                        sw_port = None
+                        if host_mac:
+                            sw_ports_by_if = {p["if_index"]: p for p in self.switch_metrics.get("ports", [])}
+                            fdb_row = next((r for r in self.switch_topo.get("fdb", []) if r["mac"] == host_mac and r["if_index"] not in uplink_ifs), None)
+                            if fdb_row and fdb_row["if_index"] in sw_ports_by_if:
+                                sp = sw_ports_by_if[fdb_row["if_index"]]
+                                sw_label = sp.get("label")
+                                sw_port = sp.get("port")
+                        dev_key = self._best_name(host_mac, ip_s, switch_label=sw_label, switch_port=sw_port)
                         try:
                             await self.db.write_device_sample(
                                 ts, dev_key, stats.get("cpu_pct"), stats.get("mem_used_pct"), stats.get("uptime_sec")

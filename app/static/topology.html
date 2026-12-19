@@ -288,29 +288,52 @@
       arr.forEach((n, i) => { pos[n.id] = { x: xCenter - total / 2 + i * gap, y }; });
     };
 
-    placeRow(wans, 64, 650, 300);
-    placeRow(router, 190, 650, 200);
-
-    // Switch on left, APs on right with generous gap for backhaul pill
-    const swCenter = 310;
-    if (sw.length) pos[sw[0].id] = { x: swCenter, y: 318 };
-    placeRow(aps, 318, 980, 320);
-
-    // Wired devices (including NVR) directly under switch
+    // Dynamic non-overlapping subtree layout (left: Switch+wired+NVR cams, right: APs+Wi-Fi+ARP)
     const swChildren = new Set(links.filter((l) => sw[0] && l.source === sw[0].id).map((l) => l.target));
     const swNodes = hosts.filter((n) => swChildren.has(n.id)).concat(nvrs, hubs);
-    const swGap = swNodes.length > 4 ? 154 : 162;
-    placeRow(swNodes, 480, swCenter, swGap);
+    const hubKids = hosts.filter((n) => !swChildren.has(n.id) && links.some((l) => l.target === n.id && l.source.startsWith("hub:")));
+    const rightClients = wifi.concat(hosts.filter((n) => !swChildren.has(n.id) && !hubKids.includes(n)));
 
-    // Compact 4x2 camera grid centered under NVR node
+    const camCols = 4;
+    const camColGap = 112;
+    const camRowGap = 46;
+    const camW = cams.length ? (Math.min(camCols, cams.length) - 1) * camColGap + 102 : 0;
+
+    const swGap = swNodes.length > 4 ? 156 : 168;
+    const swRowW = swNodes.length ? (swNodes.length - 1) * swGap + 156 : 156;
+    // Extra right padding if the rightmost switch child is the NVR with a 4-col camera grid
+    const nvrExtraRight = (nvrs.length && cams.length) ? Math.max(0, camW / 2 - 78) : 0;
+    const leftWidth = Math.max(swRowW, camW, 200) + nvrExtraRight;
+
+    const cols = 4;
+    const colGap = 152;
+    const rowGap = 72;
+    const rightGridCols = Math.max(1, Math.min(cols, rightClients.length || 1));
+    const rightGridW = (rightGridCols - 1) * colGap + 132;
+    const apsW = aps.length ? (aps.length - 1) * 320 + 156 : 156;
+    const rightWidth = Math.max(rightGridW, apsW, 200);
+
+    const SUBTREE_GAP = 80;
+    const leftCenter = leftWidth / 2;
+    const rightCenter = leftWidth + SUBTREE_GAP + rightWidth / 2;
+    const rootCenter = (leftCenter + rightCenter) / 2;
+
+    placeRow(wans, 64, rootCenter, 300);
+    placeRow(router, 190, rootCenter, 200);
+
+    if (sw.length) pos[sw[0].id] = { x: leftCenter, y: 318 };
+    placeRow(aps, 318, rightCenter, 320);
+
+    // Place switch children left of right subtree (always strictly <= leftWidth)
+    const swRowCenter = leftCenter - nvrExtraRight / 2;
+    placeRow(swNodes, 480, swRowCenter, swGap);
+
+    // Place compact camera grid directly under NVR node (guaranteed inside leftWidth)
     let camBottomY = 500;
     if (nvrs.length && cams.length) {
       const nvrPos = pos[nvrs[0].id];
-      const camCols = 4;
-      const camColGap = 112;
-      const camRowGap = 46;
-      const gridW = (Math.min(camCols, cams.length) - 1) * camColGap;
-      const startX = nvrPos.x - gridW / 2;
+      const gridSpan = (Math.min(camCols, cams.length) - 1) * camColGap;
+      const startX = Math.max(51, Math.min(nvrPos.x - gridSpan / 2, leftWidth - gridSpan - 51));
       const startY = nvrPos.y + 78;
       cams.forEach((c, idx) => {
         const r = Math.floor(idx / camCols);
@@ -320,38 +343,23 @@
       });
     }
 
-    // Hub children placed cleanly below cameras if present
-    const hubKids = hosts.filter((n) => !swChildren.has(n.id) && links.some((l) => l.target === n.id && l.source.startsWith("hub:")));
-    placeRow(hubKids, Math.max(600, camBottomY + 72), swCenter, 152);
+    placeRow(hubKids, Math.max(600, camBottomY + 72), swRowCenter, 152);
 
-    // Wi-Fi clients directly under their parent AP, then ARP fallback in a clean grid below
-    const wifiGrid = [];
-    const arpGrid = [];
-    for (const c of wifi) wifiGrid.push(c);
-    for (const h of hosts) {
-      if (!swChildren.has(h.id) && !hubKids.includes(h)) arpGrid.push(h);
-    }
-
-    const apLeft = 760;
-    const cols = 4;
-    const colGap = 152;
-    const rowGap = 72;
+    // Wi-Fi clients first, then ARP-only hosts in clean rows centered under APs
+    const apLeft = rightCenter - ((rightGridCols - 1) * colGap) / 2;
+    const arpList = hosts.filter((h) => !swChildren.has(h.id) && !hubKids.includes(h));
     let rowIdx = 0;
-
-    for (let i = 0; i < wifiGrid.length; i += cols) {
-      const slice = wifiGrid.slice(i, i + cols);
-      slice.forEach((n, c) => {
+    for (let i = 0; i < wifi.length; i += cols) {
+      wifi.slice(i, i + cols).forEach((n, c) => {
         pos[n.id] = { x: apLeft + c * colGap, y: 480 + rowIdx * rowGap };
       });
       rowIdx++;
     }
-    if (arpGrid.length) {
-      // Visual breathing room between EasyMesh clients and ARP-only hosts
+    if (arpList.length) {
       const arpStartY = 480 + rowIdx * rowGap + (rowIdx > 0 ? 18 : 0);
-      for (let i = 0; i < arpGrid.length; i += cols) {
-        const slice = arpGrid.slice(i, i + cols);
+      for (let i = 0; i < arpList.length; i += cols) {
         const r = Math.floor(i / cols);
-        slice.forEach((n, c) => {
+        arpList.slice(i, i + cols).forEach((n, c) => {
           pos[n.id] = { x: apLeft + c * colGap, y: arpStartY + r * rowGap };
         });
       }

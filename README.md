@@ -11,11 +11,72 @@ Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON 
 
 ## Quick Start (GHCR + Docker Compose / Arcane)
 
-1. Copy `.env.example` to `.env` and fill in your values (`chmod 600 .env`).
-2. Create `./data` owned by `1000:1000` (`mkdir -p data && chown 1000:1000 data`).
-3. Start with `compose.yaml` (pulls the prebuilt GHCR image):
+### 1. `compose.yaml`
+
+```yaml
+services:
+  snmp-bridge:
+    image: ghcr.io/francogp/snmp-bridge:latest
+    container_name: snmp-bridge
+    restart: unless-stopped
+    user: "1000:1000"
+    network_mode: host
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://{os.getenv(\"BRIDGE_BIND_HOST\", \"127.0.0.1\")}:{os.getenv(\"BRIDGE_PORT\", \"8010\")}/health', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+```
+
+### 2. `.env`
+
+Copy `.env.example` to `.env` (or paste into Arcane's `.env` editor) and set your values (`chmod 600 .env`):
+
+```env
+TZ=America/Argentina/Buenos_Aires
+BRIDGE_BIND_HOST=192.168.1.10
+BRIDGE_PORT=8010
+BRIDGE_API_KEY=change-me-to-a-32-byte-random-hex-token
+LAN_CIDR=192.168.1.0/24
+ALLOWED_CIDRS=192.168.1.0/24,127.0.0.1/32
+FRAME_ANCESTORS=http://192.168.1.10:8080
+
+# Polling intervals (seconds)
+SNMP_METRICS_INTERVAL_SECONDS=30
+SNMP_TOPO_INTERVAL_SECONDS=180
+TPLINK_POLL_INTERVAL_SECONDS=60
+TOPOLOGY_UI_REFRESH_SECONDS=30
+
+# Router (MikroTik RouterOS v7 - SNMPv3 authPriv)
+ROUTER_ENABLED=true
+ROUTER_NAME=Router
+ROUTER_HOST=192.168.1.1
+ROUTER_SNMP_USER=snmp_readonly
+ROUTER_SNMP_AUTH_PROTO=SHA
+ROUTER_SNMP_AUTH_PASS=your-auth-passphrase
+ROUTER_SNMP_PRIV_PROTO=AES
+ROUTER_SNMP_PRIV_PASS=your-priv-passphrase
+
+# Switch (MikroTik SwOS / CSS610 - SNMPv2c)
+SWITCH_ENABLED=true
+SWITCH_NAME=Switch
+SWITCH_HOST=192.168.1.2
+SWITCH_SNMP_COMMUNITY=your-private-community
+
+# Optional: TP-Link EasyMesh Controller (tplinkrouterc6u)
+TPLINK_ENABLED=false
+TPLINK_HOST=http://192.168.1.3
+TPLINK_PASSWORD=your-tplink-admin-password
+```
+
+### 3. Deploy
 
 ```bash
+mkdir -p data && chown 1000:1000 data
 docker compose up -d
 ```
 

@@ -206,6 +206,14 @@ def _parse_timeticks_sec(val: str | None) -> int | None:
     return _parse_int(s)
 
 
+_SNMP_SENTINELS = (
+    "no such object",
+    "no such instance",
+    "no more variables left",
+    "end of mib",
+)
+
+
 def _split_kv(lines: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for raw in lines.splitlines():
@@ -213,10 +221,11 @@ def _split_kv(lines: str) -> list[tuple[str, str]]:
         if not line or not line.startswith("."):
             continue
         parts = line.split(None, 1)
-        if len(parts) == 2:
-            out.append((parts[0], parts[1].strip()))
-        else:
-            out.append((parts[0], ""))
+        val = parts[1].strip() if len(parts) == 2 else ""
+        vl = val.lower()
+        if any(s in vl for s in _SNMP_SENTINELS):
+            continue
+        out.append((parts[0], val))
     return out
 
 

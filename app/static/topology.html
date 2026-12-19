@@ -298,6 +298,70 @@
     return "#16a34a";
   }
 
+  function gaugeColorPct(v, warn, crit) {
+    if (v >= crit) return "#ef4444";
+    if (v >= warn) return "#f59e0b";
+    return "#22c55e";
+  }
+
+  function nodeGauges(n) {
+    if (n.type === "wan" || n.type === "camera" || n.type === "ap") return [];
+    const g = [];
+    if (n.cpu_pct != null) {
+      g.push({
+        label: "CPU",
+        pct: Math.max(2, Math.min(100, n.cpu_pct)),
+        text: `${Math.round(n.cpu_pct)}%`,
+        color: gaugeColorPct(n.cpu_pct, 75, 90),
+      });
+    }
+    if (n.mem_used_pct != null) {
+      g.push({
+        label: "RAM",
+        pct: Math.max(2, Math.min(100, n.mem_used_pct)),
+        text: `${Math.round(n.mem_used_pct)}%`,
+        color: gaugeColorPct(n.mem_used_pct, 85, 95),
+      });
+    }
+    if (n.temp_c != null) {
+      const pct = Math.max(4, Math.min(100, ((n.temp_c - 20) / 85) * 100));
+      g.push({
+        label: "TMP",
+        pct,
+        text: `${Math.round(n.temp_c)}°C`,
+        color: gaugeColorPct(n.temp_c, 65, 75),
+      });
+    }
+    const ht = n.hdd_temp_c ?? n.hdd?.temp_c;
+    if (ht != null) {
+      const pct = Math.max(4, Math.min(100, ((ht - 20) / 45) * 100));
+      g.push({
+        label: "HDD",
+        pct,
+        text: `${Math.round(ht)}°C`,
+        color: gaugeColorPct(ht, 48, 55),
+      });
+    }
+    return g;
+  }
+
+  function gaugeSubtitle(n) {
+    const parts = [];
+    if (n.ip) parts.push(n.ip);
+    if (n.type === "router" && n.uptime_sec != null) parts.push(`up ${fmtUptime(n.uptime_sec)}`);
+    if (n.type === "switch") {
+      if (n.ports_total) parts.push(`${n.ports_up ?? 0}/${n.ports_total} UP`);
+      if (n.uptime_sec != null) parts.push(`up ${fmtUptime(n.uptime_sec)}`);
+    }
+    if (n.type === "nvr" && n.cameras_total != null) parts.push(`${n.cameras_online ?? 0}/${n.cameras_total} cam`);
+    if (n.type === "wifi_client") {
+      if (n.band && n.band !== "unknown") parts.push(n.band);
+      if (n.rssi != null) parts.push(`${n.rssi}dBm`);
+    }
+    if (n.fan_rpm != null) parts.push(`${n.fan_rpm} RPM`);
+    return parts.join(" · ");
+  }
+
   function cardLines(n) {
     if (n.type === "router") {
       const m = [`CPU ${n.cpu_pct ?? "-"}%`, `RAM ${n.mem_used_pct ?? "-"}%`];
@@ -346,6 +410,14 @@
   }
 
   function nodeSize(n) {
+    const gauges = nodeGauges(n);
+    if (gauges.length > 0) {
+      const sub = gaugeSubtitle(n);
+      const maxLen = Math.max((n.name || n.id).length, sub.length);
+      const w = Math.max(166, Math.round(maxLen * 5.6 + 26));
+      const h = 40 + gauges.length * 13;
+      return { w, h };
+    }
     if (n.type === "router" || n.type === "switch" || n.type === "ap" || n.type === "nvr") {
       const lines = cardLines(n);
       const maxLen = Math.max((n.name || n.id).length, ...lines.map((l) => l.length));
@@ -455,7 +527,7 @@
       const nvrPos = pos[nvrs[0].id];
       const gridSpan = (Math.min(camCols, cams.length) - 1) * camColGap;
       const startX = Math.max(51, Math.min(nvrPos.x - gridSpan / 2, leftWidth - gridSpan - 51));
-      const startY = nvrPos.y + 78;
+      const startY = nvrPos.y + nodeSize(nvrs[0]).h / 2 + 44;
       cams.forEach((c, idx) => {
         const r = Math.floor(idx / camCols);
         const col = idx % camCols;
@@ -469,30 +541,34 @@
     // Center lane: ARP-only hosts directly under router (no crossing AP cards)
     if (arpList.length) {
       const arpLeft = rootCenter - ((arpCols - 1) * colGap) / 2;
-      const arpStartY = 480;
+      let arpY = 480;
       for (let i = 0; i < arpList.length; i += arpCols) {
-        const r = Math.floor(i / arpCols);
-        arpList.slice(i, i + arpCols).forEach((n, c) => {
-          pos[n.id] = { x: arpLeft + c * colGap, y: arpStartY + r * rowGap };
+        const rowNodes = arpList.slice(i, i + arpCols);
+        const rowH = Math.max(...rowNodes.map((n) => nodeSize(n).h), 46);
+        rowNodes.forEach((n, c) => {
+          pos[n.id] = { x: arpLeft + c * colGap, y: arpY };
         });
+        arpY += rowH + 24;
       }
     }
 
-    // Wi-Fi clients in clean rows centered under APs
+    // Wi-Fi clients in clean rows centered under APs (height-aware vertical spacing)
     const apLeft = rightCenter - ((rightGridCols - 1) * wifiColGap) / 2;
-    let rowIdx = 0;
+    let wifiY = 480;
     for (let i = 0; i < wifi.length; i += cols) {
-      wifi.slice(i, i + cols).forEach((n, c) => {
-        pos[n.id] = { x: apLeft + c * wifiColGap, y: 480 + rowIdx * (rowGap + 8) };
+      const rowNodes = wifi.slice(i, i + cols);
+      const rowH = Math.max(...rowNodes.map((n) => nodeSize(n).h), 46);
+      rowNodes.forEach((n, c) => {
+        pos[n.id] = { x: apLeft + c * wifiColGap, y: wifiY };
       });
-      rowIdx++;
+      wifiY += rowH + 24;
     }
 
     const xs = nodes.filter((n) => pos[n.id]).map((n) => [pos[n.id].x - nodeSize(n).w / 2, pos[n.id].x + nodeSize(n).w / 2]).flat();
-    const ys = Object.values(pos).map((p) => p.y);
+    const ys = nodes.filter((n) => pos[n.id]).map((n) => pos[n.id].y + nodeSize(n).h / 2);
     const minX = Math.min(...xs, 0) - 60;
     const maxX = Math.max(...xs, 1200) + 60;
-    const maxY = Math.max(...ys, 620) + 70;
+    const maxY = Math.max(...ys, 620) + 50;
     if (!userMoved) {
       vb = { x: minX, y: 0, w: maxX - minX, h: maxY };
       applyVb();
@@ -743,10 +819,12 @@
       } else if (srcType === "router" && tgtType === "ap") {
         drawPill(labelLayer, mx, my - 2, "LAN AP", "#22c55e", "#dcfce7", 9.5);
       } else if (srcType === "switch" && (tgtType === "host" || tgtType === "hub" || tgtType === "nvr")) {
-        // Place pill right above the target card so sibling links never collide
+        // Place pill right above the target card dynamically so taller stacked-bar cards never collide
+        const tgtNode = nodeById[l.target];
+        const tgtH = tgtNode ? nodeSize(tgtNode).h : 56;
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
         const txt = [shortPortLabel(l.label), rate].filter(Boolean).join(" · ");
-        if (txt) drawPill(labelLayer, b.x, b.y - 36, txt, "#7c3aed", "#e4e4e7", 8.8);
+        if (txt) drawPill(labelLayer, b.x, b.y - tgtH / 2 - 11, txt, "#7c3aed", "#e4e4e7", 8.8);
       }
     }
 
@@ -773,10 +851,40 @@
       else if (isArpOnly && !hasCrit && !hasWarn) rectAttrs["stroke-dasharray"] = "2,3";
       g.appendChild(el("rect", rectAttrs));
       const isCam = n.type === "camera";
+      const gauges = isCam ? [] : nodeGauges(n);
       const lines = isCam ? [cardSubtitle(n)] : cardLines(n);
       const title = (n.name || n.id).slice(0, isCam ? 16 : 24);
       g.style.cursor = "pointer";
-      if (lines.length >= 2) {
+      if (gauges.length > 0) {
+        const topY = -h / 2;
+        g.appendChild(el("text", {
+          x: 0, y: topY + 15, fill: "#f4f4f5", "font-size": 10.5, "font-weight": 600, "text-anchor": "middle"
+        }, title));
+        g.appendChild(el("text", {
+          x: 0, y: topY + 27, fill: "#a1a1aa", "font-size": 8.1, "text-anchor": "middle"
+        }, gaugeSubtitle(n)));
+        const padX = 11;
+        const lblW = 24;
+        const valW = 30;
+        const trackX = -w / 2 + padX + lblW;
+        const trackW = Math.max(40, w - padX * 2 - lblW - valW);
+        const barH = 5;
+        gauges.forEach((gg, idx) => {
+          const cy = topY + 39 + idx * 13;
+          g.appendChild(el("text", {
+            x: -w / 2 + padX, y: cy + 2.8, fill: "#a1a1aa", "font-size": 7.6, "font-weight": 600, "text-anchor": "start"
+          }, gg.label));
+          g.appendChild(el("rect", {
+            x: trackX, y: cy - barH / 2, width: trackW, height: barH, rx: 2.5, fill: "#3f3f46"
+          }));
+          g.appendChild(el("rect", {
+            x: trackX, y: cy - barH / 2, width: Math.max(3, (trackW * gg.pct) / 100), height: barH, rx: 2.5, fill: gg.color
+          }));
+          g.appendChild(el("text", {
+            x: w / 2 - padX, y: cy + 2.8, fill: "#e4e4e7", "font-size": 7.8, "font-weight": 500, "text-anchor": "end"
+          }, gg.text));
+        });
+      } else if (lines.length >= 2) {
         g.appendChild(el("text", {
           x: 0, y: -11, fill: "#f4f4f5", "font-size": 10.5, "font-weight": 600, "text-anchor": "middle"
         }, title));

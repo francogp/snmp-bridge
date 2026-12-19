@@ -2,10 +2,13 @@
 
 Lightweight FastAPI bridge that auto-discovers network topology and live metrics from:
 
-- **MikroTik RouterOS** (`SNMPv3 authPriv` SHA/AES): CPU, RAM, uptime, WAN/LAN traffic (`IF-MIB` 64-bit), ARP, and default routes.
+- **MikroTik RouterOS** (`SNMPv3 authPriv` SHA/AES): CPU, RAM, uptime, temperature (`MIKROTIK-MIB`), WAN/LAN traffic (`IF-MIB` 64-bit), ARP, and default routes.
 - **MikroTik SwOS** (`SNMPv2c`): per-port status, speed, RX/TX Mbps, `BRIDGE-MIB` FDB (with automatic uplink detection and `PortX (Label)` formatting).
-- **Linux SNMPv3 hosts** (auto-discovered via `snmpd`): CPU, real RAM (`Physical - Available memory`), uptime, OS description.
-- **TP-Link EasyMesh** (optional, via `tplinkrouterc6u`): controller/satellite nodes, backhaul (`2.4G`/`5G` Mbps + dBm), and clients per AP with band & RSSI.
+- **Linux / QNAP SNMPv3 hosts** (auto-discovered via `snmpd`): CPU, real RAM (`Physical - Available memory`), uptime, OS description, and generic sensors (`LM-SENSORS-MIB`, `NET-SNMP-EXTEND-MIB` `hw_temp`/`hw_fan`, and **`QNAP NAS-MIB 1.3.6.1.4.1.24681.1.3`** CPU/system temp, fan RPM, HDD temps & S.M.A.R.T.).
+- **Windows hosts** (optional, auto-discovered): **`windows_exporter v0.32.2` (`:9182`)** with the official **`performancecounter`** collector (`Thermal Zone Information`, `objects: |-`) for zero-disk-write CPU, RAM, uptime, OS, and ACPI temperature (`K → °C`), plus optional fallback support for `:9888` (`HardwareExporterWindows`).
+- **Hikvision NVR** (optional, `ISAPI HTTP Digest`): device info, uptime, RAM, HDD + **S.M.A.R.T.** temperature/hours/reallocated sectors, and per-camera `online`/`dropped` state.
+- **TP-Link EasyMesh** (optional, via `tplinkrouterc6u`): controller + auto-discovered **satellites**, backhaul (`2.4G`/`5G` Mbps + dBm), and clients per AP with band & RSSI.
+- **RouterOS v7 REST API** (optional): DHCP lease `comment` / `host-name` enrichment.
 
 Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive SVG topology + 24h charts UI (`/topology?embed=1`) ready for a Homarr `iFrame` widget.
 
@@ -86,10 +89,38 @@ SWITCH_NAME=Switch
 SWITCH_HOST=192.168.1.2
 SWITCH_SNMP_COMMUNITY=your-private-community
 
+# Optional: Windows hosts auto-discovery (windows_exporter :9182 + optional :9888)
+WIN_EXPORTER_ENABLED=true
+WIN_EXPORTER_PORT=9182
+HW_EXPORTER_PORT=9888
+
 # Optional: TP-Link EasyMesh Controller (tplinkrouterc6u)
 TPLINK_ENABLED=false
 TPLINK_HOST=http://192.168.1.3
 TPLINK_PASSWORD=your-tplink-admin-password
+```
+
+## Windows Monitoring (`windows_exporter v0.32.2` + `performancecounter`)
+
+Because `windows_exporter v0.32+` removed the legacy `thermalzone` collector, use the official **`performancecounter`** collector in `C:\Program Files\windows_exporter\config.yaml` (note `objects: |-` must be a YAML block string):
+
+```yaml
+collectors:
+  enabled: "cpu,memory,logical_disk,net,os,system,performancecounter"
+collector:
+  performancecounter:
+    objects: |-
+      - name: thermalzone
+        object: "Thermal Zone Information"
+        instances: ["*"]
+        type: formatted
+        counters:
+          - name: "Temperature"
+            type: "gauge"
+            metric: windows_thermalzone_temperature_kelvin
+          - name: "High Precision Temperature"
+            type: "gauge"
+            metric: windows_thermalzone_high_precision_temperature
 ```
 
 ### 3. Deploy
@@ -119,6 +150,7 @@ docker compose -f compose.dev.yaml up -d --build
 | `GET /api/history?hours=24` | `X-API-Key` | 5-minute bucketed CPU & WAN history from SQLite |
 | `GET /topology?embed=1` | `ALLOWED_CIDRS` | Interactive SVG topology + 24h charts UI |
 | `GET /topology/data` | `ALLOWED_CIDRS` | Topology snapshot with `ETag` / `304` support |
+| `POST /topology/refresh` | `ALLOWED_CIDRS` | Single-flight forced refresh (`10s` cooldown, `25s` timeout) |
 | `GET /topology/history?hours=24` | `ALLOWED_CIDRS` | 24h chart series |
 
 ## Security Notes

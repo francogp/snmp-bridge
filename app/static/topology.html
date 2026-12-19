@@ -81,6 +81,25 @@
   .chart-card h3 { font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
   .chart-svg { width: 100%; height: 130px; display: block; }
   .legend { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  #topo-legend {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    background: rgba(24, 24, 27, 0.9);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 10px;
+    color: #d4d4d8;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .lg-item { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .lg-swatch { width: 12px; height: 8px; border-radius: 3px; background: #232329; border: 2px solid #22c55e; flex-shrink: 0; }
+  .lg-swatch.dashed { border-style: dashed; opacity: 0.7; }
   #detail-panel {
     position: fixed;
     top: 44px;
@@ -125,7 +144,22 @@
   <div class="status-row" id="status-bar"></div>
 </header>
 <main>
-  <div id="topo-view"><svg id="graph" viewBox="0 0 1320 760"></svg></div>
+  <div id="topo-view">
+    <div id="topo-legend" aria-label="Leyenda de colores">
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#0ea5e9"></span>WAN / ISP</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#2563eb"></span>Router</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#7c3aed"></span>Switch</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#06b6d4"></span>NVR</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#d97706"></span>AP EasyMesh</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#16a34a"></span>Cableado / Activo</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#3b82f6"></span>Wi-Fi 5 GHz</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#f59e0b"></span>Wi-Fi 2.4 GHz</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#64748b"></span>LAN / ARP (sin AP)</div>
+      <div class="lg-item"><span class="lg-swatch dashed" style="border-color:#52525b"></span>Sin uso / Desconectado</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#ef4444"></span>Alerta critica</div>
+    </div>
+    <svg id="graph" viewBox="0 0 1320 760"></svg>
+  </div>
   <div id="hist-view"><div class="chart-grid" id="charts"></div></div>
 </main>
 <div id="tooltip"></div>
@@ -252,6 +286,7 @@
       if (n.band === "2.4G") return "#f59e0b";
       return "#16a34a";
     }
+    if (n.source === "arp_fallback") return "#64748b";
     return "#16a34a";
   }
 
@@ -567,11 +602,18 @@
       const hasCrit = alerts.some((a) => a.level === "crit");
       const hasWarn = alerts.some((a) => a.level === "warn");
       const borderStroke = hasCrit ? "#ef4444" : (hasWarn ? "#f59e0b" : nodeColor(n));
+      const isInactive = (n.type === "camera" && n.status !== "up" && !n.dropped) || (n.status === "down" && !hasCrit);
+      const isArpOnly = n.source === "arp_fallback";
       const g = el("g", { transform: `translate(${p.x},${p.y})` });
-      g.appendChild(el("rect", {
+      if (isInactive) g.setAttribute("opacity", "0.62");
+      const rectAttrs = {
         x: -w / 2, y: -h / 2, width: w, height: h, rx: 8,
-        fill: hasCrit ? "#2b1d20" : "#232329", stroke: borderStroke, "stroke-width": hasCrit ? 2.6 : 2
-      }));
+        fill: hasCrit ? "#2b1d20" : (isInactive ? "#1b1b20" : "#232329"),
+        stroke: borderStroke,
+        "stroke-width": hasCrit ? 2.6 : 2,
+      };
+      if (isInactive || (isArpOnly && !hasCrit && !hasWarn)) rectAttrs["stroke-dasharray"] = "4,3";
+      g.appendChild(el("rect", rectAttrs));
       const isCam = n.type === "camera";
       const title = (n.name || n.id).slice(0, isCam ? 16 : 21);
       g.style.cursor = "pointer";

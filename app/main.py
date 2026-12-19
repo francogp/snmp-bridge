@@ -106,7 +106,10 @@ async def api_topology() -> dict[str, Any]:
 
 @app.get("/api/history", dependencies=[Depends(require_api_key)])
 async def api_history(hours: int = Query(default=24, ge=1, le=settings.retention_days * 24)) -> dict[str, Any]:
-    return await db.get_history(hours, state.detected_wan_ifaces())
+    hist = await db.get_history(hours, state.detected_wan_ifaces())
+    labels = state.get_switch_port_labels()
+    hist["switch_ports"] = {labels.get(k, k): v for k, v in hist.get("switch_ports", {}).items()}
+    return hist
 
 
 @app.get("/topology", response_class=HTMLResponse, dependencies=[Depends(require_lan_cidr)])
@@ -127,4 +130,7 @@ async def topology_data(request: Request) -> Response:
 
 @app.get("/topology/history", dependencies=[Depends(require_lan_cidr)])
 async def topology_history(hours: int = Query(default=24, ge=1, le=settings.retention_days * 24)) -> dict[str, Any]:
-    return await db.get_history(hours, state.detected_wan_ifaces())
+    hist = await db.get_history(hours, state.detected_wan_ifaces())
+    labels = state.get_switch_port_labels()
+    hist["switch_ports"] = {labels.get(k, k): v for k, v in hist.get("switch_ports", {}).items()}
+    return hist

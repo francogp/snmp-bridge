@@ -922,6 +922,12 @@ class BridgeState:
             "error": self.wifi_error,
         }
 
+    def get_switch_port_labels(self) -> dict[str, str]:
+        return {
+            p["port"]: p.get("display") or p["port"]
+            for p in self.switch_metrics.get("ports", [])
+        }
+
     def get_nvr_payload(self) -> dict[str, Any]:
         status = "disabled" if not self.s.nvr_enabled else ("online" if self.nvr_online else ("stale" if self.nvr_stale else "offline"))
         hdd = self.nvr_data.get("hdd") or {"status": "unknown", "capacity_mb": None, "free_mb": None, "drives": []}

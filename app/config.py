@@ -103,6 +103,10 @@ class Settings:
     router_rest_verify_tls: bool
     router_rest_timeout: int
 
+    win_exporter_enabled: bool
+    win_exporter_port: int
+    hw_exporter_port: int
+
 
 def load_settings() -> Settings:
     api_key = _str("BRIDGE_API_KEY")
@@ -200,4 +204,7 @@ def load_settings() -> Settings:
         router_rest_pass=router_rest_pass,
         router_rest_verify_tls=_bool("ROUTER_REST_VERIFY_TLS", False),
         router_rest_timeout=_int("ROUTER_REST_TIMEOUT_SECONDS", 5, min_val=1),
+        win_exporter_enabled=_bool("WIN_EXPORTER_ENABLED", True),
+        win_exporter_port=_int("WIN_EXPORTER_PORT", 9182, min_val=1),
+        hw_exporter_port=_int("HW_EXPORTER_PORT", 9888, min_val=1),
     )

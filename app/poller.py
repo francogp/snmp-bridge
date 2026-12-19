@@ -16,6 +16,13 @@ from app.dhcp_client import collect_dhcp_leases
 from app.nvr_client import collect_nvr
 from app.snmp_client import SnmpClient
 from app.tplink_client import TplinkClient
+from app.win_exporter_client import (
+    WIN_BACKOFF_SEC,
+    compute_cpu_delta_pct,
+    parse_hardware_exporter_metrics,
+    parse_windows_exporter_metrics,
+    probe_windows_endpoint,
+)
 
 log = logging.getLogger("snmp_bridge.poller")
 
@@ -95,6 +102,10 @@ class BridgeState:
         self._wifi_backoff_until = 0.0
 
         self.host_snmp_stats: dict[str, dict[str, Any]] = {}
+        self.host_win_stats: dict[str, dict[str, Any]] = {}
+        self._win_cpu_prev: dict[str, tuple[float, float]] = {}
+        self._win_backoff: dict[tuple[str, int], float] = {}
+        self._win_lock = asyncio.Lock()
         self.dhcp_by_mac: dict[str, dict[str, Any]] = {}
 
         self.nvr_data: dict[str, Any] = {}
@@ -112,6 +123,7 @@ class BridgeState:
             asyncio.create_task(self._snmp_topo_loop(), name="snmp_topo_loop"),
             asyncio.create_task(self._wifi_loop(), name="wifi_loop"),
             asyncio.create_task(self._nvr_loop(), name="nvr_loop"),
+            asyncio.create_task(self._win_loop(), name="win_loop"),
         ]
 
     async def stop(self) -> None:
@@ -427,6 +439,126 @@ class BridgeState:
             await self._collect_nvr_once()
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.s.nvr_poll_interval)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _collect_win_once(self) -> None:
+        if not self.s.win_exporter_enabled:
+            return
+        async with self._win_lock:
+            now_mono = time.monotonic()
+            now_ts = time.time()
+            # Prune expired backoff entries
+            self._win_backoff = {k: v for k, v in self._win_backoff.items() if v > now_mono}
+
+            arp_ip_by_mac = {r["mac"]: r["ip"] for r in self.router_topo.get("arp", []) if r.get("mac") and r.get("ip")}
+            mac_by_ip: dict[str, str] = {ip: mac for mac, ip in arp_ip_by_mac.items()}
+            for c in self.wifi_data.get("clients", []):
+                if c.get("ip") and c.get("mac"):
+                    mac_by_ip[c["ip"]] = c["mac"]
+            for r in self.switch_topo.get("fdb", []):
+                ip = arp_ip_by_mac.get(r.get("mac", ""))
+                if ip and r.get("mac"):
+                    mac_by_ip[ip] = r["mac"]
+
+            excluded = {self.s.router_host, self.s.switch_host, self.s.nvr_host}
+            for ap in self.wifi_data.get("nodes", []):
+                if ap.get("ip"):
+                    excluded.add(ap["ip"])
+
+            candidates: list[str] = []
+            for ip_s in sorted(mac_by_ip.keys()):
+                if ip_s in excluded:
+                    continue
+                try:
+                    if ipaddress.ip_address(ip_s) not in self.s.lan_cidr:
+                        continue
+                except ValueError:
+                    continue
+                candidates.append(ip_s)
+
+            sem = asyncio.Semaphore(5)
+
+            async def _probe_ip(ip_s: str) -> None:
+                win_port = self.s.win_exporter_port
+                hw_port = self.s.hw_exporter_port
+                prev_entry = self.host_win_stats.get(ip_s)
+                cur_mac = mac_by_ip.get(ip_s)
+                if prev_entry and prev_entry.get("mac") and cur_mac and prev_entry["mac"] != cur_mac:
+                    self.host_win_stats.pop(ip_s, None)
+                    self._win_cpu_prev.pop(ip_s, None)
+                    prev_entry = None
+
+                async def _try_port(port: int) -> str | None:
+                    if now_mono < self._win_backoff.get((ip_s, port), 0.0):
+                        return None
+                    async with sem:
+                        txt = await probe_windows_endpoint(ip_s, port)
+                    if txt is None:
+                        self._win_backoff[(ip_s, port)] = now_mono + WIN_BACKOFF_SEC
+                    else:
+                        self._win_backoff.pop((ip_s, port), None)
+                    return txt
+
+                win_txt, hw_txt = await asyncio.gather(_try_port(win_port), _try_port(hw_port))
+                if win_txt is None and hw_txt is None:
+                    # Only clear cached stats if neither port is currently backed off (i.e. both were actually tried)
+                    win_bo = now_mono < self._win_backoff.get((ip_s, win_port), 0.0)
+                    hw_bo = now_mono < self._win_backoff.get((ip_s, hw_port), 0.0)
+                    if not win_bo and not hw_bo:
+                        self.host_win_stats.pop(ip_s, None)
+                        self._win_cpu_prev.pop(ip_s, None)
+                    return
+
+                merged: dict[str, Any] = dict(prev_entry or {})
+                merged["mac"] = cur_mac
+                if win_txt is not None:
+                    we = parse_windows_exporter_metrics(win_txt, now_ts=now_ts)
+                    cpu_pct = compute_cpu_delta_pct(
+                        self._win_cpu_prev.get(ip_s), we.get("idle_sec"), we.get("total_sec")
+                    )
+                    if we.get("idle_sec") is not None and we.get("total_sec") is not None:
+                        self._win_cpu_prev[ip_s] = (we["idle_sec"], we["total_sec"])
+                    merged["has_win"] = True
+                    if cpu_pct is not None:
+                        merged["cpu_pct"] = cpu_pct
+                    if we.get("mem_used_pct") is not None:
+                        merged["mem_used_pct"] = we["mem_used_pct"]
+                    if we.get("uptime_sec") is not None:
+                        merged["uptime_sec"] = we["uptime_sec"]
+                    if we.get("sys_descr") is not None:
+                        merged["sys_descr"] = we["sys_descr"]
+                if hw_txt is not None:
+                    hw = parse_hardware_exporter_metrics(hw_txt)
+                    merged["has_lhm"] = True
+                    if hw.get("temp_c") is not None:
+                        merged["temp_c"] = hw["temp_c"]
+                    if hw.get("hdd_temp_c") is not None:
+                        merged["hdd_temp_c"] = hw["hdd_temp_c"]
+                    if hw.get("fan_rpm") is not None:
+                        merged["fan_rpm"] = hw["fan_rpm"]
+
+                self.host_win_stats[ip_s] = merged
+
+            if candidates:
+                await asyncio.gather(*(_probe_ip(ip_s) for ip_s in candidates), return_exceptions=True)
+
+            # Evict stale entries for IPs no longer seen on LAN
+            active_set = set(candidates)
+            for stale_ip in list(self.host_win_stats.keys()):
+                if stale_ip not in active_set:
+                    self.host_win_stats.pop(stale_ip, None)
+                    self._win_cpu_prev.pop(stale_ip, None)
+
+            self.rebuild_topology()
+
+    async def _win_loop(self) -> None:
+        if not self.s.win_exporter_enabled:
+            return
+        while not self._stop.is_set():
+            await self._collect_win_once()
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=60)
             except asyncio.TimeoutError:
                 pass
 
@@ -922,6 +1054,33 @@ class BridgeState:
                     )
             else:
                 nvr_node["status"] = "down"
+
+        # 7. Generic post-pass: enrich any LAN node exposing windows_exporter / HardwareExporterWindows
+        if self.host_win_stats:
+            promoted_ids: set[str] = set()
+            for n in nodes:
+                ip_s = n.get("ip")
+                if not ip_s or ip_s not in self.host_win_stats:
+                    continue
+                ws = self.host_win_stats[ip_s]
+                if ws.get("mac") and n.get("mac") and ws["mac"] != n["mac"]:
+                    continue
+                for field in ("cpu_pct", "mem_used_pct", "uptime_sec", "sys_descr", "temp_c", "hdd_temp_c", "fan_rpm"):
+                    if n.get(field) is None and ws.get(field) is not None:
+                        n[field] = ws[field]
+                src = str(n.get("source") or "")
+                if ws.get("has_win") and "win_exp" not in src:
+                    src = f"{src}+win_exp" if src else "win_exp"
+                if ws.get("has_lhm") and "lhm" not in src:
+                    src = f"{src}+lhm" if src else "lhm"
+                n["source"] = src
+                if n.get("status") == "arp":
+                    n["status"] = "up"
+                    promoted_ids.add(n["id"])
+            if promoted_ids:
+                for l in links:
+                    if l.get("target") in promoted_ids and l.get("status") == "arp":
+                        l["status"] = "up"
 
         collected_at = max(
             [

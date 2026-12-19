@@ -372,7 +372,7 @@
     const swChildren = new Set(links.filter((l) => sw[0] && l.source === sw[0].id).map((l) => l.target));
     const swNodes = hosts.filter((n) => swChildren.has(n.id)).concat(nvrs, hubs);
     const hubKids = hosts.filter((n) => !swChildren.has(n.id) && links.some((l) => l.target === n.id && l.source.startsWith("hub:")));
-    const arpList = hosts.filter((h) => h.source === "arp_fallback" && !swChildren.has(h.id) && !hubKids.includes(h));
+    const arpList = hosts.filter((h) => String(h.source || "").startsWith("arp_fallback") && !swChildren.has(h.id) && !hubKids.includes(h));
     const rightClients = wifi;
 
     const camCols = 4;
@@ -626,11 +626,14 @@
       if (n.status === "up") return n.ip || "online";
       return n.dropped ? "caida" : "sin uso";
     }
-    if (n.type === "host" && (n.cpu_pct != null || n.mem_used_pct != null)) {
+    if (n.type === "wifi_client") {
       const parts = [];
+      if (n.ip) parts.push(n.ip);
+      if (n.band && n.band !== "unknown") parts.push(n.band);
+      if (n.rssi != null) parts.push(`${n.rssi}dBm`);
       if (n.cpu_pct != null) parts.push(`CPU ${n.cpu_pct}%`);
-      if (n.mem_used_pct != null) parts.push(`RAM ${n.mem_used_pct}%`);
-      return parts.join(" · ");
+      if (n.temp_c != null) parts.push(`${n.temp_c}°C`);
+      return parts.join(" · ") || n.mac?.slice(-8) || "";
     }
     if (n.type === "host" && (n.cpu_pct != null || n.mem_used_pct != null || n.temp_c != null)) {
       const parts = [];
@@ -639,14 +642,7 @@
       if (n.temp_c != null) parts.push(`${n.temp_c}°C`);
       return parts.join(" · ");
     }
-    if (n.type === "wifi_client") {
-      const parts = [];
-      if (n.ip) parts.push(n.ip);
-      if (n.band && n.band !== "unknown") parts.push(n.band);
-      if (n.rssi != null) parts.push(`${n.rssi}dBm`);
-      return parts.join(" · ") || n.mac?.slice(-8) || "";
-    }
-    if (n.source === "arp_fallback") {
+    if (n.status === "arp" && String(n.source || "").startsWith("arp_fallback")) {
       return `${n.ip || (n.mac ? n.mac.slice(-8) : "")} · ARP`;
     }
     return n.ip || (n.mac ? n.mac.slice(-8) : n.type);

@@ -59,6 +59,9 @@ def _make_settings(**overrides) -> Settings:
         router_rest_pass="",
         router_rest_verify_tls=False,
         router_rest_timeout=5,
+        win_exporter_enabled=False,
+        win_exporter_port=9182,
+        hw_exporter_port=9888,
     )
     defaults.update(overrides)
     return Settings(**defaults)

@@ -473,6 +473,19 @@
       if (hs && hs !== "ok" && hs !== "unknown") {
         alerts.push({ emoji: "🚨", level: "crit", label: `HDD ${hs}` });
       }
+      const ht = n.hdd_temp_c ?? n.hdd?.temp_c;
+      if (ht != null) {
+        if (ht >= 55) alerts.push({ emoji: "🥵", level: "crit", label: `HDD ${ht}°C critico` });
+        else if (ht >= 48) alerts.push({ emoji: "🌡️", level: "warn", label: `HDD ${ht}°C alto` });
+      }
+      for (const d of (n.details?.drives || [])) {
+        if (d.smart_status && d.smart_status !== "ok" && d.smart_status !== "functional") {
+          alerts.push({ emoji: "🚨", level: "crit", label: `HDD ${d.id} SMART ${d.smart_status}` });
+        }
+        if (d.reallocated_sectors != null && d.reallocated_sectors > 0) {
+          alerts.push({ emoji: "⚠️", level: "warn", label: `HDD ${d.id}: ${d.reallocated_sectors} sectores reasignados` });
+        }
+      }
       if ((n.cameras_dropped_count || 0) > 0) {
         alerts.push({ emoji: "📷", level: "warn", label: `${n.cameras_dropped_count} camara(s) caida(s)` });
       }
@@ -520,7 +533,9 @@
       const parts = [];
       if (n.cameras_total != null) parts.push(`${n.cameras_online ?? 0}/${n.cameras_total} cam`);
       if (n.mem_used_pct != null) parts.push(`RAM ${n.mem_used_pct}%`);
-      if (n.hdd?.status) parts.push(`HDD ${n.hdd.status}`);
+      const ht = n.hdd_temp_c ?? n.hdd?.temp_c;
+      if (ht != null) parts.push(`${ht}°C`);
+      else if (n.hdd?.status) parts.push(`HDD ${n.hdd.status}`);
       return parts.join(" · ") || n.ip || "";
     }
     if (n.type === "camera") {
@@ -720,7 +735,7 @@
         detailPanel.appendChild(hEl("div", "dp-sec", "Discos HDD"));
         const tbl = hEl("table", "dp-table");
         const hr = hEl("tr");
-        ["ID", "Estado", "Capacidad", "Libre"].forEach((t) => hr.appendChild(hEl("th", "", t)));
+        ["ID", "Estado", "Temp", "Uso", "SMART", "Capacidad"].forEach((t) => hr.appendChild(hEl("th", "", t)));
         tbl.appendChild(hr);
         for (const d of drives) {
           const tr = hEl("tr");
@@ -728,8 +743,20 @@
           const tdSt = hEl("td");
           tdSt.appendChild(hEl("span", `badge ${d.status === "ok" ? "up" : "err"}`, d.status));
           tr.appendChild(tdSt);
+          tr.appendChild(hEl("td", "", d.temp_c != null ? `${d.temp_c}°C` : "-"));
+          const uso = d.power_on_days != null
+            ? `${d.power_on_days}d${d.power_on_hours != null ? ` (${d.power_on_hours}h)` : ""}`
+            : (d.power_on_hours != null ? `${d.power_on_hours}h` : "-");
+          tr.appendChild(hEl("td", "", uso));
+          const tdSm = hEl("td");
+          if (d.smart_status) {
+            const ok = d.smart_status === "ok" || d.smart_status === "functional";
+            tdSm.appendChild(hEl("span", `badge ${ok ? "up" : "err"}`, d.smart_status));
+          } else {
+            tdSm.textContent = "-";
+          }
+          tr.appendChild(tdSm);
           tr.appendChild(hEl("td", "", d.capacity_mb != null ? `${Math.round(d.capacity_mb / 1024)} GB` : "-"));
-          tr.appendChild(hEl("td", "", d.free_mb != null ? `${Math.round(d.free_mb / 1024)} GB` : "-"));
           tbl.appendChild(tr);
         }
         detailPanel.appendChild(tbl);

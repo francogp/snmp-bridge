@@ -872,6 +872,8 @@ class BridgeState:
                 nvr_node["memory_avail_mb"] = self.nvr_data.get("memory_avail_mb")
                 nvr_node["mem_used_pct"] = self.nvr_data.get("mem_used_pct")
                 nvr_node["hdd"] = hdd
+                if hdd.get("temp_c") is not None:
+                    nvr_node["hdd_temp_c"] = hdd.get("temp_c")
                 nvr_node["cameras_online"] = self.nvr_data.get("cameras_online", 0)
                 nvr_node["cameras_total"] = self.nvr_data.get("cameras_total", len(cams))
                 nvr_node["cameras_dropped"] = dropped

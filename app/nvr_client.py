@@ -147,6 +147,34 @@ def parse_channels(channels_xml: str, status_xml: str) -> list[dict[str, Any]]:
     return cameras
 
 
+def parse_smart_status(xml_text: str) -> dict[str, Any]:
+    root = ET.fromstring(xml_text)
+    temp_c = _to_int(_find_text(root, "temprature") or _find_text(root, "temperature"))
+    power_on_days = _to_int(_find_text(root, "powerOnDay"))
+    self_eval = (_find_text(root, "selfEvaluaingStatus") or _find_text(root, "selfEvaluatingStatus") or "").strip().lower() or None
+    all_eval = (_find_text(root, "allEvaluaingStatus") or _find_text(root, "allEvaluatingStatus") or "").strip().lower() or None
+
+    power_on_hours: int | None = None
+    reallocated_sectors: int | None = None
+    for elem in root.iter():
+        if _strip_ns(elem.tag) != "TestResult":
+            continue
+        attr_id = _find_text(elem, "attributeID")
+        raw_val = _to_int(_find_text(elem, "rawValue"))
+        if attr_id == "5" and raw_val is not None:
+            reallocated_sectors = raw_val
+        elif attr_id == "9" and raw_val is not None:
+            power_on_hours = raw_val
+
+    return {
+        "temp_c": temp_c,
+        "power_on_days": power_on_days,
+        "power_on_hours": power_on_hours,
+        "smart_status": self_eval or all_eval,
+        "reallocated_sectors": reallocated_sectors,
+    }
+
+
 def _collect_nvr_sync(settings: Settings) -> dict[str, Any]:
     host = settings.nvr_host.strip().rstrip("/")
     base = host if host.startswith(("http://", "https://")) else f"https://{host}"
@@ -170,10 +198,26 @@ def _collect_nvr_sync(settings: Settings) -> dict[str, Any]:
         channels_xml = _get_xml(session, "/ISAPI/ContentMgmt/InputProxy/channels")
         ch_status_xml = _get_xml(session, "/ISAPI/ContentMgmt/InputProxy/channels/status")
 
-    info = parse_device_info(info_xml)
-    st = parse_system_status(status_xml)
-    hdd = parse_storage(storage_xml)
-    cameras = parse_channels(channels_xml, ch_status_xml)
+        info = parse_device_info(info_xml)
+        st = parse_system_status(status_xml)
+        hdd = parse_storage(storage_xml)
+        cameras = parse_channels(channels_xml, ch_status_xml)
+
+        temps: list[int] = []
+        for drive in hdd.get("drives", []):
+            did = str(drive.get("id") or "")
+            if not did.isdigit():
+                continue
+            try:
+                smart_xml = _get_xml(session, f"/ISAPI/ContentMgmt/Storage/hdd/{did}/SMARTTest/status")
+                smart = parse_smart_status(smart_xml)
+                drive.update(smart)
+                if smart.get("temp_c") is not None:
+                    temps.append(int(smart["temp_c"]))
+            except Exception:
+                pass
+        if temps:
+            hdd["temp_c"] = max(temps)
     online_count = sum(1 for c in cameras if c["online"])
     return {
         **info,

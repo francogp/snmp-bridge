@@ -10,6 +10,7 @@ from app.dhcp_client import parse_dhcp_leases
 from app.nvr_client import (
     parse_channels,
     parse_device_info,
+    parse_smart_status,
     parse_storage,
     parse_system_status,
 )
@@ -29,6 +30,25 @@ class TestNvrParsers(unittest.TestCase):
         self.assertEqual(res["device_name"], "NVR Test")
         self.assertEqual(res["model"], "DS-7608NXI-K2/8P(D)")
         self.assertEqual(res["firmware_version"], "V4.84.000")
+
+    def test_smart_status(self):
+        xml = f"""<SmartTestStatus {NS}>
+          <id>1</id>
+          <temprature>39</temprature>
+          <powerOnDay>45</powerOnDay>
+          <selfEvaluaingStatus>ok</selfEvaluaingStatus>
+          <allEvaluaingStatus>functional</allEvaluaingStatus>
+          <TestResultList>
+            <TestResult><attributeID>5</attributeID><rawValue>0</rawValue></TestResult>
+            <TestResult><attributeID>9</attributeID><rawValue>1082</rawValue></TestResult>
+          </TestResultList>
+        </SmartTestStatus>"""
+        res = parse_smart_status(xml)
+        self.assertEqual(res["temp_c"], 39)
+        self.assertEqual(res["power_on_days"], 45)
+        self.assertEqual(res["power_on_hours"], 1082)
+        self.assertEqual(res["smart_status"], "ok")
+        self.assertEqual(res["reallocated_sectors"], 0)
 
     def test_system_status_normal_and_zero(self):
         xml = f"""<DeviceStatus {NS}>

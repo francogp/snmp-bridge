@@ -298,8 +298,40 @@
     return "#16a34a";
   }
 
+  function cardLines(n) {
+    if (n.type === "router") {
+      const m = [`CPU ${n.cpu_pct ?? "-"}%`, `RAM ${n.mem_used_pct ?? "-"}%`];
+      if (n.temp_c != null) m.push(`${n.temp_c}°C`);
+      if (n.fan_rpm != null) m.push(`${n.fan_rpm} RPM`);
+      return [n.ip || "", m.join(" · ")].filter(Boolean);
+    }
+    if (n.type === "switch") {
+      const m = [];
+      if (n.ports_total) m.push(`${n.ports_up ?? 0}/${n.ports_total} UP`);
+      if (n.uptime_sec != null) m.push(`up ${fmtUptime(n.uptime_sec)}`);
+      if (n.temp_c != null) m.push(`${n.temp_c}°C`);
+      if (n.fan_rpm != null) m.push(`${n.fan_rpm} RPM`);
+      return [n.ip || "", m.join(" · ")].filter(Boolean);
+    }
+    if (n.type === "nvr") {
+      const m = [];
+      if (n.cameras_total != null) m.push(`${n.cameras_online ?? 0}/${n.cameras_total} cam`);
+      if (n.mem_used_pct != null) m.push(`RAM ${n.mem_used_pct}%`);
+      const ht = n.hdd_temp_c ?? n.hdd?.temp_c;
+      if (ht != null) m.push(`${ht}°C`);
+      else if (n.hdd?.status) m.push(`HDD ${n.hdd.status}`);
+      return [n.ip || "", m.join(" · ")].filter(Boolean);
+    }
+    return [cardSubtitle(n)];
+  }
+
   function nodeSize(n) {
-    if (n.type === "router" || n.type === "switch" || n.type === "ap" || n.type === "nvr") return { w: 156, h: 48 };
+    if (n.type === "router" || n.type === "switch" || n.type === "ap" || n.type === "nvr") {
+      const lines = cardLines(n);
+      const maxLen = Math.max((n.name || n.id).length, ...lines.map((l) => l.length));
+      const w = Math.max(168, Math.round(maxLen * 5.6 + 26));
+      return { w, h: lines.length >= 2 ? 56 : 48 };
+    }
     if (n.type === "wan") return { w: 146, h: 42 };
     if (n.type === "camera") return { w: 102, h: 32 };
     return { w: 132, h: 46 };
@@ -673,14 +705,27 @@
       else if (isArpOnly && !hasCrit && !hasWarn) rectAttrs["stroke-dasharray"] = "2,3";
       g.appendChild(el("rect", rectAttrs));
       const isCam = n.type === "camera";
-      const title = (n.name || n.id).slice(0, isCam ? 16 : 21);
+      const lines = isCam ? [cardSubtitle(n)] : cardLines(n);
+      const title = (n.name || n.id).slice(0, isCam ? 16 : 24);
       g.style.cursor = "pointer";
-      g.appendChild(el("text", {
-        x: 0, y: isCam ? -2 : -4, fill: "#f4f4f5", "font-size": isCam ? 8.8 : 10.5, "font-weight": 600, "text-anchor": "middle"
-      }, title));
-      g.appendChild(el("text", {
-        x: 0, y: isCam ? 10 : 12, fill: "#a1a1aa", "font-size": isCam ? 7.6 : 8.6, "text-anchor": "middle"
-      }, cardSubtitle(n)));
+      if (lines.length >= 2) {
+        g.appendChild(el("text", {
+          x: 0, y: -11, fill: "#f4f4f5", "font-size": 10.5, "font-weight": 600, "text-anchor": "middle"
+        }, title));
+        g.appendChild(el("text", {
+          x: 0, y: 4, fill: "#a1a1aa", "font-size": 8.4, "text-anchor": "middle"
+        }, lines[0]));
+        g.appendChild(el("text", {
+          x: 0, y: 17, fill: "#d4d4d8", "font-size": 8.4, "text-anchor": "middle"
+        }, lines[1]));
+      } else {
+        g.appendChild(el("text", {
+          x: 0, y: isCam ? -2 : -4, fill: "#f4f4f5", "font-size": isCam ? 8.8 : 10.5, "font-weight": 600, "text-anchor": "middle"
+        }, title));
+        g.appendChild(el("text", {
+          x: 0, y: isCam ? 10 : 12, fill: "#a1a1aa", "font-size": isCam ? 7.6 : 8.6, "text-anchor": "middle"
+        }, lines[0]));
+      }
       if (alerts.length) {
         const badgeTxt = [...new Set(alerts.map((a) => a.emoji))].join(" ");
         const bw = Math.max(24, badgeTxt.length * 10 + 10);

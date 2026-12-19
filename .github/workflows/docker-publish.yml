@@ -16,8 +16,15 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout (SHA-256 compatible)
+        run: |
+          git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            git fetch --depth=1 origin "${{ github.ref }}"
+            git checkout FETCH_HEAD
+          else
+            git checkout "${{ github.sha }}" || true
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

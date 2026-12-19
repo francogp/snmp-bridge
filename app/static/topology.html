@@ -573,30 +573,32 @@
 
     placeRow(hubKids, Math.max(600, camBottomY + 72), swRowCenter, nodeGap);
 
-    // Center lane: ARP-only hosts directly under router (no crossing AP cards)
+    // Center lane: ARP-only hosts directly under router (true top-edge stacking, 28px badge-safe gap)
     if (arpList.length) {
       const arpLeft = rootCenter - ((arpCols - 1) * colGap) / 2;
-      let arpY = 480;
+      let arpTop = 452;
       for (let i = 0; i < arpList.length; i += arpCols) {
         const rowNodes = arpList.slice(i, i + arpCols);
         const rowH = Math.max(...rowNodes.map((n) => nodeSize(n).h), 46);
+        const rowCenterY = arpTop + rowH / 2;
         rowNodes.forEach((n, c) => {
-          pos[n.id] = { x: arpLeft + c * colGap, y: arpY };
+          pos[n.id] = { x: arpLeft + c * colGap, y: rowCenterY };
         });
-        arpY += rowH + 24;
+        arpTop += rowH + 28;
       }
     }
 
-    // Wi-Fi clients in clean rows centered under APs (height-aware vertical spacing)
+    // Wi-Fi clients in clean rows centered under APs (true top-edge stacking, 28px badge-safe gap)
     const apLeft = rightCenter - ((rightGridCols - 1) * wifiColGap) / 2;
-    let wifiY = 480;
+    let wifiTop = 452;
     for (let i = 0; i < wifi.length; i += cols) {
       const rowNodes = wifi.slice(i, i + cols);
       const rowH = Math.max(...rowNodes.map((n) => nodeSize(n).h), 46);
+      const rowCenterY = wifiTop + rowH / 2;
       rowNodes.forEach((n, c) => {
-        pos[n.id] = { x: apLeft + c * wifiColGap, y: wifiY };
+        pos[n.id] = { x: apLeft + c * wifiColGap, y: rowCenterY };
       });
-      wifiY += rowH + 24;
+      wifiTop += rowH + 28;
     }
 
     const xs = nodes.filter((n) => pos[n.id]).map((n) => [pos[n.id].x - nodeSize(n).w / 2, pos[n.id].x + nodeSize(n).w / 2]).flat();

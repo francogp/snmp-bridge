@@ -322,6 +322,26 @@
       else if (n.hdd?.status) m.push(`HDD ${n.hdd.status}`);
       return [n.ip || "", m.join(" · ")].filter(Boolean);
     }
+    if (n.type === "wifi_client" && (n.cpu_pct != null || n.mem_used_pct != null || n.temp_c != null || n.fan_rpm != null)) {
+      const l1 = [];
+      if (n.ip) l1.push(n.ip);
+      if (n.band && n.band !== "unknown") l1.push(n.band);
+      if (n.rssi != null) l1.push(`${n.rssi}dBm`);
+      const l2 = [];
+      if (n.cpu_pct != null) l2.push(`CPU ${n.cpu_pct}%`);
+      if (n.mem_used_pct != null) l2.push(`RAM ${n.mem_used_pct}%`);
+      if (n.temp_c != null) l2.push(`${n.temp_c}°C`);
+      if (n.fan_rpm != null) l2.push(`${n.fan_rpm} RPM`);
+      return [l1.join(" · "), l2.join(" · ")].filter(Boolean);
+    }
+    if (n.type === "host" && (n.cpu_pct != null || n.mem_used_pct != null || n.temp_c != null || n.fan_rpm != null)) {
+      const l2 = [];
+      if (n.cpu_pct != null) l2.push(`CPU ${n.cpu_pct}%`);
+      if (n.mem_used_pct != null) l2.push(`RAM ${n.mem_used_pct}%`);
+      if (n.temp_c != null) l2.push(`${n.temp_c}°C`);
+      if (n.fan_rpm != null) l2.push(`${n.fan_rpm} RPM`);
+      return [n.ip || "", l2.join(" · ")].filter(Boolean);
+    }
     return [cardSubtitle(n)];
   }
 
@@ -334,10 +354,11 @@
     }
     if (n.type === "wan") return { w: 146, h: 42 };
     if (n.type === "camera") return { w: 102, h: 32 };
-    if (n.type === "host" && (n.cpu_pct != null || n.mem_used_pct != null || n.temp_c != null)) {
-      const sub = cardSubtitle(n);
-      const w = Math.max(146, Math.round(Math.max((n.name || n.id).length, sub.length) * 5.4 + 22));
-      return { w, h: 48 };
+    const lines = cardLines(n);
+    if (lines.length >= 2) {
+      const maxLen = Math.max((n.name || n.id).length, ...lines.map((l) => l.length));
+      const w = Math.max(156, Math.round(maxLen * 5.4 + 24));
+      return { w, h: 56 };
     }
     return { w: 132, h: 46 };
   }
@@ -392,8 +413,10 @@
     const arpLaneW = arpList.length ? (arpCols - 1) * colGap + 144 : 0;
 
     const cols = 4;
+    const maxWifiW = rightClients.length ? Math.max(...rightClients.map((n) => nodeSize(n).w)) : 132;
+    const wifiColGap = Math.max(colGap, maxWifiW + 18);
     const rightGridCols = Math.max(1, Math.min(cols, rightClients.length || 1));
-    const rightGridW = (rightGridCols - 1) * colGap + 132;
+    const rightGridW = (rightGridCols - 1) * wifiColGap + maxWifiW;
     const apsW = aps.length ? (aps.length - 1) * 320 + 156 : 156;
     const rightWidth = Math.max(rightGridW, apsW, 200);
 
@@ -443,11 +466,11 @@
     }
 
     // Wi-Fi clients in clean rows centered under APs
-    const apLeft = rightCenter - ((rightGridCols - 1) * colGap) / 2;
+    const apLeft = rightCenter - ((rightGridCols - 1) * wifiColGap) / 2;
     let rowIdx = 0;
     for (let i = 0; i < wifi.length; i += cols) {
       wifi.slice(i, i + cols).forEach((n, c) => {
-        pos[n.id] = { x: apLeft + c * colGap, y: 480 + rowIdx * rowGap };
+        pos[n.id] = { x: apLeft + c * wifiColGap, y: 480 + rowIdx * (rowGap + 8) };
       });
       rowIdx++;
     }

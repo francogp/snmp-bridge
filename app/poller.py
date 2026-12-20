@@ -491,6 +491,9 @@ class BridgeState:
                     self._win_cpu_prev.pop(ip_s, None)
                     prev_entry = None
 
+                was_win_bo = now_mono < self._win_backoff.get((ip_s, win_port), 0.0)
+                was_hw_bo = now_mono < self._win_backoff.get((ip_s, hw_port), 0.0)
+
                 async def _try_port(port: int) -> str | None:
                     if now_mono < self._win_backoff.get((ip_s, port), 0.0):
                         return None
@@ -504,10 +507,12 @@ class BridgeState:
 
                 win_txt, hw_txt = await asyncio.gather(_try_port(win_port), _try_port(hw_port))
                 if win_txt is None and hw_txt is None:
-                    # Only clear cached stats if neither port is currently backed off (i.e. both were actually tried)
-                    win_bo = now_mono < self._win_backoff.get((ip_s, win_port), 0.0)
-                    hw_bo = now_mono < self._win_backoff.get((ip_s, hw_port), 0.0)
-                    if not win_bo and not hw_bo:
+                    # Clear cached stats if the active endpoint was actually tried in this poll and failed.
+                    # Check backoff state from BEFORE _try_port() ran (since a fresh failure sets backoff above).
+                    if not was_win_bo:
+                        self.host_win_stats.pop(ip_s, None)
+                        self._win_cpu_prev.pop(ip_s, None)
+                    elif not was_hw_bo and not (prev_entry and prev_entry.get("has_win")):
                         self.host_win_stats.pop(ip_s, None)
                         self._win_cpu_prev.pop(ip_s, None)
                     return

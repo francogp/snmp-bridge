@@ -160,6 +160,18 @@ class TestWinExporterClient(unittest.TestCase):
         self.assertEqual(arp_node["source"], "arp_fallback+win_exp")
         self.assertEqual(arp_node["mem_used_pct"], 50.0)
 
+        # Next poll: host goes offline (9182 fails). Cached win_exp stats MUST be cleared immediately.
+        async def _fake_probe_down(ip, port):
+            return None
+
+        with patch("app.poller.probe_windows_endpoint", side_effect=_fake_probe_down):
+            asyncio.run(state._collect_win_once())
+
+        arp_node_after = next(n for n in state.topology["nodes"] if n["ip"] == "192.168.88.253")
+        self.assertEqual(arp_node_after["status"], "arp")
+        self.assertEqual(arp_node_after["source"], "arp_fallback")
+        self.assertNotIn("mem_used_pct", arp_node_after)
+
 
 if __name__ == "__main__":
     unittest.main()

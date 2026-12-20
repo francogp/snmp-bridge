@@ -779,8 +779,11 @@ class SnmpClient:
                 continue
             free_kb = min(tot_kb, free_kb)
             used_pct = round(((tot_kb - free_kb) / tot_kb) * 100.0, 1)
+            raw_name = (descr_m.get(idx) or "").strip()
+            if raw_name.startswith("[") and raw_name.endswith("]"):
+                raw_name = raw_name[1:-1].strip()
             item: dict[str, Any] = {
-                "name": descr_m.get(idx) or f"Volume {idx}",
+                "name": raw_name or f"Volume {idx}",
                 "total_gb": round(tot_kb / (1024.0**2), 2),
                 "free_gb": round(free_kb / (1024.0**2), 2),
                 "used_pct": used_pct,

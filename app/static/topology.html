@@ -311,9 +311,14 @@
     return list.reduce((a, b) => ((b.used_pct ?? -1) > (a.used_pct ?? -1) ? b : a));
   }
 
+  function cleanDiskName(name) {
+    const s = String(name || "").trim();
+    return (s.startsWith("[") && s.endsWith("]")) ? s.slice(1, -1).trim() : s;
+  }
+
   function shortDiskLabel(name, multi) {
     if (!multi || !name) return "DSK";
-    const s = String(name).trim();
+    const s = cleanDiskName(name);
     if (/^[A-Z]:$/.test(s)) return s;
     if (s === "/") return "/";
     const m = s.match(/Volume\s*Data(\d+)/i);
@@ -359,7 +364,7 @@
     if (ht != null) {
       const pct = Math.max(4, Math.min(100, ((ht - 20) / 45) * 100));
       g.push({
-        label: "HDD",
+        label: "HDD°",
         pct,
         text: `${Math.round(ht)}°C`,
         color: gaugeColorPct(ht, 48, 55),
@@ -646,7 +651,19 @@
     if (n.fan_rpm != null) push("Ventilador", `${n.fan_rpm} RPM`, true);
     const hddTemp = n.hdd_temp_c ?? n.hdd?.temp_c;
     if (hddTemp != null) push("Temp HDD", `${hddTemp} °C`, true);
-    if (n.hdd?.status) push("HDD", n.hdd.status, true);
+    if (n.hdd?.status) push("Estado HDD", n.hdd.status, true);
+    for (const d of (n.hdd?.disks || [])) {
+      const diskParts = [];
+      if (d.status) diskParts.push(d.status);
+      if (d.temp_c != null) diskParts.push(`${d.temp_c} °C`);
+      if (d.smart_status && d.smart_status !== d.status) diskParts.push(`SMART ${d.smart_status}`);
+      if (diskParts.length) {
+        const isBad = (d.status && d.status !== "ok")
+          || (d.smart_status && d.smart_status !== "ok" && d.smart_status !== "functional")
+          || (d.temp_c != null && d.temp_c >= 48);
+        push(`HDD ${d.id}`, diskParts.join(" · "), isBad);
+      }
+    }
     for (const d of (n.details?.drives || [])) {
       const smartParts = [];
       if (d.smart_status) smartParts.push(d.smart_status);
@@ -670,7 +687,8 @@
     if (n.ports_total != null) push("Puertos", `${n.ports_up ?? 0}/${n.ports_total} UP`, true);
     if (n.storage_used_pct != null && n.type !== "nvr") {
       const fd = fullestDisk(n);
-      const dName = fd?.name ? ` (${fd.name})` : "";
+      const cleaned = fd?.name ? cleanDiskName(fd.name) : "";
+      const dName = cleaned ? ` (${cleaned})` : "";
       const freeVal = fd?.free_gb != null ? ` · ${fmtGb(fd.free_gb)} libres` : "";
       push(`Disco${dName}`, `${n.storage_used_pct}% usado${freeVal}`, true);
     }
@@ -916,7 +934,7 @@
           x: 0, y: topY + 27, fill: "#a1a1aa", "font-size": 8.1, "text-anchor": "middle"
         }, gaugeSubtitle(n)));
         const padX = 11;
-        const lblW = 24;
+        const lblW = 28;
         const valW = 30;
         const trackX = -w / 2 + padX + lblW;
         const trackW = Math.max(40, w - padX * 2 - lblW - valW);
@@ -1109,6 +1127,34 @@
       detailPanel.appendChild(tbl);
     }
 
+    if (n.hdd?.disks?.length) {
+      detailPanel.appendChild(hEl("div", "dp-sec", "Discos HDD"));
+      const tbl = hEl("table", "dp-table");
+      const hr = hEl("tr");
+      ["ID", "Modelo", "Temp", "Estado", "SMART"].forEach((t) => hr.appendChild(hEl("th", "", t)));
+      tbl.appendChild(hr);
+      for (const d of n.hdd.disks) {
+        const tr = hEl("tr");
+        tr.appendChild(hEl("td", "", d.id || "-"));
+        const mdl = String(d.model || "-");
+        tr.appendChild(hEl("td", "", mdl.length > 20 ? `${mdl.slice(0, 19)}…` : mdl));
+        tr.appendChild(hEl("td", "", d.temp_c != null ? `${d.temp_c}°C` : "-"));
+        const tdSt = hEl("td");
+        tdSt.appendChild(hEl("span", `badge ${d.status === "ok" ? "up" : "err"}`, d.status || "-"));
+        tr.appendChild(tdSt);
+        const tdSm = hEl("td");
+        if (d.smart_status) {
+          const ok = d.smart_status === "ok" || d.smart_status === "functional";
+          tdSm.appendChild(hEl("span", `badge ${ok ? "up" : "err"}`, d.smart_status));
+        } else {
+          tdSm.textContent = "-";
+        }
+        tr.appendChild(tdSm);
+        tbl.appendChild(tr);
+      }
+      detailPanel.appendChild(tbl);
+    }
+
     if (n.storage && n.storage.length) {
       detailPanel.appendChild(hEl("div", "dp-sec", "Almacenamiento"));
       const tbl = hEl("table", "dp-table");
@@ -1117,7 +1163,8 @@
       tbl.appendChild(hr);
       for (const d of n.storage) {
         const tr = hEl("tr");
-        const label = d.fs ? `${d.name} (${d.fs})` : d.name;
+        const name = cleanDiskName(d.name);
+        const label = d.fs ? `${name} (${d.fs})` : name;
         tr.appendChild(hEl("td", "", label.length > 26 ? `${label.slice(0, 25)}…` : label));
         tr.appendChild(hEl("td", "", `${fmtGb(d.free_gb)} / ${fmtGb(d.total_gb)}`));
         const tdP = hEl("td");

@@ -336,6 +336,49 @@
     return node;
   }
 
+  function signalQuality(dbm) {
+    const pct = Math.max(8, Math.min(100, Math.round(((dbm + 92) / 57) * 100)));
+    const color = dbm >= -65 ? "#22c55e" : (dbm >= -79 ? "#f59e0b" : "#ef4444");
+    return { pct, color };
+  }
+
+  function drawSignalPill(parent, x, y, prefixText, rssiDbm, borderColor = "#32323b", textColor = "#e4e4e7", fontSize = 8.4) {
+    const q = signalQuality(rssiDbm);
+    const padX = 7;
+    const h = fontSize + 7.5;
+    const barW = 28;
+    const barH = 4.5;
+    const gap = 5;
+    const pTxt = String(prefixText || "").trim();
+    const rTxt = `${rssiDbm}dBm`;
+    const pW = pTxt ? pTxt.length * (fontSize * 0.58) : 0;
+    const rW = rTxt.length * (fontSize * 0.56);
+    const totalW = padX * 2 + (pW ? pW + gap : 0) + barW + gap + rW;
+    const startX = x - totalW / 2;
+    const ty = y + fontSize * 0.34;
+    parent.appendChild(el("rect", {
+      x: startX, y: y - h / 2, width: totalW, height: h, rx: 5,
+      fill: "#18181b", stroke: borderColor, "stroke-width": 1, "fill-opacity": 0.96
+    }));
+    let cx = startX + padX;
+    if (pTxt) {
+      parent.appendChild(el("text", {
+        x: cx, y: ty, fill: textColor, "font-size": fontSize, "text-anchor": "start"
+      }, pTxt));
+      cx += pW + gap;
+    }
+    parent.appendChild(el("rect", {
+      x: cx, y: y - barH / 2, width: barW, height: barH, rx: barH / 2, fill: "#3f3f46"
+    }));
+    parent.appendChild(el("rect", {
+      x: cx, y: y - barH / 2, width: Math.max(2.5, (barW * q.pct) / 100), height: barH, rx: barH / 2, fill: q.color
+    }));
+    cx += barW + gap;
+    parent.appendChild(el("text", {
+      x: cx, y: ty, fill: q.color, "font-size": fontSize, "font-weight": 600, "text-anchor": "start"
+    }, rTxt));
+  }
+
   function drawPill(parent, x, y, textOrLines, borderColor = "#32323b", textColor = "#d4d4d8", fontSize = 9.5) {
     const lines = Array.isArray(textOrLines) ? textOrLines.filter(Boolean) : [textOrLines];
     if (!lines.length) return;
@@ -1190,8 +1233,13 @@
       } else if (l.band === "backhaul" && l.label) {
         const lines = String(l.label).split(" / ");
         lines.forEach((ln, idx) => {
-          const offset = (lines.length - 1 - idx) * 18 + 12;
-          drawPill(labelLayer, b.x, b.y - tgtH / 2 - offset, ln, "#a855f7", "#e9d5ff", 8.6);
+          const offset = (lines.length - 1 - idx) * 19 + 12;
+          const m = ln.match(/^(.*?)\s*(-?\d+)\s*dBm$/i);
+          if (m) {
+            drawSignalPill(labelLayer, b.x, b.y - tgtH / 2 - offset, m[1].trim(), Number(m[2]), "#a855f7", "#e9d5ff", 8.2);
+          } else {
+            drawPill(labelLayer, b.x, b.y - tgtH / 2 - offset, ln, "#a855f7", "#e9d5ff", 8.6);
+          }
         });
       } else if (srcType === "wan") {
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0} / ${l.tx_mbps ?? 0} Mbps` : "";
@@ -1216,10 +1264,13 @@
         if (band) parts.push(band);
         if (tgtN?.tx_rate_mbps != null && tgtN.tx_rate_mbps > 0) parts.push(`${Math.round(tgtN.tx_rate_mbps)}M`);
         const rssi = l.rssi ?? tgtN?.rssi;
-        if (rssi != null) parts.push(`${rssi}dBm`);
-        const txt = parts.join(" ") || l.label || "";
         const textColor = stroke === "#3b82f6" ? "#bfdbfe" : (stroke === "#f59e0b" ? "#fef3c7" : "#dcfce7");
-        if (txt) drawPill(labelLayer, b.x, b.y - tgtH / 2 - 11, txt, stroke, textColor, 8.6);
+        if (rssi != null) {
+          drawSignalPill(labelLayer, b.x, b.y - tgtH / 2 - 11, parts.join(" "), Number(rssi), stroke, textColor, 8.2);
+        } else {
+          const txt = parts.join(" ") || l.label || "";
+          if (txt) drawPill(labelLayer, b.x, b.y - tgtH / 2 - 11, txt, stroke, textColor, 8.6);
+        }
       }
     }
 

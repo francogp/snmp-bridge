@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel
 
 from app.config import load_settings
 from app.db import MetricsDB
@@ -154,6 +155,22 @@ async def topology_refresh() -> JSONResponse:
     result = await state.force_refresh()
     payload = {**result, "topology": state.get_topology_payload()}
     return JSONResponse(content=payload, headers={"ETag": state.topology_etag})
+
+
+class TopologyPrefsPayload(BaseModel):
+    expand_all_hosts: bool = False
+
+
+@app.get("/topology/prefs", dependencies=[Depends(require_lan_cidr)])
+async def get_topology_prefs() -> dict[str, Any]:
+    raw = await db.get_meta("ui_expand_all_hosts", "0")
+    return {"expand_all_hosts": str(raw).strip().lower() in {"1", "true", "yes"}}
+
+
+@app.put("/topology/prefs", dependencies=[Depends(require_lan_cidr)])
+async def set_topology_prefs(payload: TopologyPrefsPayload) -> dict[str, Any]:
+    await db.set_meta("ui_expand_all_hosts", "1" if payload.expand_all_hosts else "0")
+    return {"expand_all_hosts": bool(payload.expand_all_hosts)}
 
 
 @app.get("/topology/history", dependencies=[Depends(require_lan_cidr)])

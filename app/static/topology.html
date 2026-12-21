@@ -72,6 +72,14 @@
     cursor: pointer;
   }
   .btn.active { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+  .toggle-opt {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; color: var(--muted); cursor: pointer; user-select: none;
+    padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px;
+    background: #232329; white-space: nowrap;
+  }
+  .toggle-opt input { accent-color: #3b82f6; cursor: pointer; margin: 0; }
+  .toggle-opt:hover { color: var(--text); border-color: #52525b; }
   .status-row { display: flex; gap: 10px; font-size: 11px; color: var(--muted); align-items: center; flex-wrap: wrap; }
   .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; background: var(--gray); }
   .dot.up { background: var(--green); }
@@ -166,6 +174,9 @@
       <button class="btn active" id="tab-topo" type="button" aria-pressed="true">Topologia</button>
       <button class="btn" id="tab-hist" type="button" aria-pressed="false">Historico 24h</button>
     </div>
+    <label class="toggle-opt" title="Mostrar siempre todos los switches, routers y APs expandidos con sus hosts (se guarda en la base de datos)">
+      <input type="checkbox" id="chk-expand-all"> Expandir hosts
+    </label>
   </div>
   <div class="status-row" id="status-bar"></div>
 </header>
@@ -606,6 +617,7 @@
   }
 
   const expandedParents = new Set();
+  let expandAllHosts = false;
   const PUB_COLOR = "#38bdf8";
   const PUB_MIN_W = 156;
   let lastTopologyData = null;
@@ -631,7 +643,7 @@
         hasParent.add(t.id);
         continue;
       }
-      if (t.type === "host" && !expandedParents.has(s.id)) continue;
+      if (t.type === "host" && !expandAllHosts && !expandedParents.has(s.id)) continue;
       (childrenByParent[s.id] ||= []).push(t);
       hasParent.add(t.id);
     }
@@ -1152,7 +1164,7 @@
           const rBus = Math.min(r, dxBus / 2);
           pathD = `M ${sx},${sy} V ${busY - rBus} Q ${sx},${busY} ${sx + dirH * rBus},${busY} H ${railX - dirH * rBus} Q ${railX},${busY} ${railX},${busY + rBus} V ${endY - r} Q ${railX},${endY} ${railX + r},${endY} H ${cardLeftX}`;
         }
-      } else if (isWireless || Math.abs(sx - tx) < 4 || sy >= ty) {
+      } else if (Math.abs(sx - tx) < 4 || sy >= ty) {
         pathD = `M ${a.x},${a.y} L ${b.x},${b.y}`;
       } else {
         // Rounded orthogonal step connector (prevents diagonal spaghetti across subtrees)
@@ -1179,7 +1191,8 @@
       } else if (l.band === "backhaul" && l.label) {
         const lines = String(l.label).split(" / ");
         lines.forEach((ln, idx) => {
-          drawPill(labelLayer, mx, my - 12 + idx * 18, ln, "#a855f7", "#e9d5ff", 9);
+          const offset = (lines.length - 1 - idx) * 18 + 12;
+          drawPill(labelLayer, b.x, b.y - tgtH / 2 - offset, ln, "#a855f7", "#e9d5ff", 8.6);
         });
       } else if (srcType === "wan") {
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0} / ${l.tx_mbps ?? 0} Mbps` : "";
@@ -1287,7 +1300,7 @@
           x: w / 2 - bw / 2 + 6, y: -h / 2 + 3.5, "font-size": 11, "text-anchor": "middle"
         }, badgeTxt));
       }
-      if (hiddenHostCounts[n.id] > 0 || expandedParents.has(n.id)) {
+      if (!expandAllHosts && (hiddenHostCounts[n.id] > 0 || expandedParents.has(n.id))) {
         const isExp = expandedParents.has(n.id);
         const cnt = hiddenHostCounts[n.id] || 0;
         const btxt = isExp ? "− hosts" : `+${cnt} hosts`;
@@ -1698,7 +1711,32 @@
     }
   });
 
-  fetchTopology();
+  const expandAllChk = document.getElementById("chk-expand-all");
+  expandAllChk.addEventListener("change", async () => {
+    expandAllHosts = !!expandAllChk.checked;
+    if (lastTopologyData) renderGraph(lastTopologyData);
+    try {
+      await fetch("/topology/prefs", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expand_all_hosts: expandAllHosts }),
+      });
+    } catch (_) {}
+  });
+
+  async function initUi() {
+    try {
+      const res = await fetch("/topology/prefs");
+      if (res.ok) {
+        const prefs = await res.json();
+        expandAllHosts = !!prefs.expand_all_hosts;
+        expandAllChk.checked = expandAllHosts;
+      }
+    } catch (_) {}
+    fetchTopology();
+  }
+
+  initUi();
   setInterval(fetchTopology, REFRESH_MS);
 })();
 </script>

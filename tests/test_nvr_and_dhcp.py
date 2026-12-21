@@ -193,6 +193,11 @@ class TestCameraStateDB(unittest.TestCase):
                     self.assertIn("minisforum", hist["devices"])
                     self.assertEqual(hist["devices"]["minisforum"][-1]["mem_used_pct_avg"], 46.5)
                     self.assertIn("Port2", hist["switch_ports"])
+
+                    # Persistent UI prefs in meta table
+                    self.assertEqual(await db.get_meta("ui_expand_all_hosts", "0"), "0")
+                    await db.set_meta("ui_expand_all_hosts", "1")
+                    self.assertEqual(await db.get_meta("ui_expand_all_hosts", "0"), "1")
                 finally:
                     db.close()
 

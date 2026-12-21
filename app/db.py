@@ -432,3 +432,27 @@ class MetricsDB:
                 """,
                 (str(updated_at),),
             )
+
+    async def get_meta(self, key: str, default: str | None = None) -> str | None:
+        async with self._lock:
+            return await asyncio.to_thread(self._get_meta_sync, key, default)
+
+    def _get_meta_sync(self, key: str, default: str | None = None) -> str | None:
+        assert self._conn is not None
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row and row["value"] is not None else default
+
+    async def set_meta(self, key: str, value: str) -> None:
+        async with self._lock:
+            await asyncio.to_thread(self._set_meta_sync, key, value)
+
+    def _set_meta_sync(self, key: str, value: str) -> None:
+        assert self._conn is not None
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO meta (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )

@@ -35,6 +35,17 @@ MAX_STALE_MISSES = 3
 NEG_BACKOFF_SCHEDULE = (300.0, 1800.0, 7200.0)
 
 
+def _is_public_ip(ip_s: str | None) -> bool:
+    """Return True if ip_s is a globally routable public IP (zero hardcoding)."""
+    if not ip_s:
+        return False
+    try:
+        ip = ipaddress.ip_address(ip_s.strip())
+    except ValueError:
+        return False
+    return bool(ip.is_global and not ip.is_loopback and not ip.is_link_local)
+
+
 def _neg_backoff_sec(fail_count: int) -> float:
     idx = min(max(0, fail_count - 1), len(NEG_BACKOFF_SCHEDULE) - 1)
     return NEG_BACKOFF_SCHEDULE[idx]
@@ -1493,24 +1504,55 @@ class BridgeState:
                 return parts[1]
             return None
 
-        def _host_name_fields(
+        def _build_host_node(
+            nid: str,
             mac: str,
+            ip_s: str | None,
             hstats: dict[str, Any],
-            override: dict[str, Any] | None,
+            all_ips: list[str],
+            *,
+            status: str,
+            source: str,
             parent_lbl: str | None = None,
+            parent_tag: str | None = None,
         ) -> dict[str, Any]:
+            override = self.node_overrides.get(nid)
             lease = self.dhcp_by_mac.get(mac) or {}
-            out: dict[str, Any] = {}
             real_nm = _linux_hostname(hstats) or lease.get("hostname")
+            alias_nm = lease.get("comment")
+            custom_nm = override.get("display_name") if override else None
+            primary_name = str(custom_nm or real_nm or alias_nm or parent_tag or ip_s or mac or "unknown")
+            raw_temp = hstats.get("temp_c")
+            clean_temp = raw_temp if (raw_temp is not None and raw_temp > 0) else None
+            is_pub = _is_public_ip(ip_s)
+            node: dict[str, Any] = {
+                "id": nid,
+                "name": primary_name,
+                "type": "host",
+                "ip": ip_s,
+                "all_ips": all_ips if len(all_ips) > 1 else None,
+                "mac": mac,
+                "vendor": self.oui.lookup(mac),
+                "status": status,
+                "cpu_pct": hstats.get("cpu_pct"),
+                "mem_used_pct": hstats.get("mem_used_pct"),
+                "temp_c": clean_temp,
+                "uptime_sec": hstats.get("uptime_sec"),
+                "source": source,
+            }
             if real_nm:
-                out["real_name"] = str(real_nm)
-            if lease.get("comment"):
-                out["alias"] = str(lease["comment"])
+                node["real_name"] = str(real_nm)
+            if alias_nm:
+                node["alias"] = str(alias_nm)
             if parent_lbl:
-                out["parent_label"] = parent_lbl
-            if override and override.get("display_name"):
-                out["custom_name"] = str(override["display_name"])
-            return out
+                node["parent_label"] = parent_lbl
+            if parent_tag:
+                node["parent_tag"] = parent_tag
+            if custom_nm:
+                node["custom_name"] = str(custom_nm)
+            if is_pub:
+                node["zone"] = "public"
+            return node
 
         # Emit routers + WAN nodes
         for r in routers:
@@ -1660,36 +1702,28 @@ class BridgeState:
                 if p and p.get("status") != "up":
                     continue
                 plbl = p["display"] if p else f"if{ifi}"
+                p_custom_lbl = (
+                    p["label"]
+                    if (p and p.get("label") and p["label"].lower() != p.get("port", "").lower())
+                    else None
+                )
                 if len(leaf_macs) == 1:
                     m = leaf_macs[0]
                     ip_s, hstats, all_ips = _pick_host_ip_and_stats(m)
                     nid = f"host:{m}"
-                    raw_temp = hstats.get("temp_c")
-                    clean_temp = raw_temp if (raw_temp is not None and raw_temp > 0) else None
-                    h_ov = self.node_overrides.get(nid)
-                    p_lbl_clean = (
-                        p["display"]
-                        if (p and p.get("label") and p["label"].lower() != p.get("port", "").lower())
-                        else None
-                    )
-                    base_name = self._best_name(m, ip_s, switch_label=p["label"] if p else None, switch_port=p["port"] if p else None)
+                    p_lbl_clean = p["display"] if p_custom_lbl else None
                     nodes.append(
-                        {
-                            "id": nid,
-                            "name": (h_ov.get("display_name") if h_ov else None) or base_name,
-                            **_host_name_fields(m, hstats, h_ov, parent_lbl=p_lbl_clean),
-                            "type": "host",
-                            "ip": ip_s,
-                            "all_ips": all_ips if len(all_ips) > 1 else None,
-                            "mac": m,
-                            "vendor": self.oui.lookup(m),
-                            "status": "up",
-                            "cpu_pct": hstats.get("cpu_pct"),
-                            "mem_used_pct": hstats.get("mem_used_pct"),
-                            "temp_c": clean_temp,
-                            "uptime_sec": hstats.get("uptime_sec"),
-                            "source": "fdb+arp+snmpv3" if hstats else ("fdb+arp" if ip_s else "fdb"),
-                        }
+                        _build_host_node(
+                            nid,
+                            m,
+                            ip_s,
+                            hstats,
+                            all_ips,
+                            status="up",
+                            source="fdb+arp+snmpv3" if hstats else ("fdb+arp" if ip_s else "fdb"),
+                            parent_lbl=p_lbl_clean,
+                            parent_tag=p_custom_lbl,
+                        )
                     )
                     links.append(
                         {
@@ -1711,11 +1745,7 @@ class BridgeState:
                         override=override,
                         discovery_pending=not self._initial_discovery_done,
                     )
-                    default_title = (
-                        p["label"]
-                        if (p and p.get("label") and p["label"].lower() != p.get("port", "").lower())
-                        else plbl
-                    )
+                    default_title = p_custom_lbl or plbl
                     hub_title = (override.get("display_name") if override else None) or default_title
                     nodes.append(
                         {
@@ -1748,26 +1778,18 @@ class BridgeState:
                     for m in leaf_macs:
                         ip_s, hstats, all_ips = _pick_host_ip_and_stats(m)
                         nid = f"host:{m}"
-                        raw_temp = hstats.get("temp_c")
-                        clean_temp = raw_temp if (raw_temp is not None and raw_temp > 0) else None
-                        h_ov = self.node_overrides.get(nid)
                         nodes.append(
-                            {
-                                "id": nid,
-                                "name": (h_ov.get("display_name") if h_ov else None) or self._best_name(m, ip_s),
-                                **_host_name_fields(m, hstats, h_ov, parent_lbl=hub_title),
-                                "type": "host",
-                                "ip": ip_s,
-                                "all_ips": all_ips if len(all_ips) > 1 else None,
-                                "mac": m,
-                                "vendor": self.oui.lookup(m),
-                                "status": "up",
-                                "cpu_pct": hstats.get("cpu_pct"),
-                                "mem_used_pct": hstats.get("mem_used_pct"),
-                                "temp_c": clean_temp,
-                                "uptime_sec": hstats.get("uptime_sec"),
-                                "source": "fdb+arp+snmpv3" if hstats else ("fdb+arp" if ip_s else "fdb"),
-                            }
+                            _build_host_node(
+                                nid,
+                                m,
+                                ip_s,
+                                hstats,
+                                all_ips,
+                                status="up",
+                                source="fdb+arp+snmpv3" if hstats else ("fdb+arp" if ip_s else "fdb"),
+                                parent_lbl=hub_title,
+                                parent_tag=None,
+                            )
                         )
                         links.append({"source": hub_id, "target": nid, "status": "up", "label": "L2"})
                         host_mac_seen_on_access.add(m)
@@ -1781,29 +1803,23 @@ class BridgeState:
                     continue
                 picked_ip, hstats, all_ips = _pick_host_ip_and_stats(mac)
                 use_ip = picked_ip or ip_s
-                raw_temp = hstats.get("temp_c")
-                clean_temp = raw_temp if (raw_temp is not None and raw_temp > 0) else None
                 nid = f"arp:{mac}"
-                h_ov = self.node_overrides.get(nid)
-                nodes.append(
-                    {
-                        "id": nid,
-                        "name": (h_ov.get("display_name") if h_ov else None) or self._best_name(mac, use_ip),
-                        **_host_name_fields(mac, hstats, h_ov),
-                        "type": "host",
-                        "ip": use_ip,
-                        "all_ips": all_ips if len(all_ips) > 1 else None,
-                        "mac": mac,
-                        "vendor": self.oui.lookup(mac),
-                        "status": "up" if hstats else "arp",
-                        "cpu_pct": hstats.get("cpu_pct"),
-                        "mem_used_pct": hstats.get("mem_used_pct"),
-                        "temp_c": clean_temp,
-                        "uptime_sec": hstats.get("uptime_sec"),
-                        "source": "arp+snmpv3" if hstats else "arp_fallback",
-                    }
+                anode = _build_host_node(
+                    nid,
+                    mac,
+                    use_ip,
+                    hstats,
+                    all_ips,
+                    status="up" if hstats else "arp",
+                    source="arp+snmpv3" if hstats else "arp_fallback",
                 )
-                links.append({"source": primary_r, "target": nid, "status": "up" if hstats else "arp", "label": "SNMPv3" if hstats else "Caché ARP"})
+                nodes.append(anode)
+                is_pub = anode.get("zone") == "public"
+                if is_pub:
+                    lbl = "WAN / SNMPv3" if hstats else "Pública / DMZ"
+                else:
+                    lbl = "SNMPv3" if hstats else "Caché ARP"
+                links.append({"source": primary_r, "target": nid, "status": "up" if hstats else "arp", "label": lbl})
                 placed_macs.add(mac)
 
         timestamps = [

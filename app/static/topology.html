@@ -380,6 +380,7 @@
       return "#52525b";
     }
     if (n.type === "ap") return "#d97706";
+    if (n.zone === "public") return PUB_COLOR;
     if (n.type === "hub") {
       if (n.port_class === "pending") return "#71717a";
       if (n.port_class === "virtual_host") return "#06b6d4";
@@ -481,9 +482,21 @@
     return g;
   }
 
-  function gaugeSubtitle(n) {
+  function normName(s) {
+    return String(s || "").trim().toLowerCase();
+  }
+
+  function hostSubParts(n) {
     const parts = [];
-    if (n.ip) parts.push(n.ip);
+    const cur = normName(n.name);
+    const tag = n.parent_tag || n.alias;
+    if (tag && normName(tag) !== cur) parts.push(tag);
+    if (n.ip && normName(n.ip) !== cur) parts.push(n.ip);
+    return parts;
+  }
+
+  function gaugeSubtitle(n) {
+    const parts = n.type === "host" ? hostSubParts(n) : (n.ip && normName(n.ip) !== normName(n.name) ? [n.ip] : []);
     if (n.type === "router" && n.uptime_sec != null) parts.push(`up ${fmtUptime(n.uptime_sec)}`);
     if (n.type === "switch") {
       if (n.ports_total) parts.push(`${n.ports_up ?? 0}/${n.ports_total} UP`);
@@ -585,6 +598,8 @@
   }
 
   const expandedParents = new Set();
+  const PUB_COLOR = "#38bdf8";
+  const PUB_MIN_W = 156;
   let lastTopologyData = null;
 
   function layoutMultiDevice(nodes, links) {
@@ -594,7 +609,8 @@
     const wans = nodes.filter((n) => n.type === "wan");
     const infraTypes = new Set(["router", "switch", "hub"]);
 
-    // Build parent -> children map strictly from the rooted tree (excluding WAN->router)
+    // Build parent -> children map strictly from the rooted tree (excluding WAN->router and public lateral band)
+    const publicHostsByParent = {};
     const childrenByParent = {};
     const hasParent = new Set();
     for (const l of links) {
@@ -602,6 +618,11 @@
       const t = nodeById[l.target];
       if (!s || !t) continue;
       if (s.type === "wan" && t.type === "router") continue;
+      if (t.type === "host" && t.zone === "public" && s.type === "router") {
+        (publicHostsByParent[s.id] ||= []).push(t);
+        hasParent.add(t.id);
+        continue;
+      }
       if (t.type === "host" && !expandedParents.has(s.id)) continue;
       (childrenByParent[s.id] ||= []).push(t);
       hasParent.add(t.id);
@@ -707,12 +728,21 @@
       }
     };
 
+    const PUB_OFFSET_X = 68;
+    const PUB_GAP_Y = 18;
+    const pubExtraWidth = (nid) => {
+      const pubList = publicHostsByParent[nid] || [];
+      if (!pubList.length) return 0;
+      return PUB_OFFSET_X + Math.max(...pubList.map((h) => nodeSize(h).w), PUB_MIN_W);
+    };
+
     const ROOT_TOP_Y = wans.length ? 165 : 64;
     let rx = 0;
     for (const r of roots) {
-      const rw = spanW[r.id] || nodeSize(r.id).w;
+      const rw = spanW[r.id] || nodeSize(r).w;
       placeSubtree(r, rx, ROOT_TOP_Y);
-      rx += rw + SUBTREE_GAP * 2;
+      // Router is centered at rx + rw / 2; reserve exact right edge including lateral public column
+      rx += Math.max(rw, rw / 2 + nodeSize(r).w / 2 + pubExtraWidth(r.id)) + SUBTREE_GAP * 2;
     }
 
     // Center WAN nodes directly above their target router
@@ -735,6 +765,24 @@
         const ww = nodeSize(w).w;
         pos[w.id] = { x: wx + ww / 2, y: 60 };
         wx += ww + gap;
+      }
+    }
+
+    // Place public/DMZ hosts in an always-visible lateral column beside their router
+    for (const [pid, pubList] of Object.entries(publicHostsByParent)) {
+      const pp = pos[pid];
+      if (!pp || !pubList.length) continue;
+      pubList.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+      const pSize = nodeSize(nodeById[pid]);
+      const maxPubW = Math.max(...pubList.map((h) => nodeSize(h).w), PUB_MIN_W);
+      const totalH = pubList.reduce((s, h) => s + nodeSize(h).h, 0) + (pubList.length - 1) * PUB_GAP_Y;
+      // Align with router center (never above top margin)
+      let py = Math.max(24, pp.y - totalH / 2);
+      const px = pp.x + pSize.w / 2 + PUB_OFFSET_X + maxPubW / 2;
+      for (const h of pubList) {
+        const hh = nodeSize(h).h;
+        pos[h.id] = { x: px, y: py + hh / 2, lateralPublic: true };
+        py += hh + PUB_GAP_Y;
       }
     }
 
@@ -901,14 +949,13 @@
     };
     const statusLabel = n.status === "arp" ? "En caché ARP, no confirmado" : n.status;
     push("Nombre", n.name, true);
-    const norm = (s) => String(s || "").trim().toLowerCase();
-    const curName = norm(n.name);
-    if (n.real_name && norm(n.real_name) !== curName) push("Nombre real", n.real_name, true);
+    const curName = normName(n.name);
+    if (n.real_name && normName(n.real_name) !== curName) push("Nombre real", n.real_name, true);
     if (n.custom_name) push("Personalizado", n.custom_name, true);
-    if (n.alias && norm(n.alias) !== curName && norm(n.alias) !== norm(n.real_name)) {
+    if (n.alias && normName(n.alias) !== curName && normName(n.alias) !== normName(n.real_name)) {
       push("Alias", n.alias, true);
     }
-    if (n.parent_label && norm(n.parent_label) !== curName && norm(n.parent_label) !== norm(n.alias)) {
+    if (n.parent_label && normName(n.parent_label) !== curName && normName(n.parent_label) !== normName(n.alias)) {
       push("Etiqueta padre", n.parent_label, true);
     }
     push("Tipo", n.type, false);
@@ -938,6 +985,7 @@
     }
     push("Estado", statusLabel, n.status != null && n.status !== "up");
     if (n.type !== "hub") {
+      if (n.zone === "public") push("Zona", "Pública / DMZ", true);
       push("IP", n.ip, true);
       if (Array.isArray(n.all_ips) && n.all_ips.length > 1) {
         push("Otras IPs", n.all_ips.filter((x) => x !== n.ip).join(", "), false);
@@ -1143,8 +1191,10 @@
       const tag = n.port_class_label || (n.managed === false ? "No admin" : (n.type || "hub"));
       return n.mac_count != null ? `${tag} · ${n.mac_count} MACs` : tag;
     }
+    if (n.type === "wan") return "";
     if (n.status === "arp" && String(n.source || "").startsWith("arp_fallback")) {
-      const base = n.ip || n.vendor || "Sin IP";
+      const sp = hostSubParts(n);
+      const base = sp.length ? sp.join(" · ") : (n.ip || n.vendor || "Sin IP");
       return `${base} · ARP`;
     }
     const shortVendor = (v) => {
@@ -1152,7 +1202,8 @@
       const s = String(v).replace(/,?\s*(Inc\.?|Ltd\.?|LLC|Corp\.?|Corporation|Co\.?,?\s*LTD\.?|GmbH)$/i, "").trim();
       return s.length > 22 ? `${s.slice(0, 21)}…` : s;
     };
-    if (n.ip && n.name && n.name !== n.ip) return n.ip;
+    const parts = hostSubParts(n);
+    if (parts.length) return parts.join(" · ");
     if (n.vendor) return shortVendor(n.vendor);
     return n.ip ? "" : "Sin IP (solo L2)";
   }
@@ -1197,7 +1248,9 @@
       if (l.band === "2.4G") stroke = "#f59e0b";
       if (l.band === "backhaul") stroke = "#a855f7";
       const isWireless = l.band === "2.4G" || l.band === "5G" || l.band === "backhaul";
-      const isArpFallback = l.status === "arp";
+      const isPublicLink = nodeById[l.target]?.zone === "public";
+      const isArpFallback = l.status === "arp" && !isPublicLink;
+      const srcW = nodeById[l.source] ? nodeSize(nodeById[l.source]).w : 132;
       const srcH = nodeById[l.source] ? nodeSize(nodeById[l.source]).h : 46;
       const tgtW = nodeById[l.target] ? nodeSize(nodeById[l.target]).w : 132;
       const tgtH = nodeById[l.target] ? nodeSize(nodeById[l.target]).h : 46;
@@ -1206,7 +1259,20 @@
       const tx = b.x;
       const ty = b.y - tgtH / 2;
       let pathD;
-      if (isMulti && tgtType === "host" && b.railX != null) {
+      if (isPublicLink && b.lateralPublic) {
+        const rxStart = a.x + srcW / 2;
+        const ryStart = a.y;
+        const lxEnd = b.x - tgtW / 2;
+        const lyEnd = b.y;
+        const midX = rxStart + 44;
+        const r = Math.min(8, Math.abs(lyEnd - ryStart) / 2, Math.abs(midX - rxStart) / 2);
+        const dirY = lyEnd > ryStart ? 1 : -1;
+        if (Math.abs(lyEnd - ryStart) < 4) {
+          pathD = `M ${rxStart},${ryStart} H ${lxEnd}`;
+        } else {
+          pathD = `M ${rxStart},${ryStart} H ${midX - r} Q ${midX},${ryStart} ${midX},${ryStart + dirY * r} V ${lyEnd - dirY * r} Q ${midX},${lyEnd} ${midX + r},${lyEnd} H ${lxEnd}`;
+        }
+      } else if (isMulti && tgtType === "host" && b.railX != null) {
         // Option A: vertical side-rail bus per column -> horizontal branch into host left edge (zero card crossings)
         const busY = sy + 28;
         const railX = b.railX;
@@ -1232,18 +1298,20 @@
       }
       const attrs = {
         d: pathD, fill: "none",
-        stroke: isArpFallback ? "#64748b" : stroke,
+        stroke: isPublicLink ? PUB_COLOR : (isArpFallback ? "#64748b" : stroke),
         "stroke-width": l.band === "backhaul" ? 3 : (isArpFallback ? 1.2 : 1.8),
         "stroke-opacity": isArpFallback ? 0.55 : 0.85,
       };
-      if (isWireless) attrs["stroke-dasharray"] = "6,4";
+      if (isWireless || isPublicLink) attrs["stroke-dasharray"] = "6,4";
       else if (isArpFallback) attrs["stroke-dasharray"] = "2,3";
       linkLayer.appendChild(el("path", attrs));
 
       // Place ONLY non-overlapping summary pills on infrastructure links.
       const mx = (a.x + b.x) / 2;
       const my = (a.y + b.y) / 2;
-      if (l.band === "backhaul" && l.label) {
+      if (isPublicLink && b.lateralPublic && l.label) {
+        drawPill(labelLayer, a.x + srcW / 2 + 44, b.y - tgtH / 2 - 11, l.label, PUB_COLOR, "#e0f2fe", 8.6);
+      } else if (l.band === "backhaul" && l.label) {
         const lines = String(l.label).split(" / ");
         lines.forEach((ln, idx) => {
           drawPill(labelLayer, mx, my - 12 + idx * 18, ln, "#a855f7", "#e9d5ff", 9);
@@ -1290,7 +1358,7 @@
         "stroke-width": hasCrit ? 2.6 : 2,
       };
       if (isInactive) rectAttrs["stroke-dasharray"] = "5,4";
-      else if (isHub) rectAttrs["stroke-dasharray"] = "5,3";
+      else if (isHub || n.zone === "public") rectAttrs["stroke-dasharray"] = "5,3";
       else if (isArpOnly && !hasCrit && !hasWarn) rectAttrs["stroke-dasharray"] = "2,3";
       g.appendChild(el("rect", rectAttrs));
       const isCam = n.type === "camera";

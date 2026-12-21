@@ -1,16 +1,25 @@
 # snmp-bridge
 
-Lightweight FastAPI bridge that auto-discovers network topology and live metrics from:
+Lightweight FastAPI bridge that **zero-config auto-discovers N routers, N switches, and end-host telemetry** across one or more subnets (`LAN_CIDRS`), with zero hardcoded device lists or vendor tables:
 
-- **MikroTik RouterOS** (`SNMPv3 authPriv` SHA/AES): CPU, RAM, uptime, temperature (`MIKROTIK-MIB`), **storage (`system disk` via `hrStorageTable`)**, WAN/LAN traffic (`IF-MIB` 64-bit), ARP, and default routes.
-- **MikroTik SwOS** (`SNMPv2c`): per-port status, speed, RX/TX Mbps, `BRIDGE-MIB` FDB (with automatic uplink detection and `PortX (Label)` formatting).
-- **Linux / QNAP SNMPv3 hosts** (auto-discovered via `snmpd`): CPU, real RAM (`Physical - Available memory`), uptime, OS description, **storage (`hrStorageTable` / `QNAP NAS-MIB 24681.1.3.17`)**, and generic sensors (`LM-SENSORS-MIB`, `NET-SNMP-EXTEND-MIB` `hw_temp`/`hw_fan`, and **`QNAP NAS-MIB 1.3.6.1.4.1.24681.1.3`** CPU/system temp, fan RPM, HDD temps & S.M.A.R.T.).
-- **Windows hosts** (optional, auto-discovered): **`windows_exporter v0.32.2` (`:9182`)** with the official **`performancecounter`** collector (`Thermal Zone Information`, `objects: |-`) for zero-disk-write CPU, RAM, uptime, OS, **logical disks (`C:`, `D:`)**, and ACPI temperature (`K → °C`), plus optional fallback support for `:9888` (`HardwareExporterWindows`).
-- **Hikvision NVR** (optional, `ISAPI HTTP Digest`): device info, uptime, RAM, HDD + **S.M.A.R.T.** temperature/hours/reallocated sectors, and per-camera `online`/`dropped` state.
-- **TP-Link EasyMesh** (optional, via `tplinkrouterc6u`): controller + auto-discovered **satellites**, **per-AP CPU, RAM, cached firmware, physical Ethernet ports & MLO status**, backhaul (`2.4G`/`5G` Mbps + dBm), and clients per AP with band & RSSI.
-- **RouterOS v7 REST API** (optional): DHCP lease `comment` / `host-name` enrichment.
+- **Multi-router & multi-switch auto-discovery** (`SNMPv3 authPriv` SHA/AES + `SNMPv2c`): discovers devices via ARP + bounded sweep (`<= 1024` hosts), deduplicates by chassis MAC, infers parent-child links using **LLDP** (filtering flooded L2 ports) + **downlink-only FDB rooted BFS** from WAN-backed routers, and parses SwOS port layouts dynamically from `sysDescr`.
+- **Dynamic multi-MAC port classifier** (`app/port_classifier.py`): distinguishes **`virtual_host` (`Hipervisor / VMs`)**, **`multi_nic` (`Multi-interfaz`)**, **`hub` (`No admin`)**, and provisional **`pending` (`Escaneando…`)** during the initial sweep using a **SQLite-cached IEEE OUI database** (with offline fallback), IEEE 802 **LAA (`U/L`)** bit, `/40` prefix/sequence clustering, and LLDP `sysCapEnabled` bitmask. Includes a `node_overrides` SQLite table ready for future UI annotations.
+- **Public / DMZ host zone**: hosts with globally routable IPs (`ip.is_global`) are automatically tagged `zone: "public"` and rendered **always visible** in a sky-blue dashed lateral band beside the primary router/WAN (never collapsed inside `+N hosts`).
+- **Multi-homed Linux / QNAP SNMPv3 hosts**: probes LAN ARP entries across all routers + `SNMP_PORT_OVERRIDES` + local `/proc/net/arp`, matches telemetry on **any IP** belonging to the same MAC, filters invalid `temp_c <= 0`, and collects CPU, real RAM, uptime, OS, storage (`hrStorageTable` / `QNAP NAS-MIB`), and sensors (`LM-SENSORS-MIB`, `NET-SNMP-EXTEND-MIB` `hw_temp`/`hw_fan`, `QNAP NAS-MIB`).
+- **Rich naming hierarchy**: prioritizes `custom_name` → `real_name` (live `sysName` / Linux hostname / DHCP hostname) → `alias` (`.env` / DHCP comment) → `parent_tag` (parent port label) → `ip` → `mac`. Tooltip and side panel expose all distinct names and `Otras IPs`.
+- **Alternative SNMP ports**: `SNMP_DEFAULT_PORT` and per-host `SNMP_PORT_OVERRIDES` (e.g. `192.168.1.253:1161` when `161/udp` is occupied by OpenCanary).
+- **Windows hosts** (optional, auto-discovered): `windows_exporter v0.32.2` (`:9182`) with `performancecounter` (`Thermal Zone Information`) + optional `:9888` (`HardwareExporterWindows`).
+- **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, `tplinkrouterc6u`), and **RouterOS v7 REST API** (optional, DHCP comments/hostnames).
 
-Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive SVG topology + 24h charts UI (`/topology?embed=1`) ready for a Homarr `iFrame` widget.
+Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + 24h charts UI (`/topology?embed=1`).
+
+## Interactive Topology UI Controls (`/topology`)
+
+- **Left click**: open/update node side panel or toggle `+N hosts` / `− hosts` (routers, switches, hubs, and public/DMZ hosts always stay visible).
+- **Middle mouse drag** (desktop) / **touch drag** (mobile): pan canvas smoothly without accidental text selection or clicks.
+- **Mouse wheel**: zoom centered on cursor (`Shift`+wheel or trackpad `deltaX` pans horizontally).
+- **`⌖ Centrar todo`**: fit entire visible graph into the viewport.
+- **`↻ Refrescar`**: clears negative discovery cache, reloads `node_overrides`, re-probes `sysName`/`sysDescr` for all known devices, polls metrics/topology, and rebuilds the graph.
 
 ## Quick Start (GHCR + Docker Compose / Arcane)
 
@@ -56,49 +65,66 @@ volumes:
 
 ### 2. `.env`
 
-Copy `.env.example` to `.env` (or paste into Arcane's `.env` editor) and set your values (`chmod 600 .env`):
+Copy `.env.example` to `.env` and lock permissions (`chmod 600 .env`). Only credentials, subnets, and tuning belong in `.env` — all devices are discovered automatically (`ROUTER_HOST` and `SWITCH_HOST` are optional seeds):
 
 ```env
 TZ=America/Argentina/Buenos_Aires
+SITE_NAME=Homelab
 BRIDGE_BIND_HOST=192.168.1.10
 BRIDGE_PORT=8010
 BRIDGE_API_KEY=change-me-to-a-32-byte-random-hex-token
 LAN_CIDR=192.168.1.0/24
+LAN_CIDRS=192.168.1.0/24,192.168.0.0/24
 ALLOWED_CIDRS=192.168.1.0/24,127.0.0.1/32
 FRAME_ANCESTORS=http://192.168.1.10:8080
 
-# Polling intervals (seconds)
+# Auto-discovery & polling tuning
 SNMP_METRICS_INTERVAL_SECONDS=30
 SNMP_TOPO_INTERVAL_SECONDS=180
-TPLINK_POLL_INTERVAL_SECONDS=60
-TOPOLOGY_UI_REFRESH_SECONDS=30
+SNMP_DISCOVERY_ENABLED=true
+SNMP_DISCOVERY_INTERVAL_SECONDS=300
+SNMP_DISCOVERY_CONCURRENCY=24
+SNMP_DISCOVERY_TIMEOUT_SECONDS=1
+SNMP_POLL_CONCURRENCY=8
 
-# Router (MikroTik RouterOS v7 - SNMPv3 authPriv)
+# Alternative SNMP ports (optional)
+SNMP_DEFAULT_PORT=161
+SNMP_PORT_OVERRIDES=
+
+# IEEE OUI vendor cache persisted in SQLite
+OUI_LOOKUP_ENABLED=true
+OUI_CACHE_TTL_DAYS=30
+OUI_SOURCE_URL=https://standards-oui.ieee.org/oui/oui.txt
+OUI_FETCH_TIMEOUT_SECONDS=15
+
+# SNMPv3 authPriv credentials (routers + Linux/QNAP hosts)
 ROUTER_ENABLED=true
-ROUTER_NAME=Router
-ROUTER_HOST=192.168.1.1
+ROUTER_HOST=
 ROUTER_SNMP_USER=snmp_readonly
 ROUTER_SNMP_AUTH_PROTO=SHA
 ROUTER_SNMP_AUTH_PASS=your-auth-passphrase
 ROUTER_SNMP_PRIV_PROTO=AES
 ROUTER_SNMP_PRIV_PASS=your-priv-passphrase
 
-# Switch (MikroTik SwOS / CSS610 - SNMPv2c)
+# SNMPv2c credentials (switches)
 SWITCH_ENABLED=true
-SWITCH_NAME=Switch
-SWITCH_HOST=192.168.1.2
+SWITCH_HOST=
 SWITCH_SNMP_COMMUNITY=your-private-community
-
-# Optional: Windows hosts auto-discovery (windows_exporter :9182 + optional :9888)
-WIN_EXPORTER_ENABLED=true
-WIN_EXPORTER_PORT=9182
-HW_EXPORTER_PORT=9888
-
-# Optional: TP-Link EasyMesh Controller (tplinkrouterc6u)
-TPLINK_ENABLED=false
-TPLINK_HOST=http://192.168.1.3
-TPLINK_PASSWORD=your-tplink-admin-password
 ```
+
+See [.env.example](.env.example) for the complete list (TP-Link EasyMesh, Hikvision NVR, RouterOS REST API, `windows_exporter`).
+
+### 3. Deploy & Tests
+
+```bash
+docker compose up -d
+# Or build locally:
+docker compose -f compose.dev.yaml up -d --build
+# Run unit tests:
+python3 -m unittest discover -s tests -v
+```
+
+SQLite data lives in the named Docker volume `snmp-bridge-data` (no manual `mkdir`/`chown` needed). With `latest` + `pull_policy: always`, redeploying automatically pulls the newest CI-tested image.
 
 ## Windows Monitoring (`windows_exporter v0.32.2` + `performancecounter`)
 
@@ -123,41 +149,29 @@ collector:
             metric: windows_thermalzone_high_precision_temperature
 ```
 
-### 3. Deploy
-
-```bash
-docker compose up -d
-```
-
-SQLite data lives in the named Docker volume `snmp-bridge-data` (no manual `mkdir`/`chown` needed). With `latest` + `pull_policy: always`, redeploying automatically pulls the newest CI-tested image.
-
-To build locally instead of pulling from GHCR:
-
-```bash
-docker compose -f compose.dev.yaml up -d --build
-```
-
 ## Endpoints
 
 | Path | Auth | Description |
 | :--- | :--- | :--- |
-| `GET /health` | Public | Healthcheck + per-collector status/freshness |
-| `GET /api/router` | `X-API-Key` | Router CPU, RAM, uptime, and interface rates |
-| `GET /api/switch` | `X-API-Key` | Switch ports, uplink flag, rates, and mapped devices |
+| `GET /health` | Public | Healthcheck + per-collector status/freshness (`online_count`/`total_count`) |
+| `GET /api/router` | `X-API-Key` | Primary router CPU, RAM, uptime, and interface rates |
+| `GET /api/routers` | `X-API-Key` | All auto-discovered routers |
+| `GET /api/switch` | `X-API-Key` | Primary switch ports, uplink flag, rates, and mapped devices |
+| `GET /api/switches` | `X-API-Key` | All auto-discovered switches |
 | `GET /api/wifi` | `X-API-Key` | EasyMesh APs, backhaul, and wireless clients |
 | `GET /api/nvr` | `X-API-Key` | Hikvision NVR status, HDD, and per-camera `online`/`dropped` state |
 | `GET /api/topology` | `X-API-Key` | Full auto-discovered topology JSON |
-| `GET /api/history?hours=24` | `X-API-Key` | 5-minute bucketed CPU & WAN history from SQLite |
+| `GET /api/history?hours=24` | `X-API-Key` | 5-minute bucketed CPU & WAN/switch history from SQLite |
 | `GET /topology?embed=1` | `ALLOWED_CIDRS` | Interactive SVG topology + 24h charts UI |
 | `GET /topology/data` | `ALLOWED_CIDRS` | Topology snapshot with `ETag` / `304` support |
-| `POST /topology/refresh` | `ALLOWED_CIDRS` | Single-flight forced refresh (`10s` cooldown, `25s` timeout) |
+| `POST /topology/refresh` | `ALLOWED_CIDRS` | Single-flight forced refresh (clears caches, refreshes `sysName`, `10s` cooldown) |
 | `GET /topology/history?hours=24` | `ALLOWED_CIDRS` | 24h chart series |
 
 ## Security Notes
 
 - Uses numeric OIDs (`MIBS=""`) and isolated `0600` temp `snmp.conf` files under `/tmp` — SNMP credentials are never passed via CLI arguments.
-- Uses `network_mode: host` so `ALLOWED_CIDRS` evaluates real client IPs without Docker bridge NAT.
-- Escapes all hostnames in the UI via `textContent` and sets `Content-Security-Policy: frame-ancestors 'self' <FRAME_ANCESTORS>`.
+- Uses `network_mode: host` so `ALLOWED_CIDRS` evaluates real client IPs without Docker bridge NAT (and enables direct `/proc/net/arp` discovery for multi-homed LAN hosts).
+- Escapes all hostnames and `SITE_NAME` in the UI (`textContent` / `html.escape`) and sets `Content-Security-Policy: frame-ancestors 'self' <FRAME_ANCESTORS>`.
 
 ## Homarr v2 Integration
 

@@ -170,5 +170,21 @@ class TestSnmpPortOverrides(unittest.TestCase):
         self.assertEqual(client._target_spec("::1"), "[::1]:3161")
 
 
+class TestIsPublicIp(unittest.TestCase):
+    def test_is_public_ip(self) -> None:
+        from app.poller import _is_public_ip
+
+        # Use generic public resolver IPs (avoid real internal infrastructure IPs in repo)
+        self.assertTrue(_is_public_ip("1.1.1.1"))
+        self.assertTrue(_is_public_ip("8.8.8.8"))
+        self.assertFalse(_is_public_ip("192.168.0.150"))
+        self.assertFalse(_is_public_ip("198.51.100.10"))  # RFC 5737 TEST-NET is not global in stdlib
+        self.assertFalse(_is_public_ip("10.0.0.1"))
+        self.assertFalse(_is_public_ip("127.0.0.1"))
+        self.assertFalse(_is_public_ip("169.254.1.1"))
+        self.assertFalse(_is_public_ip("not-an-ip"))
+        self.assertFalse(_is_public_ip(""))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1054,8 +1054,6 @@
     if (n.type === "wifi_client") {
       const parts = [];
       if (n.ip) parts.push(n.ip);
-      if (n.band && n.band !== "unknown") parts.push(n.band);
-      if (n.rssi != null) parts.push(`${n.rssi}dBm`);
       if (n.cpu_pct != null) parts.push(`CPU ${n.cpu_pct}%`);
       if (n.temp_c != null) parts.push(`${n.temp_c}°C`);
       return parts.join(" · ") || n.mac?.slice(-8) || "";
@@ -1211,6 +1209,17 @@
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
         const txt = [shortPortLabel(l.label), rate].filter(Boolean).join(" · ");
         if (txt) drawPill(labelLayer, b.x, b.y - tgtH / 2 - 11, txt, "#7c3aed", "#e4e4e7", 8.8);
+      } else if (tgtType === "wifi_client") {
+        const tgtN = nodeById[l.target];
+        const parts = [];
+        const band = (l.band && l.band !== "unknown") ? l.band : (tgtN?.band && tgtN.band !== "unknown" ? tgtN.band : null);
+        if (band) parts.push(band);
+        if (tgtN?.tx_rate_mbps != null && tgtN.tx_rate_mbps > 0) parts.push(`${Math.round(tgtN.tx_rate_mbps)}M`);
+        const rssi = l.rssi ?? tgtN?.rssi;
+        if (rssi != null) parts.push(`${rssi}dBm`);
+        const txt = parts.join(" ") || l.label || "";
+        const textColor = stroke === "#3b82f6" ? "#bfdbfe" : (stroke === "#f59e0b" ? "#fef3c7" : "#dcfce7");
+        if (txt) drawPill(labelLayer, b.x, b.y - tgtH / 2 - 11, txt, stroke, textColor, 8.6);
       }
     }
 

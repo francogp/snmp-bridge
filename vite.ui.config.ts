@@ -6,12 +6,5 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'es2025',
     sourcemap: true
-  },
-  css: {
-    preprocessorOptions: {
-      scss: {
-        api: 'modern-compiler'
-      }
-    }
   }
 });

@@ -1,9 +1,11 @@
 /**
  * MikroTik RouterOS REST API DHCP lease collector.
  */
-import { normalizeMac } from '../shared/format.ts';
+import { normalizeMac } from '../shared/mac.ts';
 import type { Settings } from './config.ts';
 import { httpGetText } from './httpClient.ts';
+
+const HTTP_OK = 200;
 
 export interface DhcpLeaseEntry {
   readonly ip: string | null;
@@ -12,37 +14,47 @@ export interface DhcpLeaseEntry {
   readonly status: string;
 }
 
+function toTrimmedOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value.trim() || null : null;
+}
+
+function parseSingleLease(row: unknown): { mac: string; entry: DhcpLeaseEntry } | null {
+  if (!row || typeof row !== 'object') return null;
+  const rec = row as Record<string, unknown>;
+  const rawStatus = typeof rec.status === 'string' ? rec.status : null;
+  if (rawStatus === null) return null;
+  const status = rawStatus.trim().toLowerCase();
+  if (status === 'conflict' || status === 'busy') return null;
+  const mac = normalizeMac(typeof rec['mac-address'] === 'string' ? rec['mac-address'] : null);
+  if (!mac) return null;
+  return {
+    mac,
+    entry: {
+      ip: toTrimmedOrNull(rec.address),
+      hostname: toTrimmedOrNull(rec['host-name']),
+      comment: toTrimmedOrNull(rec.comment),
+      status
+    }
+  };
+}
+
 export function parseDhcpLeases(rawLeases: readonly unknown[]): Map<string, DhcpLeaseEntry> {
   const result = new Map<string, DhcpLeaseEntry>();
   for (const row of rawLeases) {
-    if (!row || typeof row !== 'object') continue;
-    const rec = row as Record<string, unknown>;
-    const status = String(rec.status ?? '').trim().toLowerCase();
-    if (status === 'conflict' || status === 'busy') continue;
-    const mac = normalizeMac(typeof rec['mac-address'] === 'string' ? rec['mac-address'] : null);
-    if (!mac) continue;
-    const comment = String(rec.comment ?? '').trim() || null;
-    const hostname = String(rec['host-name'] ?? '').trim() || null;
-    const ip = String(rec.address ?? '').trim() || null;
-
+    const parsed = parseSingleLease(row);
+    if (!parsed) continue;
+    const { mac, entry } = parsed;
     const existing = result.get(mac);
     if (!existing) {
-      if (status === 'bound' || comment) {
-        result.set(mac, { ip, hostname, comment, status });
+      if (entry.status === 'bound' || entry.comment) {
+        result.set(mac, entry);
       }
-    } else if (status === 'bound' && existing.status !== 'bound') {
+    } else if (entry.status === 'bound' && existing.status !== 'bound') {
       result.set(mac, {
-        ip: ip ?? existing.ip,
-        hostname: hostname ?? existing.hostname,
-        comment: comment ?? existing.comment,
-        status
-      });
-    } else if (status === 'bound' && existing.status === 'bound') {
-      result.set(mac, {
-        ip: existing.ip,
-        hostname: existing.hostname ?? hostname,
-        comment: existing.comment ?? comment,
-        status
+        ip: entry.ip ?? existing.ip,
+        hostname: entry.hostname ?? existing.hostname,
+        comment: entry.comment ?? existing.comment,
+        status: entry.status
       });
     }
   }
@@ -50,22 +62,23 @@ export function parseDhcpLeases(rawLeases: readonly unknown[]): Map<string, Dhcp
 }
 
 export async function collectDhcpLeases(settings: Settings): Promise<Map<string, DhcpLeaseEntry>> {
-  const url = `${settings.routerRestUrl}/rest/ip/dhcp-server/lease?.proplist=address,mac-address,host-name,comment,status`;
+  const baseUrl = settings.routerRestUrl.replace(/\/+$/, '');
+  const url = `${baseUrl}/rest/ip/dhcp-server/lease`;
   const basic = Buffer.from(
     `${settings.routerRestUser}:${settings.routerRestPass}`,
     'utf8'
   ).toString('base64');
   const { status, text } = await httpGetText(
     url,
-    {
-      verifyTls: settings.routerRestVerifyTls,
-      timeoutMs: settings.routerRestTimeout * 1000
-    },
-    { authorization: `Basic ${basic}` }
+    { verifyTls: settings.routerRestVerifyTls, timeoutMs: settings.routerRestTimeout * 1000 },
+    { Authorization: `Basic ${basic}` }
   );
-  if (status < 200 || status >= 300) {
-    throw new Error(`Router REST HTTP ${String(status)}`);
+  if (status !== HTTP_OK) {
+    throw new Error(`RouterOS REST HTTP ${String(status)}`);
   }
   const parsed: unknown = JSON.parse(text);
-  return parseDhcpLeases(Array.isArray(parsed) ? parsed : []);
+  if (!Array.isArray(parsed)) {
+    throw new Error('RouterOS REST returned non-array DHCP leases');
+  }
+  return parseDhcpLeases(parsed);
 }

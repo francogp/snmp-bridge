@@ -8,7 +8,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
  && apt-get update && apt-get install -y --no-install-recommends git ca-certificates
 
 WORKDIR /app
-COPY --link package.json package-lock.json .npmrc ./
+COPY --link package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --allow-git=all
 

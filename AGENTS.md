@@ -2,7 +2,7 @@
 
 Architecture governance and directives for AI agents in this repository.
 
-## Subagents
+## Ownership
 
 | Agent       | Role              | Description                          |
 | ----------- | ----------------- | ------------------------------------ |
@@ -20,3 +20,30 @@ Architecture governance and directives for AI agents in this repository.
 - **Universal Architecture Governance & Mandatory Work Planning Alignment Mandate (`/architecture`)**: The `/architecture` governance framework governs all design, structure, runtime behavior, and refactoring across this repository and MUST remain continuously active and strictly enforced. Whenever creating, proposing, or executing any work plan, technical design, refactoring roadmap, or task breakdown (e.g. `/plan`, `/brainstorming`, brain task plans), the proposed work MUST strictly align with and satisfy `/architecture` and its complete contents: the 6 Mandatory Design Pillars (`/domain-type-first`, `/clean-code`, `/dox-navigator`, `/ponytail`, `/auditor`, `/fallow`), the Primary Debugging Guide (`/systematic-debugging` - RED-GREEN First Mandate), decoupled layering, Node.js 26+ native standard library mandate, dynamic SSoT configuration, and official framework tools priority. Deviating from `/architecture` or executing plans that bypass its pillars is strictly prohibited.
 - **Dependency Immutability Mandate & Categorical Prohibition on Mutating `node_modules/` (`Dependency Immutability Mandate`)**: Developers and AI agents are STRICTLY AND CATEGORICALLY PROHIBITED from modifying, editing, patching, or writing files inside `node_modules/` under ANY circumstances. Inspecting or reading dependency source code and type definitions is permitted, but packages installed via package managers are immutable runtime artifacts. Copying, transferring, or pasting build artifacts (`dist/`), packages, or files directly into another project's `node_modules/` to test changes is STRICTLY AND CATEGORICALLY PROHIBITED. If a bug or false positive is suspected in `@francogp/auditor` or any installed dependency, the AI agent MUST HALT and report the issue to the human programmer to fix it in the upstream source repository rather than hot-patching `node_modules/`. All cross-project verification MUST execute non-destructively through the canonical remote CLI flag (`project=<path>`) from the auditor workspace or by upgrading via the canonical package update tool (`npm run auditor:update`), NEVER by mutating `node_modules/`. Mutating `node_modules/` introduces untracked volatile state that is immediately destroyed on the next `npm install`, masks upstream architectural debt, and constitutes a critical operational violation.
 - **PreToolUse Hook Invariance Mandate & Absolute Prohibition on PreToolUse Bypass Workarounds (`PreToolUse Hook Invariance Mandate`)**: AI agents and developers are STRICTLY AND CATEGORICALLY PROHIBITED from bypassing, evading, silencing, or working around PreToolUse hooks (such as `prevent_destructive_git.js`) through proxy scripts, sub-processes, child scripts in `scratch/`, brain directories, temporary files, eval commands, or indirect shell invocations. If a hook denies access or aborts an operation on a governed satellite configuration file (`vite.config.ts`, `tsconfig.json`, `.fallowrc.json`, `.stylelintrc.json`), THE ACTION IS INTENTIONALLY AND LAWFULLY FORBIDDEN BY ARCHITECTURAL POLICY. For Vite plugins specifically, `vite.config.ts` delegates plugins to `vite.plugins.ts` (100% developer/AI-owned and directly editable); running `npm run auditor:fix` automatically migrates plugins and resolves TypeScript recursion issues (`TS2321`). Any attempt to craft scripts or execute commands specifically designed to conceal target file paths from safety hook matchers is considered a critical security violation, gross architectural misconduct, and immediate grounds for operational revocation.
+
+## Key Files
+
+- [playwright.config.ts](playwright.config.ts) — Playwright E2E configuration for parity verification.
+- [vite.plugin.config.ts](vite.plugin.config.ts) — Vite build configuration for the embeddable topology plugin bundle.
+- [vite.ui.config.ts](vite.ui.config.ts) — Vite build configuration for the standalone topology UI bundle.
+
+## Work Guidance
+
+- Keep repository source code, comments, JSDoc, and DOX indices in English (`documentation.language: 'en'`).
+- Use `.auditor/audit.config.ts` as the single source of truth; do not edit generated satellite configs manually.
+- Keep `src/shared/`, `src/server/`, and `src/ui/` decoupled with strict domain typing and zero silent fallbacks.
+
+## Verification
+
+- `npm run auditor:lint` — Fast static lint and markdown verification.
+- `npm run auditor:full` — Full repository static analysis and architecture audit.
+- `npm run test:coverage` — Run Vitest suite with V8 coverage reporting.
+
+## Child DOX Index
+
+- [e2e/AGENTS.md](e2e/AGENTS.md) — Playwright E2E parity tests comparing `main` and `migracion`.
+- [src/server/AGENTS.md](src/server/AGENTS.md) — Node.js 26 backend server, collectors, SQLite storage, and HTTP API.
+- [src/shared/AGENTS.md](src/shared/AGENTS.md) — Shared domain types and formatting utilities.
+- [src/ui/AGENTS.md](src/ui/AGENTS.md) — Topology SVG renderer, layout engine, gauges, and UI controllers.
+- [src/ui/styles/AGENTS.md](src/ui/styles/AGENTS.md) — Scoped SCSS styling and design tokens.
+- [tests/AGENTS.md](tests/AGENTS.md) — Vitest unit and integration test suites.

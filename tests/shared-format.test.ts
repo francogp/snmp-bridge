@@ -1,15 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import {
-  cleanDiskName,
-  fmtGb,
-  fmtUptime,
-  normalizeMac,
-  normName,
-  shortDiskLabel,
-  shortPortLabel,
-  signalQuality
-} from '../src/shared/format.ts';
+import { cleanDiskName, fmtGb, shortDiskLabel } from '../src/shared/diskFormat.ts';
+import { fmtUptime, shortPortLabel } from '../src/shared/format.ts';
+import { normalizeMac } from '../src/shared/mac.ts';
+import { normName } from '../src/shared/normalize.ts';
+import { signalQuality } from '../src/shared/signal.ts';
 
 describe('shared/format', () => {
   it('normalizes MAC addresses from common SNMP formats', () => {

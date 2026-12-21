@@ -13,18 +13,18 @@ import {
   snmpPortFor
 } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
-import { computeRate, inferMultiDeviceTree, isPublicIp, negBackoffSec } from '../src/server/poller.ts';
+import { computeRate, isPublicIp, negBackoffSec } from '../src/server/poller.ts';
+import { OID_HR_STORAGE_FIXED_DISK, OID_HR_STORAGE_RAM } from '../src/server/snmpOids.ts';
 import {
   classifyDeviceCapabilities,
   formatSwitchPortName,
-  OID_HR_STORAGE_FIXED_DISK,
-  OID_HR_STORAGE_RAM,
-  parseHrStorage,
   parseLldpRemRows,
   parseSizeKb,
   parseTimeticksSec,
   splitKv
-} from '../src/server/snmpClient.ts';
+} from '../src/server/snmpParsers.ts';
+import { parseHrStorage } from '../src/server/snmpStorageParsers.ts';
+import { inferMultiDeviceTree } from '../src/server/topologyBuilder.ts';
 
 const tempDirs: string[] = [];
 
@@ -57,12 +57,14 @@ describe('server/config', () => {
     expect(overrides.get('192.168.88.1')).toBe(1161);
     expect(overrides.get('::1')).toBe(2161);
     expect(overrides.get('nas.local')).toBe(3161);
-    expect(() => parseSnmpPortOverrides('bad-entry')).toThrow();
-    expect(() => parseSnmpPortOverrides('192.168.88.1:99999')).toThrow();
+    expect(() => parseSnmpPortOverrides('bad-entry')).toThrow('Invalid SNMP_PORT_OVERRIDES entry');
+    expect(() => parseSnmpPortOverrides('192.168.88.1:99999')).toThrow(
+      'Invalid SNMP_PORT_OVERRIDES port'
+    );
   });
 
   it('validates BRIDGE_API_KEY and loads defaults cleanly', () => {
-    expect(() => loadSettings({ BRIDGE_API_KEY: 'change-me' })).toThrow();
+    expect(() => loadSettings({ BRIDGE_API_KEY: 'change-me' })).toThrow('BRIDGE_API_KEY');
     const s = loadSettings({
       BRIDGE_API_KEY: 'super-secret-non-placeholder-token-1234',
       ROUTER_ENABLED: 'false',
@@ -100,7 +102,7 @@ describe('server/db', () => {
 
     const hist = db.getHistory(24, ['ether1'], 'router', 'switch', now);
     expect(hist.bucket_seconds).toBe(300);
-    expect(hist.router.length).toBe(1);
+    expect(hist.router).toHaveLength(1);
     expect(hist.wans.get('ether1')?.length).toBe(1);
 
     const cams = db.updateAndGetCameraHistory(now, [
@@ -144,7 +146,7 @@ describe('server/snmpClient helpers', () => {
       true
     );
     expect(res.memUsedPct).toBe(50);
-    expect(res.storage.length).toBe(1);
+    expect(res.storage).toHaveLength(1);
     expect(res.storage[0]?.name).toBe('/');
     expect(res.storageUsedPct).toBe(25);
   });

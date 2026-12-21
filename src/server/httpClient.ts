@@ -25,7 +25,7 @@ export function createClientDispatcher(verifyTls: boolean, timeoutMs: number): A
   });
 }
 
-export async function readBoundedText(resp: UndiciResponse, maxBytes: number): Promise<string> {
+async function readBoundedText(resp: UndiciResponse, maxBytes: number): Promise<string> {
   const reader = resp.body?.getReader();
   if (!reader) return '';
   const chunks: Uint8Array[] = [];
@@ -53,7 +53,7 @@ export async function readBoundedText(resp: UndiciResponse, maxBytes: number): P
 export async function httpGetText(
   url: string,
   options: HttpClientOptions,
-  headers: Record<string, string> = {}
+  headers: HeadersInit = {}
 ): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
   const dispatcher = createClientDispatcher(options.verifyTls, options.timeoutMs);
   const controller = new AbortController();
@@ -92,7 +92,7 @@ function parseDigestChallenge(header: string): Map<string, string> {
   return out;
 }
 
-export function buildDigestAuthHeader(
+function buildDigestAuthHeader(
   challengeHeader: string,
   username: string,
   password: string,
@@ -107,7 +107,9 @@ export function buildDigestAuthHeader(
   const ha1 = md5Hex(`${username}:${realm}:${password}`);
   const ha2 = md5Hex(`${method}:${uri}`);
   const nc = '00000001';
-  const cnonce = md5Hex(`${username}:${nonce}:${String(Date.now())}`).slice(0, 16);
+  const cnonce = md5Hex(
+    `${username}:${nonce}:${String(Temporal.Now.instant().epochMilliseconds)}`
+  ).slice(0, 16);
   const responseHash = qop
     ? md5Hex(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`)
     : md5Hex(`${ha1}:${nonce}:${ha2}`);
@@ -144,19 +146,24 @@ export class DigestHttpSession {
   public async getText(url: string): Promise<string> {
     const parsed = new URL(url);
     const uri = `${parsed.pathname}${parsed.search}`;
-    const firstHeaders: Record<string, string> = {};
-    if (this.cachedChallenge) {
-      firstHeaders.authorization = buildDigestAuthHeader(
-        this.cachedChallenge,
-        this.username,
-        this.password,
-        'GET',
-        uri
-      );
-    }
+    const HTTP_UNAUTHORIZED = 401;
+    const HTTP_OK_MIN = 200;
+    const HTTP_OK_MAX = 300;
+
+    const firstHeaders: HeadersInit = this.cachedChallenge
+      ? {
+          authorization: buildDigestAuthHeader(
+            this.cachedChallenge,
+            this.username,
+            this.password,
+            'GET',
+            uri
+          )
+        }
+      : {};
     const first = await this.rawGet(url, firstHeaders);
-    if (first.status !== 401) {
-      if (first.status < 200 || first.status >= 300) {
+    if (first.status !== HTTP_UNAUTHORIZED) {
+      if (first.status < HTTP_OK_MIN || first.status >= HTTP_OK_MAX) {
         throw new Error(`HTTP ${String(first.status)} for ${parsed.pathname}`);
       }
       return first.text;
@@ -166,15 +173,9 @@ export class DigestHttpSession {
       throw new Error(`HTTP 401 without Digest challenge for ${parsed.pathname}`);
     }
     this.cachedChallenge = wwwAuth;
-    const authHeader = buildDigestAuthHeader(
-      wwwAuth,
-      this.username,
-      this.password,
-      'GET',
-      uri
-    );
+    const authHeader = buildDigestAuthHeader(wwwAuth, this.username, this.password, 'GET', uri);
     const second = await this.rawGet(url, { authorization: authHeader });
-    if (second.status < 200 || second.status >= 300) {
+    if (second.status < HTTP_OK_MIN || second.status >= HTTP_OK_MAX) {
       throw new Error(`HTTP ${String(second.status)} for ${parsed.pathname}`);
     }
     return second.text;
@@ -188,7 +189,7 @@ export class DigestHttpSession {
 
   private async rawGet(
     url: string,
-    headers: Record<string, string>
+    headers: HeadersInit
   ): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);

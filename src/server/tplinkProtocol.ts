@@ -24,13 +24,18 @@ export interface TplinkCryptoSession {
   readonly rsaExpHex: string;
 }
 
+const DER_SHORT_LEN_MAX = 128;
+const BITS_PER_BYTE = 8;
+const HTTP_OK_MIN = 200;
+const HTTP_OK_MAX = 300;
+
 function derLen(len: number): Buffer {
-  if (len < 128) return Buffer.from([len]);
+  if (len < DER_SHORT_LEN_MAX) return Buffer.from([len]);
   const bytes: number[] = [];
   let n = len;
   while (n > 0) {
     bytes.unshift(n & 0xff);
-    n >>= 8;
+    n >>= BITS_PER_BYTE;
   }
   return Buffer.from([0x80 | bytes.length, ...bytes]);
 }
@@ -52,10 +57,19 @@ function derSeq(parts: readonly Buffer[]): Buffer {
 
 export function buildRsaSpkiPem(modulusHex: string, exponentHex: string): string {
   const rsaPub = derSeq([derInt(modulusHex), derInt(exponentHex)]);
-  const bitStr = Buffer.concat([Buffer.from([0x03]), derLen(rsaPub.length + 1), Buffer.from([0x00]), rsaPub]);
+  const bitStr = Buffer.concat([
+    Buffer.from([0x03]),
+    derLen(rsaPub.length + 1),
+    Buffer.from([0x00]),
+    rsaPub
+  ]);
   const algId = Buffer.from('300d06092a864886f70d0101010500', 'hex');
   const spki = derSeq([algId, bitStr]);
-  const b64 = spki.toString('base64').match(/.{1,64}/g)?.join('\n') ?? '';
+  const b64 =
+    spki
+      .toString('base64')
+      .match(/.{1,64}/g)
+      ?.join('\n') ?? '';
   return `-----BEGIN PUBLIC KEY-----\n${b64}\n-----END PUBLIC KEY-----\n`;
 }
 
@@ -66,13 +80,19 @@ export function aesEncryptBase64(plaintext: string, key: Buffer, iv: Buffer): st
 
 export function aesDecryptBase64(ciphertextB64: string, key: Buffer, iv: Buffer): string {
   const decipher = createDecipheriv('aes-128-cbc', key, iv);
-  return Buffer.concat([decipher.update(Buffer.from(ciphertextB64, 'base64')), decipher.final()]).toString('utf8');
+  return Buffer.concat([
+    decipher.update(Buffer.from(ciphertextB64, 'base64')),
+    decipher.final()
+  ]).toString('utf8');
 }
 
 export function rsaEncryptHex(payload: string, modulusHex: string, exponentHex: string): string {
   const pem = buildRsaSpkiPem(modulusHex, exponentHex);
   const pubKey = createPublicKey(pem);
-  const enc = publicEncrypt({ key: pubKey, padding: cryptoConstants.RSA_PKCS1_PADDING }, Buffer.from(payload, 'utf8'));
+  const enc = publicEncrypt(
+    { key: pubKey, padding: cryptoConstants.RSA_PKCS1_PADDING },
+    Buffer.from(payload, 'utf8')
+  );
   return enc.toString('hex');
 }
 
@@ -82,7 +102,9 @@ export function buildSignature(
   isLogin: boolean
 ): string {
   const seqStr = String(session.seq + dataLen);
-  const prefix = isLogin ? `k=${session.key.toString('utf8')}&i=${session.iv.toString('utf8')}&` : '';
+  const prefix = isLogin
+    ? `k=${session.key.toString('utf8')}&i=${session.iv.toString('utf8')}&`
+    : '';
   const body = `${prefix}h=${session.pwdHashHex}&s=${seqStr}`;
   return rsaEncryptHex(body, session.rsaModHex, session.rsaExpHex);
 }
@@ -112,12 +134,16 @@ export class TplinkRouterSGClient {
   }
 
   public async authorize(): Promise<void> {
-    const keysRes = await this.postForm('/cgi-bin/luci/;stok=/login?form=keys', { operation: 'read' });
+    const keysRes = await this.postForm('/cgi-bin/luci/;stok=/login?form=keys', [
+      ['operation', 'read']
+    ]);
     const keysData = (keysRes.data as { password?: string[] } | undefined)?.password;
     if (!keysData?.[0] || !keysData[1]) {
       throw new Error('TP-Link form=keys response missing RSA modulus/exponent');
     }
-    const authRes = await this.postForm('/cgi-bin/luci/;stok=/login?form=auth', { operation: 'read' });
+    const authRes = await this.postForm('/cgi-bin/luci/;stok=/login?form=auth', [
+      ['operation', 'read']
+    ]);
     const authData = authRes.data as { key?: string[]; seq?: number } | undefined;
     if (!authData?.key?.[0] || !authData.key[1] || typeof authData.seq !== 'number') {
       throw new Error('TP-Link form=auth response missing signing key/seq');
@@ -140,10 +166,10 @@ export class TplinkRouterSGClient {
     });
     const encrypted = aesEncryptBase64(loginPayload, key, iv);
     const sign = buildSignature(this.session, encrypted.length, true);
-    const res = await this.postForm('/cgi-bin/luci/;stok=/login?form=login', {
-      sign,
-      data: encrypted
-    });
+    const res = await this.postForm('/cgi-bin/luci/;stok=/login?form=login', [
+      ['sign', sign],
+      ['data', encrypted]
+    ]);
     const stok = (res.data as { stok?: string } | undefined)?.stok;
     if (!stok) {
       throw new Error('TP-Link login failed: missing stok token');
@@ -151,16 +177,25 @@ export class TplinkRouterSGClient {
     this.stok = stok;
   }
 
-  public async requestEncrypted(pathAndQuery: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  public async requestEncrypted(
+    pathAndQuery: string,
+    payload: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
     if (!this.session || !this.stok) {
       throw new Error('TP-Link client not authorized');
     }
     const encrypted = aesEncryptBase64(JSON.stringify(payload), this.session.key, this.session.iv);
     const sign = buildSignature(this.session, encrypted.length, false);
     const url = `/cgi-bin/luci/;stok=${this.stok}${pathAndQuery}`;
-    const res = await this.postForm(url, { sign, data: encrypted });
+    const res = await this.postForm(url, [
+      ['sign', sign],
+      ['data', encrypted]
+    ]);
     if (typeof res.data === 'string') {
-      return JSON.parse(aesDecryptBase64(res.data, this.session.key, this.session.iv)) as Record<string, unknown>;
+      return JSON.parse(aesDecryptBase64(res.data, this.session.key, this.session.iv)) as Record<
+        string,
+        unknown
+      >;
     }
     return res;
   }
@@ -191,17 +226,22 @@ export class TplinkRouterSGClient {
 
   private async postForm(
     path: string,
-    fields: Record<string, string>
+    fields: ReadonlyArray<readonly [string, string]>
   ): Promise<Record<string, unknown>> {
-    const body = new URLSearchParams(fields).toString();
+    const body = new URLSearchParams(fields.map(([k, v]) => [k, v])).toString();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const headers: Record<string, string> = {
-        'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'x-requested-with': 'XMLHttpRequest'
-      };
-      if (this.cookie) headers.cookie = this.cookie;
+      const headers: HeadersInit = this.cookie
+        ? {
+            'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'x-requested-with': 'XMLHttpRequest',
+            cookie: this.cookie
+          }
+        : {
+            'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'x-requested-with': 'XMLHttpRequest'
+          };
       const resp = await undiciFetch(`${this.baseUrl}${path}`, {
         method: 'POST',
         body,
@@ -213,7 +253,7 @@ export class TplinkRouterSGClient {
         const match = /sysauth=[^;]+/.exec(setCookie);
         if (match) this.cookie = match[0];
       }
-      if (resp.status < 200 || resp.status >= 300) {
+      if (resp.status < HTTP_OK_MIN || resp.status >= HTTP_OK_MAX) {
         throw new Error(`TP-Link HTTP ${String(resp.status)} on ${path}`);
       }
       return (await resp.json()) as Record<string, unknown>;

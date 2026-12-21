@@ -3,10 +3,6 @@
  */
 import { isIP } from 'node:net';
 
-import { normalizeMac } from '../shared/format.ts';
-
-export { normalizeMac };
-
 const PLACEHOLDER_KEYS = new Set([
   '',
   '<generar-token-hex-32-obligatorio>',
@@ -15,6 +11,12 @@ const PLACEHOLDER_KEYS = new Set([
 ]);
 
 const DEFAULT_PORT = 8010;
+const IPV4_FAMILY = 4;
+const IPV6_FAMILY = 6;
+const MIN_TOPO_INTERVAL_SEC = 30;
+const MIN_TPLINK_INTERVAL_SEC = 15;
+const MIN_TPLINK_STALE_TTL_SEC = 30;
+const MIN_NVR_INTERVAL_SEC = 30;
 const MIN_PORT = 1;
 const MAX_PORT = 65535;
 const DEFAULT_METRICS_INTERVAL = 30;
@@ -146,14 +148,14 @@ function stripIpv4Mapped(addr: string): string {
 function ipToBigInt(addr: string): { family: 4 | 6; value: bigint } | null {
   const cleaned = stripIpv4Mapped(addr);
   const fam = isIP(cleaned);
-  if (fam === 4) {
+  if (fam === IPV4_FAMILY) {
     let val = 0n;
     for (const part of cleaned.split('.')) {
       val = (val << BYTE_SHIFT) | BigInt(Number.parseInt(part, 10));
     }
-    return { family: 4, value: val };
+    return { family: IPV4_FAMILY, value: val };
   }
-  if (fam === 6) {
+  if (fam === IPV6_FAMILY) {
     const zoneIdx = cleaned.indexOf('%');
     const bare = zoneIdx >= 0 ? cleaned.slice(0, zoneIdx) : cleaned;
     const halves = bare.split('::');
@@ -162,12 +164,16 @@ function ipToBigInt(addr: string): { family: 4 | 6; value: bigint } | null {
     const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
     const missing = 8 - (left.length + right.length);
     if (halves.length === 2 ? missing < 0 : missing !== 0) return null;
-    const groups = [...left, ...Array.from<string>({ length: Math.max(0, missing) }).fill('0'), ...right];
+    const groups = [
+      ...left,
+      ...Array.from<string>({ length: Math.max(0, missing) }).fill('0'),
+      ...right
+    ];
     let val = 0n;
     for (const g of groups) {
       val = (val << HEXTET_SHIFT) | BigInt(Number.parseInt(g || '0', 16));
     }
-    return { family: 6, value: val };
+    return { family: IPV6_FAMILY, value: val };
   }
   return null;
 }
@@ -205,7 +211,10 @@ export function isIpAllowed(addr: string, allowed: readonly ParsedCidr[]): boole
 }
 
 export function snmpPortFor(settings: Settings, host: string): number {
-  const key = host.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const key = host
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
   return settings.snmpPortOverrides.get(key) ?? settings.snmpDefaultPort;
 }
 
@@ -214,8 +223,8 @@ export function parseSnmpPortOverrides(raw: string): Map<string, number> {
   for (const part of raw.split(',')) {
     const tok = part.trim();
     if (!tok) continue;
-    let host = '';
-    let portStr = '';
+    let host: string;
+    let portStr: string;
     if (tok.startsWith('[')) {
       const m = /^\[([^\]]+)\]:(\d+)$/.exec(tok);
       if (!m?.[1] || !m[2]) {
@@ -342,8 +351,18 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     siteName: readStr(env, 'SITE_NAME', 'Homelab') || 'Homelab',
 
     snmpMetricsInterval: readInt(env, 'SNMP_METRICS_INTERVAL_SECONDS', DEFAULT_METRICS_INTERVAL, 5),
-    snmpTopoInterval: readInt(env, 'SNMP_TOPO_INTERVAL_SECONDS', DEFAULT_TOPO_INTERVAL, 30),
-    tplinkPollInterval: readInt(env, 'TPLINK_POLL_INTERVAL_SECONDS', DEFAULT_TPLINK_INTERVAL, 15),
+    snmpTopoInterval: readInt(
+      env,
+      'SNMP_TOPO_INTERVAL_SECONDS',
+      DEFAULT_TOPO_INTERVAL,
+      MIN_TOPO_INTERVAL_SEC
+    ),
+    tplinkPollInterval: readInt(
+      env,
+      'TPLINK_POLL_INTERVAL_SECONDS',
+      DEFAULT_TPLINK_INTERVAL,
+      MIN_TPLINK_INTERVAL_SEC
+    ),
     topologyUiRefresh: readInt(env, 'TOPOLOGY_UI_REFRESH_SECONDS', DEFAULT_UI_REFRESH, 5),
 
     snmpTimeout: readInt(env, 'SNMP_TIMEOUT_SECONDS', DEFAULT_SNMP_TIMEOUT, 1),
@@ -376,11 +395,21 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     tplinkPassword,
     tplinkTimeout: readInt(env, 'TPLINK_TIMEOUT_SECONDS', DEFAULT_TPLINK_TIMEOUT, 2),
     tplinkBackoff: readInt(env, 'TPLINK_BACKOFF_SECONDS', DEFAULT_TPLINK_BACKOFF, 10),
-    tplinkStaleTtl: readInt(env, 'TPLINK_STALE_TTL_SECONDS', DEFAULT_TPLINK_STALE_TTL, 30),
+    tplinkStaleTtl: readInt(
+      env,
+      'TPLINK_STALE_TTL_SECONDS',
+      DEFAULT_TPLINK_STALE_TTL,
+      MIN_TPLINK_STALE_TTL_SEC
+    ),
 
     nvrEnabled,
     nvrHost,
-    nvrPollInterval: readInt(env, 'NVR_POLL_INTERVAL_SECONDS', DEFAULT_NVR_INTERVAL, 30),
+    nvrPollInterval: readInt(
+      env,
+      'NVR_POLL_INTERVAL_SECONDS',
+      DEFAULT_NVR_INTERVAL,
+      MIN_NVR_INTERVAL_SEC
+    ),
     nvrTimeout: readInt(env, 'NVR_TIMEOUT_SECONDS', DEFAULT_NVR_TIMEOUT, 1),
     nvrIsapiUser,
     nvrIsapiPass,
@@ -404,12 +433,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
       DEFAULT_DISCOVERY_INTERVAL,
       60
     ),
-    snmpDiscoveryConcurrency: readInt(
-      env,
-      'SNMP_DISCOVERY_CONCURRENCY',
-      DEFAULT_CONCURRENCY,
-      1
-    ),
+    snmpDiscoveryConcurrency: readInt(env, 'SNMP_DISCOVERY_CONCURRENCY', DEFAULT_CONCURRENCY, 1),
     snmpDiscoveryTimeout: readInt(
       env,
       'SNMP_DISCOVERY_TIMEOUT_SECONDS',

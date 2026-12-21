@@ -2,7 +2,7 @@
  * 24-hour history SVG charts with colored series swatches.
  */
 import type { HistoryPayload, HistoryPoint } from '../shared/types.ts';
-import { hEl } from './detailPanel.ts';
+import { hEl, svgEl } from './svgDom.ts';
 
 interface ChartSeries {
   readonly key: keyof HistoryPoint;
@@ -10,16 +10,16 @@ interface ChartSeries {
   readonly color: string;
 }
 
-function svgEl<K extends keyof SVGElementTagNameMap>(
-  tag: K,
-  attrs: Record<string, string | number> = {},
-  text?: string
-): SVGElementTagNameMap[K] {
-  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+const CHART_EMPTY_X = 200;
+const CHART_EMPTY_Y = 65;
+const CHART_EMPTY_FONT = 11;
+const CHART_LABEL_X = 6;
+const CHART_LABEL_Y = 12;
+const CHART_LABEL_FONT = 9;
+const CHART_PLOT_W = 380;
+const CHART_PLOT_X_OFFSET = 10;
+const CHART_PLOT_BOTTOM_Y = 105;
+const CHART_PLOT_H = 90;
 
 function makeLineChart(
   title: string,
@@ -34,7 +34,13 @@ function makeLineChart(
     svg.appendChild(
       svgEl(
         'text',
-        { x: 200, y: 65, fill: '#71717a', 'font-size': 11, 'text-anchor': 'middle' },
+        {
+          x: CHART_EMPTY_X,
+          y: CHART_EMPTY_Y,
+          fill: '#71717a',
+          'font-size': CHART_EMPTY_FONT,
+          'text-anchor': 'middle'
+        },
         'Sin datos todavia'
       )
     );
@@ -50,14 +56,14 @@ function makeLineChart(
     }
   }
   const maxVal = Math.max(1, ...values);
-  const stepX = points.length > 1 ? 380 / (points.length - 1) : 0;
+  const stepX = points.length > 1 ? CHART_PLOT_W / (points.length - 1) : 0;
 
   for (const s of series) {
     const ptsAttr = points
       .map((pt, i) => {
         const v = pt[s.key];
         if (typeof v !== 'number') return null;
-        return `${(10 + i * stepX).toFixed(1)},${(105 - (v / maxVal) * 90).toFixed(1)}`;
+        return `${(CHART_PLOT_X_OFFSET + i * stepX).toFixed(1)},${(CHART_PLOT_BOTTOM_Y - (v / maxVal) * CHART_PLOT_H).toFixed(1)}`;
       })
       .filter((item): item is string => item !== null)
       .join(' ');
@@ -70,7 +76,7 @@ function makeLineChart(
   svg.appendChild(
     svgEl(
       'text',
-      { x: 6, y: 12, fill: '#a1a1aa', 'font-size': 9 },
+      { x: CHART_LABEL_X, y: CHART_LABEL_Y, fill: '#a1a1aa', 'font-size': CHART_LABEL_FONT },
       `max ${maxVal.toFixed(1)} ${unit}`
     )
   );
@@ -94,8 +100,10 @@ export function renderHistoryCharts(container: HTMLElement, data: HistoryPayload
   const devices = Object.entries(data.devices ?? {});
   if (devices.length) {
     for (const [name, pts] of devices) {
-      const hasCpu = pts.some((p) => p.cpu_pct_avg != null);
-      const hasMem = pts.some((p) => p.mem_used_pct_avg != null);
+      const hasCpu = pts.some((p) => p.cpu_pct_avg !== null && p.cpu_pct_avg !== undefined);
+      const hasMem = pts.some(
+        (p) => p.mem_used_pct_avg !== null && p.mem_used_pct_avg !== undefined
+      );
       const series: ChartSeries[] = [];
       if (hasCpu) series.push({ key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' });
       if (hasCpu) series.push({ key: 'cpu_pct_max', label: 'CPU max', color: '#a855f7' });

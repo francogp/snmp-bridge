@@ -13,12 +13,5 @@ export default defineConfig({
       fileName: () => 'index.js',
       cssFileName: 'index'
     }
-  },
-  css: {
-    preprocessorOptions: {
-      scss: {
-        api: 'modern-compiler'
-      }
-    }
   }
 });

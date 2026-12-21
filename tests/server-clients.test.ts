@@ -60,9 +60,19 @@ describe('server/nvrClient', () => {
 describe('server/dhcpClient', () => {
   it('prioritizes bound leases, skips conflicts, and preserves commented static leases', () => {
     const leases = parseDhcpLeases([
-      { 'mac-address': '7C:61:66:43:70:ED', address: '192.168.88.242', comment: 'Kindle', status: 'waiting' },
+      {
+        'mac-address': '7C:61:66:43:70:ED',
+        address: '192.168.88.242',
+        comment: 'Kindle',
+        status: 'waiting'
+      },
       { 'mac-address': 'AA:BB:CC:DD:EE:01', address: '192.168.88.99', status: 'conflict' },
-      { 'mac-address': 'AA:BB:CC:DD:EE:02', address: '192.168.88.250', 'host-name': 'Franco-PC', status: 'bound' }
+      {
+        'mac-address': 'AA:BB:CC:DD:EE:02',
+        address: '192.168.88.250',
+        'host-name': 'Franco-PC',
+        status: 'bound'
+      }
     ]);
     expect(leases.get('7C:61:66:43:70:ED')?.comment).toBe('Kindle');
     expect(leases.has('AA:BB:CC:DD:EE:01')).toBe(false);
@@ -116,7 +126,13 @@ describe('server/portClassifier', () => {
     expect(virt.confidence).toBe('high');
 
     const hub = classifyMultiMacPort(
-      ['00:11:22:01:02:03', '00:33:44:05:06:07', '00:55:66:08:09:0A', '00:77:88:0B:0C:0D', '00:99:AA:0E:0F:10'],
+      [
+        '00:11:22:01:02:03',
+        '00:33:44:05:06:07',
+        '00:55:66:08:09:0A',
+        '00:77:88:0B:0C:0D',
+        '00:99:AA:0E:0F:10'
+      ],
       resolver
     );
     expect(hub.kind).toBe('hub');

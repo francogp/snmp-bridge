@@ -120,8 +120,13 @@ See [.env.example](.env.example) for the complete list (TP-Link EasyMesh, Hikvis
 docker compose up -d
 # Or build locally:
 docker compose -f compose.dev.yaml up -d --build
-# Run unit tests:
+# Run unit tests (legacy Python reference):
 python3 -m unittest discover -s tests -v
+# TypeScript / Node.js 26 build and verification:
+npm run build
+npm run test:coverage
+# Playwright E2E parity (supports optional PARITY_MAIN_URL and PARITY_TS_URL):
+npm run test:e2e
 ```
 
 SQLite data lives in the named Docker volume `snmp-bridge-data` (no manual `mkdir`/`chown` needed). With `latest` + `pull_policy: always`, redeploying automatically pulls the newest CI-tested image.
@@ -165,6 +170,8 @@ collector:
 | `GET /topology?embed=1`          | `ALLOWED_CIDRS` | Interactive SVG topology + 24h charts UI                                          |
 | `GET /topology/data`             | `ALLOWED_CIDRS` | Topology snapshot with `ETag` / `304` support                                     |
 | `POST /topology/refresh`         | `ALLOWED_CIDRS` | Single-flight forced refresh (clears caches, refreshes `sysName`, `10s` cooldown) |
+| `GET /topology/prefs`            | `ALLOWED_CIDRS` | Read persisted `expand_all_hosts` UI preference from SQLite                       |
+| `PUT /topology/prefs`            | `ALLOWED_CIDRS` | Persist `expand_all_hosts` UI preference to SQLite                                |
 | `GET /topology/history?hours=24` | `ALLOWED_CIDRS` | 24h chart series                                                                  |
 
 ## Security Notes

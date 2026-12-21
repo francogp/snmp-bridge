@@ -3,8 +3,14 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { extname, join, resolve } from 'node:path';
+import {
+  createServer,
+  type IncomingMessage,
+  type OutgoingHttpHeaders,
+  type Server,
+  type ServerResponse
+} from 'node:http';
+import { extname, join, resolve, sep } from 'node:path';
 
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
 import { MetricsDB } from './db.ts';
@@ -14,6 +20,16 @@ import { TplinkClient } from './tplinkClient.ts';
 
 const MAX_BODY_BYTES = 65_536;
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
+const HTTP_OK = 200;
+const HTTP_NOT_MODIFIED = 304;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
+const HTTP_NOT_FOUND = 404;
+const HTTP_METHOD_NOT_ALLOWED = 405;
+const HTTP_INTERNAL_ERROR = 500;
+const HTTP_SERVICE_UNAVAILABLE = 503;
+const DEFAULT_HISTORY_HOURS = 24;
+const HOURS_PER_DAY = 24;
 
 const MIME_BY_EXT = new Map<string, string>([
   ['.html', 'text/html; charset=utf-8'],
@@ -39,7 +55,7 @@ function sendJson(
   res: ServerResponse,
   status: number,
   body: unknown,
-  extraHeaders: Record<string, string> = {}
+  extraHeaders: OutgoingHttpHeaders = {}
 ): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -69,20 +85,17 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     : {};
 }
 
-function formatHistoryJson(
-  state: BridgeState,
-  hours: number
-): Record<string, unknown> {
+function formatHistoryJson(state: BridgeState, hours: number): Record<string, unknown> {
   const raw = state.db.getHistory(hours, state.detectedWanIfaces());
   const labels = state.getSwitchPortLabels();
-  const switchPorts: Record<string, unknown> = {};
-  const hasLabels = Object.keys(labels).length > 0;
+  const switchPorts = new Map<string, unknown>();
+  const hasLabels = labels.size > 0;
   for (const [portKey, samples] of raw.switch_ports) {
     if (hasLabels) {
-      const display = labels[portKey];
-      if (display) switchPorts[display] = samples;
+      const display = labels.get(portKey);
+      if (display) switchPorts.set(display, samples);
     } else {
-      switchPorts[portKey] = samples;
+      switchPorts.set(portKey, samples);
     }
   }
   return {
@@ -91,143 +104,190 @@ function formatHistoryJson(
     router: raw.router,
     wans: Object.fromEntries(raw.wans),
     devices: Object.fromEntries(raw.devices),
-    switch_ports: switchPorts,
+    switch_ports: Object.fromEntries(switchPorts),
     switch_name: state.switchLiveName ?? state.s.switchName
   };
 }
 
 function clampHours(url: URL, retentionDays: number): number {
   const raw = url.searchParams.get('hours');
-  const maxHours = Math.max(1, retentionDays * 24);
-  if (!raw) return Math.min(24, maxHours);
+  const maxHours = Math.max(1, retentionDays * HOURS_PER_DAY);
+  if (!raw) return Math.min(DEFAULT_HISTORY_HOURS, maxHours);
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) return Math.min(24, maxHours);
+  if (!Number.isFinite(parsed) || parsed < 1) return Math.min(DEFAULT_HISTORY_HOURS, maxHours);
   return Math.min(parsed, maxHours);
+}
+
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
 }
 
 function serveStaticAsset(reqPath: string, res: ServerResponse): boolean {
   const rel = reqPath.replace(/^\/+/, '');
   if (!rel || rel.includes('..') || rel.includes('\\')) return false;
   const full = resolve(DIST_UI_DIR, rel);
-  if (!full.startsWith(DIST_UI_DIR) || !existsSync(full)) return false;
+  if ((full !== DIST_UI_DIR && !full.startsWith(DIST_UI_DIR + sep)) || !existsSync(full)) {
+    return false;
+  }
   const mime = MIME_BY_EXT.get(extname(full).toLowerCase()) ?? 'application/octet-stream';
-  res.writeHead(200, { 'content-type': mime });
+  res.writeHead(HTTP_OK, { 'content-type': mime });
   res.end(readFileSync(full));
   return true;
 }
 
+const API_GET_ROUTES = new Map<string, (state: BridgeState, url: URL, s: Settings) => unknown>([
+  ['/api/router', (state) => state.getRouterPayload()],
+  ['/api/switch', (state) => state.getSwitchPayload()],
+  ['/api/routers', (state) => state.getRoutersPayload()],
+  ['/api/switches', (state) => state.getSwitchesPayload()],
+  ['/api/wifi', (state) => state.getWifiPayload()],
+  ['/api/nvr', (state) => state.getNvrPayload()],
+  ['/api/topology', (state) => state.getTopologyPayload()],
+  ['/api/history', (state, url, s) => formatHistoryJson(state, clampHours(url, s.retentionDays))]
+]);
+
+function handleApiRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  method: string,
+  settings: Settings,
+  state: BridgeState
+): void {
+  const headerVal = req.headers['x-api-key'];
+  const provided = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+  if (!verifyApiKey(provided, settings.apiKey)) {
+    sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Invalid or missing X-API-Key' });
+    return;
+  }
+  if (method !== 'GET') {
+    sendJson(res, HTTP_METHOD_NOT_ALLOWED, { detail: 'Method Not Allowed' });
+    return;
+  }
+  const handler = API_GET_ROUTES.get(url.pathname);
+  if (!handler) {
+    sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
+    return;
+  }
+  sendJson(res, HTTP_OK, handler(state, url, settings));
+}
+
+function serveTopologyHtml(res: ServerResponse, settings: Settings): void {
+  const indexPath = join(DIST_UI_DIR, 'index.html');
+  if (!existsSync(indexPath)) {
+    sendJson(res, HTTP_SERVICE_UNAVAILABLE, {
+      detail: 'UI build not found (run npm run build:ui)'
+    });
+    return;
+  }
+  const html = readFileSync(indexPath, 'utf8')
+    .replaceAll('__REFRESH_SECONDS__', String(settings.topologyUiRefresh))
+    .replaceAll('__SITE_NAME__', escapeHtmlAttr(settings.siteName));
+  res.writeHead(HTTP_OK, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(html);
+}
+
+async function handleTopologyRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  method: string,
+  settings: Settings,
+  state: BridgeState
+): Promise<void> {
+  const remoteIp = req.socket.remoteAddress ?? '';
+  if (!isIpAllowed(remoteIp, settings.allowedCidrs)) {
+    sendJson(res, HTTP_FORBIDDEN, { detail: 'Forbidden' });
+    return;
+  }
+  const { pathname } = url;
+  if (pathname === '/topology' && method === 'GET') {
+    serveTopologyHtml(res, settings);
+    return;
+  }
+  if (pathname === '/topology/data' && method === 'GET') {
+    const inm = req.headers['if-none-match'];
+    if (inm && inm === state.topologyEtag) {
+      res.writeHead(HTTP_NOT_MODIFIED, { ETag: state.topologyEtag });
+      res.end();
+      return;
+    }
+    sendJson(res, HTTP_OK, state.getTopologyPayload(), { ETag: state.topologyEtag });
+    return;
+  }
+  if (pathname === '/topology/refresh' && method === 'POST') {
+    const result = await state.forceRefresh();
+    sendJson(
+      res,
+      HTTP_OK,
+      { ...result, topology: state.getTopologyPayload() },
+      { ETag: state.topologyEtag }
+    );
+    return;
+  }
+  if (pathname === '/topology/prefs' && method === 'GET') {
+    const raw = state.db.getMeta('ui_expand_all_hosts', '0') ?? '0';
+    sendJson(res, HTTP_OK, {
+      expand_all_hosts: ['1', 'true', 'yes'].includes(raw.trim().toLowerCase())
+    });
+    return;
+  }
+  if (pathname === '/topology/prefs' && method === 'PUT') {
+    const body = await readJsonBody(req);
+    const enabled = Boolean(body.expand_all_hosts);
+    state.db.setMeta('ui_expand_all_hosts', enabled ? '1' : '0');
+    sendJson(res, HTTP_OK, { expand_all_hosts: enabled });
+    return;
+  }
+  if (pathname === '/topology/history' && method === 'GET') {
+    sendJson(res, HTTP_OK, formatHistoryJson(state, clampHours(url, settings.retentionDays)));
+    return;
+  }
+  sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
+}
+
+async function dispatchRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  settings: Settings,
+  state: BridgeState
+): Promise<void> {
+  const method = req.method ?? 'GET';
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+  const { pathname } = url;
+
+  if (pathname.startsWith('/topology')) {
+    res.setHeader('Content-Security-Policy', `frame-ancestors 'self' ${settings.frameAncestors}`);
+  }
+  if (pathname === '/health' && method === 'GET') {
+    sendJson(res, HTTP_OK, state.getHealth());
+    return;
+  }
+  if (pathname.startsWith('/api/')) {
+    handleApiRequest(req, res, url, method, settings, state);
+    return;
+  }
+  if (pathname.startsWith('/topology')) {
+    await handleTopologyRequest(req, res, url, method, settings, state);
+    return;
+  }
+  if (pathname.startsWith('/assets/') && method === 'GET' && serveStaticAsset(pathname, res)) {
+    return;
+  }
+  sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
+}
+
 export function createAppServer(settings: Settings, state: BridgeState): Server {
   return createServer((req, res) => {
-    void (async () => {
-      const method = req.method ?? 'GET';
-      const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
-      const pathname = url.pathname;
-
-      if (pathname.startsWith('/topology')) {
-        res.setHeader(
-          'Content-Security-Policy',
-          `frame-ancestors 'self' ${settings.frameAncestors}`
-        );
-      }
-
-      if (pathname === '/health' && method === 'GET') {
-        sendJson(res, 200, state.getHealth());
-        return;
-      }
-
-      if (pathname.startsWith('/api/')) {
-        const headerVal = req.headers['x-api-key'];
-        const provided = Array.isArray(headerVal) ? headerVal[0] : headerVal;
-        if (!verifyApiKey(provided, settings.apiKey)) {
-          sendJson(res, 401, { detail: 'Invalid or missing X-API-Key' });
-          return;
-        }
-        if (method !== 'GET') {
-          sendJson(res, 405, { detail: 'Method Not Allowed' });
-          return;
-        }
-        if (pathname === '/api/router') return sendJson(res, 200, state.getRouterPayload());
-        if (pathname === '/api/switch') return sendJson(res, 200, state.getSwitchPayload());
-        if (pathname === '/api/routers') return sendJson(res, 200, state.getRoutersPayload());
-        if (pathname === '/api/switches') return sendJson(res, 200, state.getSwitchesPayload());
-        if (pathname === '/api/wifi') return sendJson(res, 200, state.getWifiPayload());
-        if (pathname === '/api/nvr') return sendJson(res, 200, state.getNvrPayload());
-        if (pathname === '/api/topology') return sendJson(res, 200, state.getTopologyPayload());
-        if (pathname === '/api/history') {
-          return sendJson(res, 200, formatHistoryJson(state, clampHours(url, settings.retentionDays)));
-        }
-        sendJson(res, 404, { detail: 'Not Found' });
-        return;
-      }
-
-      if (pathname.startsWith('/topology')) {
-        const remoteIp = req.socket.remoteAddress ?? '';
-        if (!isIpAllowed(remoteIp, settings.allowedCidrs)) {
-          sendJson(res, 403, { detail: 'Forbidden' });
-          return;
-        }
-        if (pathname === '/topology' && method === 'GET') {
-          const indexPath = join(DIST_UI_DIR, 'index.html');
-          if (!existsSync(indexPath)) {
-            sendJson(res, 503, { detail: 'UI build not found (run npm run build:ui)' });
-            return;
-          }
-          const html = readFileSync(indexPath, 'utf8')
-            .replaceAll('__UI_REFRESH_SECONDS__', String(settings.topologyUiRefresh))
-            .replaceAll('__SITE_NAME__', settings.siteName.replaceAll('"', '&quot;'));
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-          res.end(html);
-          return;
-        }
-        if (pathname === '/topology/data' && method === 'GET') {
-          const inm = req.headers['if-none-match'];
-          if (inm && inm === state.topologyEtag) {
-            res.writeHead(304, { ETag: state.topologyEtag });
-            res.end();
-            return;
-          }
-          sendJson(res, 200, state.getTopologyPayload(), { ETag: state.topologyEtag });
-          return;
-        }
-        if (pathname === '/topology/refresh' && method === 'POST') {
-          const result = await state.forceRefresh();
-          sendJson(
-            res,
-            200,
-            { ...result, topology: state.getTopologyPayload() },
-            { ETag: state.topologyEtag }
-          );
-          return;
-        }
-        if (pathname === '/topology/prefs' && method === 'GET') {
-          const raw = state.db.getMeta('ui_expand_all_hosts', '0') ?? '0';
-          const enabled = ['1', 'true', 'yes'].includes(raw.trim().toLowerCase());
-          sendJson(res, 200, { expand_all_hosts: enabled });
-          return;
-        }
-        if (pathname === '/topology/prefs' && method === 'PUT') {
-          const body = await readJsonBody(req);
-          const enabled = Boolean(body.expand_all_hosts);
-          state.db.setMeta('ui_expand_all_hosts', enabled ? '1' : '0');
-          sendJson(res, 200, { expand_all_hosts: enabled });
-          return;
-        }
-        if (pathname === '/topology/history' && method === 'GET') {
-          sendJson(res, 200, formatHistoryJson(state, clampHours(url, settings.retentionDays)));
-          return;
-        }
-        sendJson(res, 404, { detail: 'Not Found' });
-        return;
-      }
-
-      if (pathname.startsWith('/assets/') && method === 'GET' && serveStaticAsset(pathname, res)) {
-        return;
-      }
-
-      sendJson(res, 404, { detail: 'Not Found' });
-    })().catch((err: unknown) => {
+    void dispatchRequest(req, res, settings, state).catch((err: unknown) => {
       if (!res.headersSent) {
-        sendJson(res, 500, { detail: err instanceof Error ? err.message : 'Internal error' });
+        sendJson(res, HTTP_INTERNAL_ERROR, {
+          detail: err instanceof Error ? err.message : 'Internal error'
+        });
       }
     });
   });
@@ -260,8 +320,6 @@ export async function startServer(): Promise<void> {
   });
 }
 
-const isEntrypoint =
-  process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename);
-if (isEntrypoint) {
+if (import.meta.main) {
   await startServer();
 }

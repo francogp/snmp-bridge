@@ -34,16 +34,23 @@ const PORT_KIND_META = new Map<string, readonly [string, string]>([
   ['ap', ['AP', 'Punto de acceso (clasificación manual)']]
 ]);
 
+const MAC_HEX_LENGTH = 12;
+const HEX_RADIX = 16;
+const LAA_BIT = 0x02;
+const HTTP_OK_MIN = 200;
+const HTTP_OK_MAX = 300;
+const LARGE_SEGMENT_MAC_COUNT = 20;
+
 function cleanMacHex(mac: string | null | undefined): string | null {
   if (!mac) return null;
   const h = mac.replaceAll(/[^0-9A-Fa-f]/g, '').toUpperCase();
-  return h.length === 12 ? h : null;
+  return h.length === MAC_HEX_LENGTH ? h : null;
 }
 
 export function isLaaMac(mac: string | null | undefined): boolean {
   const h = cleanMacHex(mac);
   if (!h) return false;
-  return (Number.parseInt(h.slice(0, 2), 16) & 0x02) !== 0;
+  return (Number.parseInt(h.slice(0, 2), HEX_RADIX) & LAA_BIT) !== 0;
 }
 
 export function parseIeeeOuiText(text: string): Map<string, string> {
@@ -117,7 +124,7 @@ export class OuiResolver {
 
   public async refreshIfStale(): Promise<boolean> {
     if (!this.enabled || this.refreshing) return false;
-    const now = Math.floor(Date.now() / 1000);
+    const now = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000);
     if (this.table.size > 0 && this.updatedAt !== null && now - this.updatedAt < this.ttlSec) {
       return false;
     }
@@ -128,7 +135,7 @@ export class OuiResolver {
         { verifyTls: true, timeoutMs: this.fetchTimeoutMs, maxBytes: MAX_OUI_BYTES },
         { 'user-agent': 'snmp-bridge/1.0 (OUI cache)' }
       );
-      if (status < 200 || status >= 300) {
+      if (status < HTTP_OK_MIN || status >= HTTP_OK_MAX) {
         throw new Error(`OUI fetch HTTP ${String(status)}`);
       }
       const parsed = parseIeeeOuiText(text);
@@ -247,6 +254,86 @@ function collectVendorStats(
   return { vendors, virtVendors };
 }
 
+interface PortSignals {
+  readonly n: number;
+  readonly laaCount: number;
+  readonly clusterCount: number;
+  readonly p40Groups: number;
+  readonly maxGroup: number;
+  readonly virtMacCount: number;
+  readonly vendors: Map<string, number>;
+  readonly virtVendors: Map<string, number>;
+  readonly distinctOuiCount: number;
+}
+
+function makeClassification(
+  kind: string,
+  confidence: string,
+  evidence: string[],
+  signals: PortSignals,
+  overridden = false,
+  notes: string | null = null
+): PortClassification {
+  const meta = PORT_KIND_META.get(kind) ?? [kind, `Clasificación manual: ${kind}`];
+  return {
+    kind,
+    short_label: meta[0],
+    description: meta[1],
+    confidence,
+    evidence,
+    vendors: signals.vendors,
+    laa_count: signals.laaCount,
+    cluster_count: signals.clusterCount,
+    overridden,
+    notes
+  };
+}
+
+function collectPortEvidence(
+  signals: PortSignals,
+  lldpCapBits: ReadonlySet<number> | null
+): string[] {
+  const evidence: string[] = [];
+  if (lldpCapBits && lldpCapBits.size > 0) {
+    if (lldpCapBits.has(LLDP_CAP_BRIDGE) || lldpCapBits.has(LLDP_CAP_ROUTER)) {
+      evidence.push('LLDP anuncia bridge/router');
+    } else if (lldpCapBits.has(LLDP_CAP_WLAN_AP)) {
+      evidence.push('LLDP anuncia wlanAccessPoint');
+    }
+  }
+  if (signals.virtMacCount > 0) {
+    const vList = [...signals.virtVendors.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => `${k}: ${String(v)}`)
+      .join(', ');
+    evidence.push(`${String(signals.virtMacCount)} MAC(s) de virtualización (${vList})`);
+  }
+  if (signals.laaCount > 0) {
+    evidence.push(`${String(signals.laaCount)} MAC(s) administradas localmente (bit LAA/U-L=1)`);
+  }
+  if (signals.clusterCount >= 2) {
+    evidence.push(
+      signals.p40Groups > 0
+        ? `${String(signals.clusterCount)} MAC(s) comparten prefijo /40 o secuencia cercana`
+        : `${String(signals.clusterCount)} MAC(s) con secuencia cercana en el mismo OUI`
+    );
+  }
+  return evidence;
+}
+
+function isVirtualHostSignal(signals: PortSignals): boolean {
+  const { n, virtMacCount, laaCount, clusterCount, maxGroup } = signals;
+  if (n <= 0) return false;
+  const virtRatio = virtMacCount / n;
+  const laaRatio = laaCount / n;
+  const clusterRatio = clusterCount / n;
+  const isVirtByOui =
+    (virtMacCount >= 2 && (n < 20 || virtRatio >= 0.15)) || (virtMacCount === 1 && n <= 8);
+  const isVirtByLaa = laaCount >= 2 && (n < 20 || laaRatio >= 0.25);
+  const isVirtByCluster = maxGroup >= 3 && clusterRatio >= 0.5 && n <= 24;
+  return isVirtByOui || isVirtByLaa || isVirtByCluster;
+}
+
 export function classifyMultiMacPort(
   macs: readonly string[],
   ouiResolver: OuiResolver | null = null,
@@ -254,166 +341,89 @@ export function classifyMultiMacPort(
   override: NodeOverride | null = null,
   discoveryPending = false
 ): PortClassification {
-  const n = macs.length;
-  const laaCount = macs.filter((m) => isLaaMac(m)).length;
   const [clusterCount, p40Groups, maxGroup] = clusterMacs(macs);
   const { vendors, virtVendors } = collectVendorStats(macs, ouiResolver);
-  const virtMacCount = [...virtVendors.values()].reduce((a, b) => a + b, 0);
   const distinctOuis = new Set(
     macs
       .map(cleanMacHex)
       .filter((h): h is string => h !== null)
       .map((h) => h.slice(0, 6))
   );
+  const signals: PortSignals = {
+    n: macs.length,
+    laaCount: macs.filter((m) => isLaaMac(m)).length,
+    clusterCount,
+    p40Groups,
+    maxGroup,
+    virtMacCount: [...virtVendors.values()].reduce((a, b) => a + b, 0),
+    vendors,
+    virtVendors,
+    distinctOuiCount: distinctOuis.size
+  };
 
   if (override?.node_kind) {
-    const kind = override.node_kind.trim().toLowerCase();
-    const meta = PORT_KIND_META.get(kind) ?? [kind, `Clasificación manual: ${kind}`];
     const evidence = ['Override manual configurado'];
-    if (virtMacCount > 0) {
-      evidence.push(`${String(virtMacCount)} MAC(s) con OUI de virtualización`);
+    if (signals.virtMacCount > 0) {
+      evidence.push(`${String(signals.virtMacCount)} MAC(s) con OUI de virtualización`);
     }
-    return {
-      kind,
-      short_label: meta[0],
-      description: meta[1],
-      confidence: 'manual',
+    return makeClassification(
+      override.node_kind.trim().toLowerCase(),
+      'manual',
       evidence,
-      vendors,
-      laa_count: laaCount,
-      cluster_count: clusterCount,
-      overridden: true,
-      notes: override.notes
-    };
+      signals,
+      true,
+      override.notes
+    );
   }
-
   if (discoveryPending) {
-    const meta = PORT_KIND_META.get('pending')!;
-    return {
-      kind: 'pending',
-      short_label: meta[0],
-      description: meta[1],
-      confidence: 'low',
-      evidence: ['Barrido inicial de switches/routers aún en curso'],
-      vendors,
-      laa_count: laaCount,
-      cluster_count: clusterCount,
-      overridden: false,
-      notes: null
-    };
+    return makeClassification(
+      'pending',
+      'low',
+      ['Barrido inicial de switches/routers aún en curso'],
+      signals
+    );
   }
-
-  const evidence: string[] = [];
-  if (lldpCapBits && lldpCapBits.size > 0) {
-    if (lldpCapBits.has(LLDP_CAP_STATION_ONLY) && !lldpCapBits.has(LLDP_CAP_BRIDGE)) {
-      const meta = PORT_KIND_META.get('virtual_host')!;
-      evidence.push('LLDP anuncia stationOnly (host/servidor, no bridge)');
-      return {
-        kind: 'virtual_host',
-        short_label: meta[0],
-        description: meta[1],
-        confidence: 'high',
-        evidence,
-        vendors,
-        laa_count: laaCount,
-        cluster_count: clusterCount,
-        overridden: false,
-        notes: null
-      };
-    }
-    if (lldpCapBits.has(LLDP_CAP_BRIDGE) || lldpCapBits.has(LLDP_CAP_ROUTER)) {
-      evidence.push('LLDP anuncia bridge/router');
-    } else if (lldpCapBits.has(LLDP_CAP_WLAN_AP)) {
-      evidence.push('LLDP anuncia wlanAccessPoint');
-    }
-  }
-
-  if (virtMacCount > 0) {
-    const vList = [...virtVendors.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, v]) => `${k}: ${String(v)}`)
-      .join(', ');
-    evidence.push(`${String(virtMacCount)} MAC(s) de virtualización (${vList})`);
-  }
-  if (laaCount > 0) {
-    evidence.push(`${String(laaCount)} MAC(s) administradas localmente (bit LAA/U-L=1)`);
-  }
-  if (clusterCount >= 2) {
-    evidence.push(
-      p40Groups > 0
-        ? `${String(clusterCount)} MAC(s) comparten prefijo /40 o secuencia cercana`
-        : `${String(clusterCount)} MAC(s) con secuencia cercana en el mismo OUI`
+  if (lldpCapBits?.has(LLDP_CAP_STATION_ONLY) && !lldpCapBits.has(LLDP_CAP_BRIDGE)) {
+    return makeClassification(
+      'virtual_host',
+      'high',
+      ['LLDP anuncia stationOnly (host/servidor, no bridge)'],
+      signals
     );
   }
 
-  const virtRatio = n > 0 ? virtMacCount / n : 0;
-  const laaRatio = n > 0 ? laaCount / n : 0;
-  const clusterRatio = n > 0 ? clusterCount / n : 0;
-
-  const isVirtByOui =
-    (virtMacCount >= 2 && (n < 20 || virtRatio >= 0.15)) || (virtMacCount === 1 && n <= 8);
-  const isVirtByLaa = laaCount >= 2 && (n < 20 || laaRatio >= 0.25);
-  const isVirtByCluster = maxGroup >= 3 && clusterRatio >= 0.5 && n <= 24;
-
-  if (isVirtByOui || isVirtByLaa || isVirtByCluster) {
-    const meta = PORT_KIND_META.get('virtual_host')!;
+  const evidence = collectPortEvidence(signals, lldpCapBits);
+  if (isVirtualHostSignal(signals)) {
     const conf =
-      virtMacCount >= 2 || (virtMacCount >= 1 && clusterCount >= 2) || laaCount >= 2
+      signals.virtMacCount >= 2 ||
+      (signals.virtMacCount >= 1 && signals.clusterCount >= 2) ||
+      signals.laaCount >= 2
         ? 'high'
         : 'medium';
-    return {
-      kind: 'virtual_host',
-      short_label: meta[0],
-      description: meta[1],
-      confidence: conf,
-      evidence,
-      vendors,
-      laa_count: laaCount,
-      cluster_count: clusterCount,
-      overridden: false,
-      notes: null
-    };
+    return makeClassification('virtual_host', conf, evidence, signals);
   }
-
-  if (n <= 4 && distinctOuis.size === 1 && clusterCount === n) {
-    const meta = PORT_KIND_META.get('multi_nic')!;
-    const firstVendor = vendors.keys().next().value;
+  if (signals.n <= 4 && signals.distinctOuiCount === 1 && signals.clusterCount === signals.n) {
+    const firstVendor = signals.vendors.keys().next().value;
     evidence.push(
       firstVendor
         ? `Todas las MACs pertenecen al mismo fabricante (${firstVendor})`
         : 'Todas las MACs comparten el mismo OUI'
     );
-    return {
-      kind: 'multi_nic',
-      short_label: meta[0],
-      description: meta[1],
-      confidence: 'high',
-      evidence,
-      vendors,
-      laa_count: laaCount,
-      cluster_count: clusterCount,
-      overridden: false,
-      notes: null
-    };
+    return makeClassification('multi_nic', 'high', evidence, signals);
   }
-
-  if (n >= 20) {
-    evidence.push(`Segmento grande (${String(n)} MACs) sin densidad suficiente de virtualización`);
-  } else if (distinctOuis.size > 0) {
-    evidence.push(`${String(distinctOuis.size)} OUIs distintos sin señal de virtualización dominante`);
+  if (signals.n >= LARGE_SEGMENT_MAC_COUNT) {
+    evidence.push(
+      `Segmento grande (${String(signals.n)} MACs) sin densidad suficiente de virtualización`
+    );
+  } else if (signals.distinctOuiCount > 0) {
+    evidence.push(
+      `${String(signals.distinctOuiCount)} OUIs distintos sin señal de virtualización dominante`
+    );
   }
-  const meta = PORT_KIND_META.get('hub')!;
-  const conf = distinctOuis.size >= 2 && n < 20 ? 'medium' : 'low';
-  return {
-    kind: 'hub',
-    short_label: meta[0],
-    description: meta[1],
-    confidence: conf,
+  return makeClassification(
+    'hub',
+    signals.distinctOuiCount >= 2 && signals.n < LARGE_SEGMENT_MAC_COUNT ? 'medium' : 'low',
     evidence,
-    vendors,
-    laa_count: laaCount,
-    cluster_count: clusterCount,
-    overridden: false,
-    notes: null
-  };
+    signals
+  );
 }

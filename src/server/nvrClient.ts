@@ -91,8 +91,7 @@ function textAt(root: unknown, ...path: string[]): string | null {
     cur = obj[key];
     if (Array.isArray(cur)) cur = cur[0];
   }
-  if (cur === null || cur === undefined) return null;
-  if (typeof cur === 'object') return null;
+  if (typeof cur !== 'string' && typeof cur !== 'number' && typeof cur !== 'boolean') return null;
   const s = String(cur).trim();
   return s === '' ? null : s;
 }
@@ -122,23 +121,25 @@ function collectByKey(node: unknown, targetKey: string, out: Record<string, unkn
   }
 }
 
+function parseXmlDoc(xmlText: string): unknown {
+  return xmlParser.parse(xmlText);
+}
+
 export function parseDeviceInfo(xmlText: string): NvrDeviceInfo {
-  const doc = xmlParser.parse(xmlText) as unknown;
+  const doc = parseXmlDoc(xmlText);
   return {
     device_name: textAt(doc, 'DeviceInfo', 'deviceName') ?? textAt(doc, 'deviceName'),
     model: textAt(doc, 'DeviceInfo', 'model') ?? textAt(doc, 'model'),
-    firmware_version:
-      textAt(doc, 'DeviceInfo', 'firmwareVersion') ?? textAt(doc, 'firmwareVersion')
+    firmware_version: textAt(doc, 'DeviceInfo', 'firmwareVersion') ?? textAt(doc, 'firmwareVersion')
   };
 }
 
 export function parseSystemStatus(xmlText: string): NvrSystemStatus {
-  const doc = xmlParser.parse(xmlText) as unknown;
+  const doc = parseXmlDoc(xmlText);
   const root = asObj(asObj(doc)?.DeviceStatus) ?? doc;
   const uptimeSec = toInt(textAt(root, 'deviceUpTime'));
   const memUsed = toInt(
-    textAt(root, 'MemoryList', 'Memory', 'memoryUsage') ??
-      textAt(root, 'Memory', 'memoryUsage')
+    textAt(root, 'MemoryList', 'Memory', 'memoryUsage') ?? textAt(root, 'Memory', 'memoryUsage')
   );
   const memAvail = toInt(
     textAt(root, 'MemoryList', 'Memory', 'memoryAvailable') ??
@@ -160,7 +161,7 @@ export function parseSystemStatus(xmlText: string): NvrSystemStatus {
 }
 
 export function parseStorage(xmlText: string): NvrStorage {
-  const doc = xmlParser.parse(xmlText) as unknown;
+  const doc = parseXmlDoc(xmlText);
   const hddNodes: Record<string, unknown>[] = [];
   collectByKey(doc, 'hdd', hddNodes);
   const drives: NvrDrive[] = hddNodes.map((elem) => ({
@@ -185,8 +186,8 @@ export function parseStorage(xmlText: string): NvrStorage {
 }
 
 export function parseChannels(channelsXml: string, statusXml: string): NvrCamera[] {
-  const chDoc = xmlParser.parse(channelsXml) as unknown;
-  const stDoc = xmlParser.parse(statusXml) as unknown;
+  const chDoc = parseXmlDoc(channelsXml);
+  const stDoc = parseXmlDoc(statusXml);
 
   const onlineMap = new Map<string, boolean>();
   const statusNodes: Record<string, unknown>[] = [];
@@ -228,7 +229,7 @@ export function parseChannels(channelsXml: string, statusXml: string): NvrCamera
 }
 
 export function parseSmartStatus(xmlText: string): NvrSmartStatus {
-  const doc = xmlParser.parse(xmlText) as unknown;
+  const doc = parseXmlDoc(xmlText);
   const root = asObj(asObj(doc)?.SMARTTestStatus) ?? doc;
   const tempC = toInt(textAt(root, 'temprature') ?? textAt(root, 'temperature'));
   const powerOnDays = toInt(textAt(root, 'powerOnDay'));
@@ -266,21 +267,21 @@ export function parseSmartStatus(xmlText: string): NvrSmartStatus {
 
 export async function collectNvr(settings: Settings): Promise<NvrPayload> {
   const host = settings.nvrHost.trim().replace(/\/+$/, '');
-  const base =
-    host.startsWith('http://') || host.startsWith('https://') ? host : `https://${host}`;
+  const base = host.startsWith('http://') || host.startsWith('https://') ? host : `https://${host}`;
   const session = new DigestHttpSession(
     settings.nvrIsapiUser,
     settings.nvrIsapiPass,
     settings.nvrIsapiVerifyTls,
     settings.nvrTimeout * 1000
   );
+  const isapiUrl = (endpoint: string): string => new URL(endpoint, base).toString();
   try {
-    const infoXml = await session.getText(`${base}/ISAPI/System/deviceInfo`);
-    const statusXml = await session.getText(`${base}/ISAPI/System/status`);
-    const storageXml = await session.getText(`${base}/ISAPI/ContentMgmt/Storage`);
-    const channelsXml = await session.getText(`${base}/ISAPI/ContentMgmt/InputProxy/channels`);
+    const infoXml = await session.getText(isapiUrl('/ISAPI/System/deviceInfo'));
+    const statusXml = await session.getText(isapiUrl('/ISAPI/System/status'));
+    const storageXml = await session.getText(isapiUrl('/ISAPI/ContentMgmt/Storage'));
+    const channelsXml = await session.getText(isapiUrl('/ISAPI/ContentMgmt/InputProxy/channels'));
     const chStatusXml = await session.getText(
-      `${base}/ISAPI/ContentMgmt/InputProxy/channels/status`
+      isapiUrl('/ISAPI/ContentMgmt/InputProxy/channels/status')
     );
 
     const info = parseDeviceInfo(infoXml);
@@ -294,7 +295,7 @@ export async function collectNvr(settings: Settings): Promise<NvrPayload> {
       if (!/^\d+$/.test(did)) continue;
       try {
         const smartXml = await session.getText(
-          `${base}/ISAPI/ContentMgmt/Storage/hdd/${did}/SMARTTest/status`
+          isapiUrl(`/ISAPI/ContentMgmt/Storage/hdd/${did}/SMARTTest/status`)
         );
         const smart = parseSmartStatus(smartXml);
         Object.assign(drive, smart);

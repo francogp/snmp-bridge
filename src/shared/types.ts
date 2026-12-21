@@ -7,6 +7,24 @@ export type NodeZone = 'lan' | 'public';
 export type WifiBand = '2.4G' | '5G' | '6G' | 'wired' | 'backhaul' | 'unknown';
 export type HubKind = 'virtual_host' | 'multi_nic' | 'hub' | 'pending';
 
+export interface MeshAp {
+  readonly name: string;
+  readonly model: string;
+  readonly ip: string | null;
+  readonly mac: string | null;
+  readonly cpu_pct: number | null;
+  readonly mem_used_pct: number | null;
+}
+
+export interface MeshClient {
+  readonly mac: string;
+  readonly ip: string | null;
+  readonly hostname: string | null;
+  readonly band: WifiBand;
+  readonly rssi: number | null;
+  readonly ap_mac?: string | null;
+}
+
 export interface StorageVolume {
   readonly name: string;
   readonly total_gb: number;
@@ -78,11 +96,14 @@ export interface CameraDetail {
   readonly dropped?: boolean;
 }
 
+export type VendorName = string & { readonly __vendorBrand?: 'VendorName' };
+export type HistorySeriesKey = string & { readonly __seriesBrand?: 'HistorySeriesKey' };
+
 export interface HubClassification {
   readonly kind?: HubKind;
   readonly laa_count?: number;
   readonly cluster_count?: number;
-  readonly vendors?: Readonly<Record<string, number>>;
+  readonly vendors?: Readonly<Record<VendorName, number>>;
   readonly evidence?: readonly string[];
   readonly notes?: string;
 }
@@ -251,9 +272,9 @@ export interface HistoryPoint {
 
 export interface HistoryPayload {
   readonly router?: readonly HistoryPoint[];
-  readonly devices?: Readonly<Record<string, readonly HistoryPoint[]>>;
-  readonly wans?: Readonly<Record<string, readonly HistoryPoint[]>>;
-  readonly switch_ports?: Readonly<Record<string, readonly HistoryPoint[]>>;
+  readonly devices?: Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>;
+  readonly wans?: Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>;
+  readonly switch_ports?: Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>;
 }
 
 export interface NodeOverride {

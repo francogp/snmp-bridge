@@ -65,6 +65,9 @@ const LOCKED_SKILLS_IGNORE_PATTERNS = [
   '.agents/skills/vueuse-functions/**'
 ] as const;
 export default defineConfig({
+  build: {
+    target: 'es2025'
+  },
   run: {
     cache: true
   },
@@ -391,7 +394,7 @@ export default defineConfig({
     ],
     overrides: [
       {
-        files: ['**/tests/**'],
+        files: ['**/tests/**', '**/e2e/**'],
         rules: {
           'typescript/explicit-function-return-type': 'off',
           'vitest/prefer-to-be-truthy': 'off',

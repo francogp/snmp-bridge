@@ -1,8 +1,4 @@
-import {
-  constants as cryptoConstants,
-  generateKeyPairSync,
-  privateDecrypt
-} from 'node:crypto';
+import { constants as cryptoConstants, generateKeyPairSync, privateDecrypt } from 'node:crypto';
 
 import { describe, expect, it } from 'vite-plus/test';
 
@@ -11,7 +7,7 @@ import {
   filterGhostDuplicates,
   isPlaceholderMac,
   normalizePct
-} from '../src/server/tplinkClient.ts';
+} from '../src/server/tplinkParsers.ts';
 import {
   aesDecryptBase64,
   aesEncryptBase64,
@@ -36,8 +32,8 @@ function makeRsaHexPair(): { modHex: string; expHex: string; privateKeyPem: stri
 describe('server/tplinkProtocol', () => {
   it('round-trips AES-128-CBC PKCS#7 encryption with generated key/iv', () => {
     const { key, iv } = generateAesPair();
-    expect(key.length).toBe(16);
-    expect(iv.length).toBe(16);
+    expect(key).toHaveLength(16);
+    expect(iv).toHaveLength(16);
     const plain = JSON.stringify({ operation: 'read', ok: true });
     const enc = aesEncryptBase64(plain, key, iv);
     expect(enc).not.toContain('operation');
@@ -98,12 +94,51 @@ describe('server/tplinkClient helpers', () => {
   });
 
   it('filters EasyMesh placeholder, hostname, and LAA/MLO ghost duplicates', () => {
-    const map = new Map<string, Record<string, unknown>>([
-      ['02:00:00:00:00:01', { mac: '02:00:00:00:00:01', ip: null, hostname: 'ghost' }],
-      ['A8:BB:CC:DD:EE:01', { mac: 'A8:BB:CC:DD:EE:01', ip: '192.168.88.245', hostname: 'Poco-F8' }],
-      ['11:22:33:44:55:66', { mac: '11:22:33:44:55:66', ip: null, hostname: 'poco f8' }],
-      ['AA:BB:CC:DD:EE:FF', { mac: 'AA:BB:CC:DD:EE:FF', ip: null, hostname: null }],
-      ['00:11:22:33:44:55', { mac: '00:11:22:33:44:55', ip: '192.168.88.100', hostname: 'TV' }]
+    const map = new Map([
+      [
+        '02:00:00:00:00:01',
+        {
+          mac: '02:00:00:00:00:01',
+          ip: null,
+          hostname: 'ghost',
+          band: 'unknown' as const,
+          rssi: null
+        }
+      ],
+      [
+        'A8:BB:CC:DD:EE:01',
+        {
+          mac: 'A8:BB:CC:DD:EE:01',
+          ip: '192.168.88.245',
+          hostname: 'Poco-F8',
+          band: '5G' as const,
+          rssi: -55
+        }
+      ],
+      [
+        '11:22:33:44:55:66',
+        {
+          mac: '11:22:33:44:55:66',
+          ip: null,
+          hostname: 'poco f8',
+          band: '5G' as const,
+          rssi: null
+        }
+      ],
+      [
+        'AA:BB:CC:DD:EE:FF',
+        { mac: 'AA:BB:CC:DD:EE:FF', ip: null, hostname: null, band: 'unknown' as const, rssi: null }
+      ],
+      [
+        '00:11:22:33:44:55',
+        {
+          mac: '00:11:22:33:44:55',
+          ip: '192.168.88.100',
+          hostname: 'TV',
+          band: 'wired' as const,
+          rssi: null
+        }
+      ]
     ]);
     const filtered = filterGhostDuplicates(map);
     expect(filtered.map((c) => c.mac)).toEqual(['A8:BB:CC:DD:EE:01', '00:11:22:33:44:55']);

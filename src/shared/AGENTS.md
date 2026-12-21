@@ -1,0 +1,35 @@
+# Purpose
+
+Shared domain types and pure formatting utilities consumed by both backend and UI modules.
+
+## Ownership
+
+Core maintainers governing cross-boundary contracts between `src/server` and `src/ui`.
+
+## Local Contracts
+
+- Must remain environment-agnostic with zero Node.js built-in or DOM imports.
+- Declare strict compile-time domain types with zero `any` or untyped string dictionaries.
+
+## Key Files
+
+- [diskFormat.ts](diskFormat.ts) — Pure disk name, size formatting, and fullest-volume selection helpers.
+- [format.ts](format.ts) — Pure port and uptime display formatting helpers.
+- [mac.ts](mac.ts) — Pure MAC address normalization helper.
+- [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
+- [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
+- [types.ts](types.ts) — Canonical topology, device, alert, history, and API payload TypeScript interfaces.
+
+## Work Guidance
+
+- Keep functions small, deterministic, and covered by unit tests.
+- Update both `src/server` and `src/ui` callers when changing shared contracts.
+
+## Verification
+
+- `npm run build:server` — Verify server compilation against shared types.
+- `npm run build:ui` — Verify UI bundle compilation against shared types.
+
+## Child DOX Index
+
+This is a leaf directory containing shared contracts and formatters directly; no nested child `AGENTS.md` files exist.

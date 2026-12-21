@@ -6,6 +6,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Database } from 'node:sqlite';
 
+import { asText } from '../shared/normalize.ts';
+
 const SECONDS_PER_DAY = 86400;
 const SECONDS_PER_HOUR = 3600;
 const HISTORY_BUCKET_SECONDS = 300;
@@ -214,7 +216,9 @@ export class MetricsDB {
     ).run(ts, device, cpuPct, memUsedPct, uptimeSec);
   }
 
-  public cleanupOld(nowSec: number = Math.floor(Date.now() / 1000)): number {
+  public cleanupOld(
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): number {
     const db = this.requireConn();
     const cutoff = nowSec - this.retentionDays * SECONDS_PER_DAY;
     const r1 = db.prepare('DELETE FROM router_samples WHERE ts < ?').run(cutoff);
@@ -253,7 +257,10 @@ export class MetricsDB {
       .prepare('SELECT camera_id, name, ever_online, last_online_ts FROM nvr_camera_state')
       .all() as Array<Record<string, unknown>>;
     for (const r of rows) {
-      const id = String(r.camera_id ?? '');
+      if (typeof r.camera_id !== 'string' || r.camera_id.trim().length === 0) {
+        throw new Error('nvr_camera_state row is missing camera_id');
+      }
+      const id = r.camera_id;
       out.set(id, {
         name: strOrNull(r.name),
         ever_online: Boolean(r.ever_online),
@@ -268,7 +275,7 @@ export class MetricsDB {
     wanIfaces: readonly string[],
     routerDevice = 'router',
     switchDevice = 'switch',
-    nowSec: number = Math.floor(Date.now() / 1000)
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbHistoryPayload {
     const db = this.requireConn();
     const since = nowSec - hours * SECONDS_PER_HOUR;
@@ -340,7 +347,7 @@ export class MetricsDB {
       .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, since) as Array<Record<string, unknown>>;
     const devices = new Map<string, HistorySampleRouter[]>();
     for (const r of devRows) {
-      const dev = String(r.device ?? '');
+      const dev = asText(r.device);
       const list = devices.get(dev) ?? [];
       list.push({
         ts: Number(r.bts ?? 0),
@@ -367,7 +374,7 @@ export class MetricsDB {
     >;
     const switchPorts = new Map<string, HistorySamplePort[]>();
     for (const r of swRows) {
-      const ifName = String(r.if_name ?? '');
+      const ifName = asText(r.if_name);
       const list = switchPorts.get(ifName) ?? [];
       list.push({
         ts: Number(r.bts ?? 0),
@@ -394,7 +401,10 @@ export class MetricsDB {
       .all() as Array<Record<string, unknown>>;
     const out = new Map<string, NodeOverride>();
     for (const r of rows) {
-      const nodeId = String(r.node_id ?? '');
+      if (typeof r.node_id !== 'string' || r.node_id.trim().length === 0) {
+        throw new Error('node_overrides row is missing node_id');
+      }
+      const nodeId = r.node_id;
       out.set(nodeId, {
         node_id: nodeId,
         display_name: strOrNull(r.display_name),
@@ -411,7 +421,7 @@ export class MetricsDB {
     displayName: string | null = null,
     nodeKind: string | null = null,
     notes: string | null = null,
-    updatedAt: number = Math.floor(Date.now() / 1000)
+    updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): NodeOverride {
     const db = this.requireConn();
     db.prepare(
@@ -445,7 +455,7 @@ export class MetricsDB {
     >;
     const entries = new Map<string, string>();
     for (const r of rows) {
-      entries.set(String(r.prefix ?? ''), String(r.vendor ?? ''));
+      entries.set(asText(r.prefix), asText(r.vendor));
     }
     const meta = this.getMeta('oui_updated_at');
     const updatedAt = meta && /^\d+$/.test(meta) ? Number.parseInt(meta, 10) : null;
@@ -479,7 +489,7 @@ export class MetricsDB {
       | Record<string, unknown>
       | undefined;
     if (!row || row.value === null || row.value === undefined) return defaultValue;
-    return String(row.value);
+    return asText(row.value);
   }
 
   public setMeta(key: string, value: string): void {

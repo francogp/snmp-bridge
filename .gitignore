@@ -36,5 +36,6 @@ dist/
 coverage/
 .vitest-cache
 test-results/
+playwright-report/
 dist/
 dev-dist/

@@ -2,12 +2,12 @@ import { defineAuditConfig } from '@francogp/auditor';
 
 export default defineAuditConfig({
   name: 'snmp-bridge',
-  auditorVersion: '10.24.8-build.20261221-063723',
+  auditorVersion: '10.24.11-build.20261221-183421',
   paths: {
     enabled: true,
     srcRoots: ['src'],
     testRoots: ['tests'],
-    e2eRoots: [],
+    e2eRoots: ['e2e'],
     integrationRoots: [],
     scriptsRoots: [],
     codeRoots: ['src'],
@@ -237,7 +237,7 @@ export default defineAuditConfig({
     },
     enforceTargets: true,
     enforceTemporalCoupling: false,
-    maxTargetPriority: 'medium',
+    maxTargetPriority: 'high',
     similarCode: {
       enabled: true,
       threshold: 0.95,
@@ -361,7 +361,16 @@ export default defineAuditConfig({
   },
   coverage: {
     enabled: true,
-    exemptGlobs: [],
+    exemptGlobs: [
+      {
+        glob: 'requirements.txt',
+        reason: 'Legacy Python reference dependency manifest retained during migration'
+      },
+      {
+        glob: 'tests/__init__.py',
+        reason: 'Legacy Python reference test package marker retained during migration'
+      }
+    ],
     acknowledgedDegradations: []
   },
   webPerformance: {

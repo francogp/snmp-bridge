@@ -1,0 +1,30 @@
+# Purpose
+
+Playwright end-to-end parity tests comparing the legacy `main` topology UI (`app/static/topology.html`) against the migrated TypeScript/Node.js 26 server and UI (`dist/server/` + `dist/ui/`).
+
+## Ownership
+
+QA and repository maintainers verifying visual, behavioral, and HTTP API parity prior to production cutover.
+
+## Local Contracts
+
+- Run tests strictly with Chromium via `npm run test:e2e`.
+- Keep tests deterministic using in-process fixture HTTP servers unless `PARITY_MAIN_URL` and `PARITY_TS_URL` are explicitly provided.
+- Never touch production `:8010` or mutate live device state during automated tests.
+
+## Key Files
+
+- [parity.spec.ts](parity.spec.ts) — Playwright parity suite comparing `main` and `migracion` UI controls, SVG graph, detail panels, history charts, prefs persistence, refresh endpoint, and API contracts.
+
+## Work Guidance
+
+- Add assertions whenever a new topology node type, badge, or HTTP route is introduced.
+- Keep fixture payloads representative of real homelab devices (router, WAN, switch, hub, NVR, camera, AP, Wi-Fi client).
+
+## Verification
+
+- `npm run test:e2e` — Execute Playwright E2E parity suite in Chromium.
+
+## Child DOX Index
+
+This is a leaf directory containing Playwright E2E specs directly; no nested child `AGENTS.md` files exist.

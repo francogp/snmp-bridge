@@ -21,3 +21,7 @@ compose*.yaml
 venv
 .vscode
 .idea
+
+node_modules
+scratch
+**/.npmrc

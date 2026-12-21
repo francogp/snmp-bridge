@@ -20,3 +20,21 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# Auditor tool caches (Added by @francogp/auditor)
+node_modules/
+scratch/
+*.log
+.claude/skills/
+.agents/skills/.gitignore
+.tsbuildinfo
+dist/
+.fallow
+.oxlintcache
+.stylelintcache
+.stylelintcache
+coverage/
+.vitest-cache
+test-results/
+dist/
+dev-dist/

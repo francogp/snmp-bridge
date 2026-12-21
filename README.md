@@ -32,7 +32,7 @@ services:
     pull_policy: always
     container_name: snmp-bridge
     restart: unless-stopped
-    user: "${PUID:-1000}:${PGID:-1000}"
+    user: '${PUID:-1000}:${PGID:-1000}'
     network_mode: host
     env_file:
       - .env
@@ -50,9 +50,9 @@ services:
       driver: json-file
       options:
         max-size: ${LOG_MAX_SIZE:-10m}
-        max-file: "${LOG_MAX_FILE:-3}"
+        max-file: '${LOG_MAX_FILE:-3}'
     healthcheck:
-      test: ["CMD", "python", "-m", "app.healthcheck"]
+      test: ['CMD', 'python', '-m', 'app.healthcheck']
       interval: ${HEALTHCHECK_INTERVAL:-30s}
       timeout: 5s
       retries: 3
@@ -132,7 +132,7 @@ Because `windows_exporter v0.32+` removed the legacy `thermalzone` collector, us
 
 ```yaml
 collectors:
-  enabled: "cpu,memory,logical_disk,net,os,system,performancecounter"
+  enabled: 'cpu,memory,logical_disk,net,os,system,performancecounter'
 collector:
   performancecounter:
     objects: |-
@@ -151,21 +151,21 @@ collector:
 
 ## Endpoints
 
-| Path | Auth | Description |
-| :--- | :--- | :--- |
-| `GET /health` | Public | Healthcheck + per-collector status/freshness (`online_count`/`total_count`) |
-| `GET /api/router` | `X-API-Key` | Primary router CPU, RAM, uptime, and interface rates |
-| `GET /api/routers` | `X-API-Key` | All auto-discovered routers |
-| `GET /api/switch` | `X-API-Key` | Primary switch ports, uplink flag, rates, and mapped devices |
-| `GET /api/switches` | `X-API-Key` | All auto-discovered switches |
-| `GET /api/wifi` | `X-API-Key` | EasyMesh APs, backhaul, and wireless clients |
-| `GET /api/nvr` | `X-API-Key` | Hikvision NVR status, HDD, and per-camera `online`/`dropped` state |
-| `GET /api/topology` | `X-API-Key` | Full auto-discovered topology JSON |
-| `GET /api/history?hours=24` | `X-API-Key` | 5-minute bucketed CPU & WAN/switch history from SQLite |
-| `GET /topology?embed=1` | `ALLOWED_CIDRS` | Interactive SVG topology + 24h charts UI |
-| `GET /topology/data` | `ALLOWED_CIDRS` | Topology snapshot with `ETag` / `304` support |
-| `POST /topology/refresh` | `ALLOWED_CIDRS` | Single-flight forced refresh (clears caches, refreshes `sysName`, `10s` cooldown) |
-| `GET /topology/history?hours=24` | `ALLOWED_CIDRS` | 24h chart series |
+| Path                             | Auth            | Description                                                                       |
+| :------------------------------- | :-------------- | :-------------------------------------------------------------------------------- |
+| `GET /health`                    | Public          | Healthcheck + per-collector status/freshness (`online_count`/`total_count`)       |
+| `GET /api/router`                | `X-API-Key`     | Primary router CPU, RAM, uptime, and interface rates                              |
+| `GET /api/routers`               | `X-API-Key`     | All auto-discovered routers                                                       |
+| `GET /api/switch`                | `X-API-Key`     | Primary switch ports, uplink flag, rates, and mapped devices                      |
+| `GET /api/switches`              | `X-API-Key`     | All auto-discovered switches                                                      |
+| `GET /api/wifi`                  | `X-API-Key`     | EasyMesh APs, backhaul, and wireless clients                                      |
+| `GET /api/nvr`                   | `X-API-Key`     | Hikvision NVR status, HDD, and per-camera `online`/`dropped` state                |
+| `GET /api/topology`              | `X-API-Key`     | Full auto-discovered topology JSON                                                |
+| `GET /api/history?hours=24`      | `X-API-Key`     | 5-minute bucketed CPU & WAN/switch history from SQLite                            |
+| `GET /topology?embed=1`          | `ALLOWED_CIDRS` | Interactive SVG topology + 24h charts UI                                          |
+| `GET /topology/data`             | `ALLOWED_CIDRS` | Topology snapshot with `ETag` / `304` support                                     |
+| `POST /topology/refresh`         | `ALLOWED_CIDRS` | Single-flight forced refresh (clears caches, refreshes `sysName`, `10s` cooldown) |
+| `GET /topology/history?hours=24` | `ALLOWED_CIDRS` | 24h chart series                                                                  |
 
 ## Security Notes
 

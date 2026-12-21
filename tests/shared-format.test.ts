@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vite-plus/test';
+
+import {
+  cleanDiskName,
+  fmtGb,
+  fmtUptime,
+  normalizeMac,
+  normName,
+  shortDiskLabel,
+  shortPortLabel,
+  signalQuality
+} from '../src/shared/format.ts';
+
+describe('shared/format', () => {
+  it('normalizes MAC addresses from common SNMP formats', () => {
+    expect(normalizeMac('aa:bb:cc:dd:ee:ff')).toBe('AA:BB:CC:DD:EE:FF');
+    expect(normalizeMac('Hex-STRING: 7c 61 66 43 70 ed')).toBe('7C:61:66:43:70:ED');
+    expect(normalizeMac('"a0-36-bc-ac-e5-1a"')).toBe('A0:36:BC:AC:E5:1A');
+    expect(normalizeMac('00:00:00:00:00:00')).toBeNull();
+    expect(normalizeMac('invalid')).toBeNull();
+    expect(normalizeMac(null)).toBeNull();
+  });
+
+  it('cleans disk names and produces short labels', () => {
+    expect(cleanDiskName('[Volume Data1, Pool 1]')).toBe('Volume Data1, Pool 1');
+    expect(cleanDiskName('  C:  ')).toBe('C:');
+    expect(shortDiskLabel('[Volume Data1, Pool 1]', true)).toBe('V1');
+    expect(shortDiskLabel('C:', true)).toBe('C:');
+    expect(shortDiskLabel('/', true)).toBe('/');
+    expect(shortDiskLabel('C:', false)).toBe('DSK');
+    expect(shortDiskLabel(null, true)).toBe('DSK');
+  });
+
+  it('shortens port labels cleanly', () => {
+    expect(shortPortLabel('Port 4 (Franco-PC)')).toBe('Port4');
+    expect(shortPortLabel('SFP 1 uplink')).toBe('SFP1');
+    expect(shortPortLabel('ether1-ISP1-franco')).toBe('ether1');
+    expect(shortPortLabel('LAN AP')).toBe('LAN');
+    expect(shortPortLabel('')).toBe('');
+  });
+
+  it('scores Wi-Fi signal quality using Option B thresholds', () => {
+    const good = signalQuality(-55);
+    expect(good.level).toBe('good');
+    expect(good.color).toBe('#22c55e');
+    expect(good.pct).toBeGreaterThan(50);
+
+    const fair = signalQuality(-72);
+    expect(fair.level).toBe('fair');
+    expect(fair.color).toBe('#f59e0b');
+
+    const weak = signalQuality(-86);
+    expect(weak.level).toBe('weak');
+    expect(weak.color).toBe('#ef4444');
+    expect(weak.pct).toBeGreaterThanOrEqual(8);
+  });
+
+  it('formats uptime, GB/TB, and normalized names', () => {
+    expect(fmtUptime(90061)).toBe('1d 1h');
+    expect(fmtUptime(3720)).toBe('1h 2m');
+    expect(fmtUptime(125)).toBe('2m');
+    expect(fmtUptime(null)).toBe('');
+
+    expect(fmtGb(1536)).toBe('1.5 TB');
+    expect(fmtGb(250.4)).toBe('250 GB');
+    expect(fmtGb(12.34)).toBe('12.3 GB');
+    expect(fmtGb(undefined)).toBe('-');
+
+    expect(normName('  Franco-PC ')).toBe('franco-pc');
+  });
+});

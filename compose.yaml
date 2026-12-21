@@ -4,7 +4,7 @@ services:
     pull_policy: always
     container_name: snmp-bridge
     restart: unless-stopped
-    user: "${PUID:-1000}:${PGID:-1000}"
+    user: '${PUID:-1000}:${PGID:-1000}'
     network_mode: host
     env_file:
       - .env
@@ -22,9 +22,9 @@ services:
       driver: json-file
       options:
         max-size: ${LOG_MAX_SIZE:-10m}
-        max-file: "${LOG_MAX_FILE:-3}"
+        max-file: '${LOG_MAX_FILE:-3}'
     healthcheck:
-      test: ["CMD", "python", "-m", "app.healthcheck"]
+      test: ['CMD', 'python', '-m', 'app.healthcheck']
       interval: ${HEALTHCHECK_INTERVAL:-30s}
       timeout: 5s
       retries: 3

@@ -1,0 +1,270 @@
+/**
+ * Shared domain types for snmp-bridge server, standalone UI, and IPDiff plugin.
+ */
+
+export type NodeStatus = 'up' | 'down' | 'stale' | 'arp';
+export type NodeZone = 'lan' | 'public';
+export type WifiBand = '2.4G' | '5G' | '6G' | 'wired' | 'backhaul' | 'unknown';
+export type HubKind = 'virtual_host' | 'multi_nic' | 'hub' | 'pending';
+
+export interface StorageVolume {
+  readonly name: string;
+  readonly total_gb: number;
+  readonly free_gb: number;
+  readonly used_pct: number;
+  readonly fs?: string;
+  readonly status?: string;
+}
+
+export interface HddDisk {
+  readonly id: string;
+  readonly model?: string;
+  readonly status?: string;
+  readonly temp_c?: number | null;
+  readonly smart_status?: string;
+  readonly capacity_mb?: number | null;
+  readonly free_mb?: number | null;
+  readonly power_on_hours?: number | null;
+  readonly power_on_days?: number | null;
+  readonly reallocated_sectors?: number | null;
+}
+
+export interface HddSummary {
+  readonly status?: string;
+  readonly temp_c?: number | null;
+  readonly disks?: readonly HddDisk[];
+}
+
+export interface InterfaceDetail {
+  readonly name: string;
+  readonly status: string;
+  readonly rx_mbps?: number | null;
+  readonly tx_mbps?: number | null;
+  readonly speed_mbps?: number | null;
+  readonly is_uplink?: boolean;
+}
+
+export interface SwitchPortDetail {
+  readonly port: string;
+  readonly display?: string;
+  readonly status: string;
+  readonly speed_mbps?: number | null;
+  readonly rx_mbps?: number | null;
+  readonly tx_mbps?: number | null;
+  readonly is_uplink?: boolean;
+}
+
+export interface ApPortDetail {
+  readonly port: string;
+  readonly status: string;
+  readonly speed_mbps?: number | null;
+  readonly duplex?: string | null;
+}
+
+export interface MloStatus {
+  readonly mlo_2g?: boolean;
+  readonly mlo_5g?: boolean;
+}
+
+export interface CameraDetail {
+  readonly id: string;
+  readonly label: string;
+  readonly name?: string;
+  readonly ip?: string | null;
+  readonly protocol?: string | null;
+  readonly port?: number | null;
+  readonly online: boolean;
+  readonly ever_online?: boolean;
+  readonly dropped?: boolean;
+}
+
+export interface HubClassification {
+  readonly kind?: HubKind;
+  readonly laa_count?: number;
+  readonly cluster_count?: number;
+  readonly vendors?: Readonly<Record<string, number>>;
+  readonly evidence?: readonly string[];
+  readonly notes?: string;
+}
+
+export interface BaseTopologyNode {
+  readonly id: string;
+  readonly name: string;
+  readonly ip?: string | null;
+  readonly all_ips?: readonly string[];
+  readonly mac?: string | null;
+  readonly vendor?: string | null;
+  readonly status?: NodeStatus;
+  readonly source?: string;
+  readonly zone?: NodeZone;
+  readonly real_name?: string | null;
+  readonly custom_name?: string | null;
+  readonly alias?: string | null;
+  readonly parent_tag?: string | null;
+  readonly model?: string | null;
+  readonly firmware_version?: string | null;
+  readonly sys_descr?: string | null;
+  readonly uptime_sec?: number | null;
+  readonly cpu_pct?: number | null;
+  readonly mem_used_pct?: number | null;
+  readonly memory_used_mb?: number | null;
+  readonly memory_avail_mb?: number | null;
+  readonly temp_c?: number | null;
+  readonly fan_rpm?: number | null;
+  readonly hdd_temp_c?: number | null;
+  readonly hdd?: HddSummary;
+  readonly storage?: readonly StorageVolume[];
+  readonly storage_used_pct?: number | null;
+}
+
+export interface WanNode extends BaseTopologyNode {
+  readonly type: 'wan';
+}
+
+export interface RouterNode extends BaseTopologyNode {
+  readonly type: 'router';
+  readonly details?: {
+    readonly interfaces?: readonly InterfaceDetail[];
+  };
+}
+
+export interface SwitchNode extends BaseTopologyNode {
+  readonly type: 'switch';
+  readonly ports_up?: number | null;
+  readonly ports_total?: number | null;
+  readonly details?: {
+    readonly ports?: readonly SwitchPortDetail[];
+  };
+}
+
+export interface HubNode extends BaseTopologyNode {
+  readonly type: 'hub';
+  readonly hub_kind?: HubKind;
+  readonly mac_count?: number;
+  readonly classification?: HubClassification;
+}
+
+export interface NvrNode extends BaseTopologyNode {
+  readonly type: 'nvr';
+  readonly cameras_online?: number | null;
+  readonly cameras_total?: number | null;
+  readonly cameras_dropped_count?: number | null;
+  readonly details?: {
+    readonly drives?: readonly HddDisk[];
+    readonly cameras?: readonly CameraDetail[];
+  };
+}
+
+export interface CameraNode extends BaseTopologyNode {
+  readonly type: 'camera';
+  readonly dropped?: boolean;
+  readonly ever_online?: boolean;
+}
+
+export interface ApNode extends BaseTopologyNode {
+  readonly type: 'ap';
+  readonly location?: string | null;
+  readonly role?: string | null;
+  readonly details?: {
+    readonly ports?: readonly ApPortDetail[];
+    readonly mlo?: MloStatus;
+  };
+}
+
+export interface WifiClientNode extends BaseTopologyNode {
+  readonly type: 'wifi_client';
+  readonly band?: WifiBand;
+  readonly rssi?: number | null;
+  readonly tx_rate_mbps?: number | null;
+  readonly rx_rate_mbps?: number | null;
+  readonly is_wired?: boolean;
+}
+
+export interface HostNode extends BaseTopologyNode {
+  readonly type: 'host';
+  readonly band?: WifiBand;
+  readonly rssi?: number | null;
+  readonly tx_rate_mbps?: number | null;
+  readonly rx_rate_mbps?: number | null;
+}
+
+export type TopologyNode =
+  | WanNode
+  | RouterNode
+  | SwitchNode
+  | HubNode
+  | NvrNode
+  | CameraNode
+  | ApNode
+  | WifiClientNode
+  | HostNode;
+
+export interface TopologyLink {
+  readonly source: string;
+  readonly target: string;
+  readonly status?: string;
+  readonly label?: string | null;
+  readonly band?: WifiBand;
+  readonly rssi?: number | null;
+  readonly rx_mbps?: number | null;
+  readonly tx_mbps?: number | null;
+}
+
+export interface CollectorStatus {
+  readonly online: boolean;
+  readonly stale?: boolean;
+  readonly status?: string;
+  readonly online_count?: number;
+  readonly total_count?: number;
+  readonly collected_at?: number | null;
+  readonly age_seconds?: number | null;
+  readonly topo_age_seconds?: number | null;
+  readonly error?: string | null;
+}
+
+export interface CollectorsMap {
+  readonly router?: CollectorStatus;
+  readonly switch?: CollectorStatus;
+  readonly wifi?: CollectorStatus;
+  readonly nvr?: CollectorStatus;
+}
+
+export interface TopologyPayload {
+  readonly nodes: readonly TopologyNode[];
+  readonly links: readonly TopologyLink[];
+  readonly collectors?: CollectorsMap;
+  readonly generated_at?: number;
+}
+
+export interface TopologyPrefs {
+  readonly expand_all_hosts: boolean;
+}
+
+export interface HistoryPoint {
+  readonly ts: number;
+  readonly cpu_pct_avg?: number | null;
+  readonly cpu_pct_max?: number | null;
+  readonly mem_used_pct_avg?: number | null;
+  readonly rx_mbps_avg?: number | null;
+  readonly tx_mbps_avg?: number | null;
+}
+
+export interface HistoryPayload {
+  readonly router?: readonly HistoryPoint[];
+  readonly devices?: Readonly<Record<string, readonly HistoryPoint[]>>;
+  readonly wans?: Readonly<Record<string, readonly HistoryPoint[]>>;
+  readonly switch_ports?: Readonly<Record<string, readonly HistoryPoint[]>>;
+}
+
+export interface NodeOverride {
+  readonly id: string;
+  readonly custom_name?: string | null;
+  readonly notes?: string | null;
+  readonly updated_at?: number;
+}
+
+export interface HealthPayload {
+  readonly status: 'ok' | 'degraded';
+  readonly db_ok: boolean;
+  readonly collectors: CollectorsMap;
+}

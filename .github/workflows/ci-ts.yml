@@ -1,0 +1,29 @@
+name: ci-ts
+
+on:
+  push:
+    branches: [migracion]
+  pull_request:
+    branches: [migracion, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+      - run: npm ci --allow-git=all
+      - run: npm run build:ui
+      - run: npm run build:plugin
+      - run: npm run build:server
+      - run: npm test
+      - run: npm run auditor:full
+        continue-on-error: true
+      - name: Docker build verification
+        run: docker build -t snmp-bridge:migracion-ci .

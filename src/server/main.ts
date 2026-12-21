@@ -8,8 +8,9 @@ import { extname, join, resolve } from 'node:path';
 
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
 import { MetricsDB } from './db.ts';
-import { BridgeState, type TplinkClientLike } from './poller.ts';
+import { BridgeState } from './poller.ts';
 import { SnmpClient } from './snmpClient.ts';
+import { TplinkClient } from './tplinkClient.ts';
 
 const MAX_BODY_BYTES = 65_536;
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
@@ -232,22 +233,11 @@ export function createAppServer(settings: Settings, state: BridgeState): Server 
   });
 }
 
-function createNoopTplinkClient(): TplinkClientLike {
-  return {
-    async poll() {
-      return { aps: [], clients: [], stale: false, error: null, last_ok_ts: null };
-    },
-    shutdown() {
-      // No-op until Milestone 3 TP-Link native client is wired
-    }
-  };
-}
-
 export async function startServer(): Promise<void> {
   const settings = loadSettings();
   const db = new MetricsDB(settings.dbPath, settings.retentionDays);
   const snmp = new SnmpClient(settings);
-  const tplink = createNoopTplinkClient();
+  const tplink = new TplinkClient(settings);
   const state = new BridgeState(settings, db, snmp, tplink);
 
   db.open();

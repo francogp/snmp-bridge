@@ -1136,6 +1136,7 @@
       const tx = b.x;
       const ty = b.y - tgtH / 2;
       let pathD;
+      const TRUNK_OFFSET_Y = 28;
       if (isPublicLink && b.lateralPublic) {
         const rxStart = a.x + srcW / 2;
         const ryStart = a.y;
@@ -1151,7 +1152,7 @@
         }
       } else if ((tgtType === "host" || tgtType === "camera" || tgtType === "wifi_client") && b.railX != null) {
         // Option A: vertical side-rail bus per column -> horizontal branch into host left edge (zero card crossings)
-        const busY = sy + 28;
+        const busY = sy + TRUNK_OFFSET_Y;
         const railX = b.railX;
         const cardLeftX = b.x - tgtW / 2;
         const endY = b.y;
@@ -1167,9 +1168,9 @@
       } else if (Math.abs(sx - tx) < 4 || sy >= ty) {
         pathD = `M ${a.x},${a.y} L ${b.x},${b.y}`;
       } else {
-        // Rounded orthogonal step connector (prevents diagonal spaghetti across subtrees)
-        const midY = sy + Math.max(20, (ty - sy) * 0.45);
-        const r = Math.min(10, Math.abs(tx - sx) / 2, Math.abs(midY - sy) / 2, Math.abs(ty - midY) / 2);
+        // Rounded orthogonal step sharing the exact same trunkY as host rails (guarantees zero crossings)
+        const midY = sy + TRUNK_OFFSET_Y;
+        const r = Math.min(8, Math.abs(tx - sx) / 2, Math.abs(midY - sy) / 2, Math.abs(ty - midY) / 2);
         const dir = tx > sx ? 1 : -1;
         pathD = `M ${sx},${sy} V ${midY - r} Q ${sx},${midY} ${sx + dir * r},${midY} H ${tx - dir * r} Q ${tx},${midY} ${tx},${midY + r} V ${ty}`;
       }

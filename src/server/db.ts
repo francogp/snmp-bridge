@@ -1,0 +1,499 @@
+/**
+ * SQLite metrics, camera history, node overrides, OUI cache, and UI metadata store.
+ * Uses native Node.js 26 `node:sqlite` (`Database` — no deprecated `*Sync` aliases).
+ */
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { Database } from 'node:sqlite';
+
+const SECONDS_PER_DAY = 86400;
+const SECONDS_PER_HOUR = 3600;
+const HISTORY_BUCKET_SECONDS = 300;
+const BUSY_TIMEOUT_MS = 5000;
+
+export type InterfaceSampleRow = readonly [
+  ts: number,
+  device: string,
+  ifName: string,
+  status: string,
+  speedMbps: number | null,
+  rxMbps: number | null,
+  txMbps: number | null
+];
+
+export interface CameraStateInput {
+  readonly id: string | number;
+  readonly name?: string | null;
+  readonly online?: boolean;
+}
+
+export interface CameraHistoryEntry {
+  readonly name: string | null;
+  readonly ever_online: boolean;
+  readonly last_online_ts: number | null;
+}
+
+export interface NodeOverride {
+  readonly node_id: string;
+  readonly display_name: string | null;
+  readonly node_kind: string | null;
+  readonly notes: string | null;
+  readonly updated_at: number;
+}
+
+export interface HistorySampleRouter {
+  readonly ts: number;
+  readonly cpu_pct_avg: number | null;
+  readonly cpu_pct_max: number | null;
+  readonly mem_used_pct_avg: number | null;
+}
+
+export interface HistorySampleWan {
+  readonly ts: number;
+  readonly rx_mbps_avg: number | null;
+  readonly tx_mbps_avg: number | null;
+  readonly rx_mbps_max: number | null;
+  readonly tx_mbps_max: number | null;
+}
+
+export interface HistorySamplePort {
+  readonly ts: number;
+  readonly rx_mbps_avg: number | null;
+  readonly tx_mbps_avg: number | null;
+}
+
+export interface DbHistoryPayload {
+  readonly bucket_seconds: number;
+  readonly hours: number;
+  readonly router: HistorySampleRouter[];
+  readonly wans: Map<string, HistorySampleWan[]>;
+  readonly devices: Map<string, HistorySampleRouter[]>;
+  readonly switch_ports: Map<string, HistorySamplePort[]>;
+}
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS router_samples (
+  ts INTEGER PRIMARY KEY,
+  cpu_pct REAL,
+  mem_used_pct REAL,
+  uptime_sec INTEGER
+);
+CREATE TABLE IF NOT EXISTS interface_samples (
+  ts INTEGER NOT NULL,
+  device TEXT NOT NULL,
+  if_name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  speed_mbps REAL,
+  rx_mbps REAL,
+  tx_mbps REAL,
+  PRIMARY KEY (device, if_name, ts)
+);
+CREATE INDEX IF NOT EXISTS idx_if_ts ON interface_samples(ts);
+CREATE TABLE IF NOT EXISTS nvr_camera_state (
+  camera_id TEXT PRIMARY KEY,
+  name TEXT,
+  ever_online INTEGER NOT NULL DEFAULT 0,
+  last_online_ts INTEGER
+);
+CREATE TABLE IF NOT EXISTS device_samples (
+  ts INTEGER NOT NULL,
+  device TEXT NOT NULL,
+  cpu_pct REAL,
+  mem_used_pct REAL,
+  uptime_sec INTEGER,
+  PRIMARY KEY (device, ts)
+);
+CREATE INDEX IF NOT EXISTS idx_dev_ts ON device_samples(ts);
+CREATE TABLE IF NOT EXISTS node_overrides (
+  node_id TEXT PRIMARY KEY,
+  display_name TEXT,
+  node_kind TEXT,
+  notes TEXT,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oui_cache (
+  prefix TEXT PRIMARY KEY,
+  vendor TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
+function numOrNull(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function strOrNull(v: unknown): string | null {
+  return typeof v === 'string' ? v : null;
+}
+
+export class MetricsDB {
+  public readonly dbPath: string;
+  public readonly retentionDays: number;
+  private conn: Database | null = null;
+
+  public constructor(dbPath: string, retentionDays: number) {
+    this.dbPath = dbPath;
+    this.retentionDays = retentionDays;
+  }
+
+  public open(): void {
+    const dir = dirname(this.dbPath);
+    if (dir && dir !== '.') {
+      mkdirSync(dir, { recursive: true });
+    }
+    const db = new Database(this.dbPath, { timeout: BUSY_TIMEOUT_MS });
+    db.exec('PRAGMA journal_mode=WAL;');
+    db.exec(`PRAGMA busy_timeout=${String(BUSY_TIMEOUT_MS)};`);
+    db.exec('PRAGMA synchronous=NORMAL;');
+    db.exec(SCHEMA_SQL);
+    this.conn = db;
+  }
+
+  public close(): void {
+    if (this.conn) {
+      this.conn.close();
+      this.conn = null;
+    }
+  }
+
+  public ping(): boolean {
+    if (!this.conn) return false;
+    try {
+      this.conn.prepare('SELECT 1').get();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public writeRouterSample(
+    ts: number,
+    cpuPct: number | null,
+    memUsedPct: number | null,
+    uptimeSec: number | null
+  ): void {
+    const db = this.requireConn();
+    db.prepare(
+      'INSERT OR REPLACE INTO router_samples (ts, cpu_pct, mem_used_pct, uptime_sec) VALUES (?, ?, ?, ?)'
+    ).run(ts, cpuPct, memUsedPct, uptimeSec);
+  }
+
+  public writeInterfaceSamples(rows: readonly InterfaceSampleRow[]): void {
+    if (!rows.length) return;
+    const db = this.requireConn();
+    const stmt = db.prepare(
+      `INSERT OR REPLACE INTO interface_samples
+         (ts, device, if_name, status, speed_mbps, rx_mbps, tx_mbps)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const r of rows) {
+        stmt.run(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public writeDeviceSample(
+    ts: number,
+    device: string,
+    cpuPct: number | null,
+    memUsedPct: number | null,
+    uptimeSec: number | null
+  ): void {
+    const db = this.requireConn();
+    db.prepare(
+      'INSERT OR REPLACE INTO device_samples (ts, device, cpu_pct, mem_used_pct, uptime_sec) VALUES (?, ?, ?, ?, ?)'
+    ).run(ts, device, cpuPct, memUsedPct, uptimeSec);
+  }
+
+  public cleanupOld(nowSec: number = Math.floor(Date.now() / 1000)): number {
+    const db = this.requireConn();
+    const cutoff = nowSec - this.retentionDays * SECONDS_PER_DAY;
+    const r1 = db.prepare('DELETE FROM router_samples WHERE ts < ?').run(cutoff);
+    const r2 = db.prepare('DELETE FROM interface_samples WHERE ts < ?').run(cutoff);
+    const r3 = db.prepare('DELETE FROM device_samples WHERE ts < ?').run(cutoff);
+    return Number(r1.changes) + Number(r2.changes) + Number(r3.changes);
+  }
+
+  public updateAndGetCameraHistory(
+    ts: number,
+    cameras: readonly CameraStateInput[]
+  ): Map<string, CameraHistoryEntry> {
+    const out = new Map<string, CameraHistoryEntry>();
+    if (!cameras.length) return out;
+    const db = this.requireConn();
+    const upsert = db.prepare(
+      `INSERT INTO nvr_camera_state (camera_id, name, ever_online, last_online_ts)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(camera_id) DO UPDATE SET
+         name = excluded.name,
+         ever_online = MAX(nvr_camera_state.ever_online, excluded.ever_online),
+         last_online_ts = COALESCE(excluded.last_online_ts, nvr_camera_state.last_online_ts)`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const cam of cameras) {
+        const online = Boolean(cam.online);
+        upsert.run(String(cam.id), cam.name ?? null, online ? 1 : 0, online ? ts : null);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    const rows = db
+      .prepare('SELECT camera_id, name, ever_online, last_online_ts FROM nvr_camera_state')
+      .all() as Array<Record<string, unknown>>;
+    for (const r of rows) {
+      const id = String(r.camera_id ?? '');
+      out.set(id, {
+        name: strOrNull(r.name),
+        ever_online: Boolean(r.ever_online),
+        last_online_ts: numOrNull(r.last_online_ts)
+      });
+    }
+    return out;
+  }
+
+  public getHistory(
+    hours: number,
+    wanIfaces: readonly string[],
+    routerDevice = 'router',
+    switchDevice = 'switch',
+    nowSec: number = Math.floor(Date.now() / 1000)
+  ): DbHistoryPayload {
+    const db = this.requireConn();
+    const since = nowSec - hours * SECONDS_PER_HOUR;
+
+    const routerRows = db
+      .prepare(
+        `SELECT (ts / ?) * ? AS bts,
+                ROUND(AVG(cpu_pct), 2) AS cpu_pct_avg,
+                ROUND(MAX(cpu_pct), 2) AS cpu_pct_max,
+                ROUND(AVG(mem_used_pct), 2) AS mem_used_pct_avg
+         FROM router_samples
+         WHERE ts >= ?
+         GROUP BY bts
+         ORDER BY bts ASC`
+      )
+      .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, since) as Array<Record<string, unknown>>;
+
+    const router: HistorySampleRouter[] = routerRows.map((r) => ({
+      ts: Number(r.bts ?? 0),
+      cpu_pct_avg: numOrNull(r.cpu_pct_avg),
+      cpu_pct_max: numOrNull(r.cpu_pct_max),
+      mem_used_pct_avg: numOrNull(r.mem_used_pct_avg)
+    }));
+
+    const wanStmt = db.prepare(
+      `SELECT (ts / ?) * ? AS bts,
+              ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
+              ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg,
+              ROUND(MAX(rx_mbps), 2) AS rx_mbps_max,
+              ROUND(MAX(tx_mbps), 2) AS tx_mbps_max
+       FROM interface_samples
+       WHERE device = ? AND if_name = ? AND ts >= ?
+       GROUP BY bts
+       ORDER BY bts ASC`
+    );
+    const wans = new Map<string, HistorySampleWan[]>();
+    for (const ifName of wanIfaces) {
+      const rows = wanStmt.all(
+        HISTORY_BUCKET_SECONDS,
+        HISTORY_BUCKET_SECONDS,
+        routerDevice,
+        ifName,
+        since
+      ) as Array<Record<string, unknown>>;
+      wans.set(
+        ifName,
+        rows.map((r) => ({
+          ts: Number(r.bts ?? 0),
+          rx_mbps_avg: numOrNull(r.rx_mbps_avg),
+          tx_mbps_avg: numOrNull(r.tx_mbps_avg),
+          rx_mbps_max: numOrNull(r.rx_mbps_max),
+          tx_mbps_max: numOrNull(r.tx_mbps_max)
+        }))
+      );
+    }
+
+    const devRows = db
+      .prepare(
+        `SELECT device,
+                (ts / ?) * ? AS bts,
+                ROUND(AVG(cpu_pct), 2) AS cpu_pct_avg,
+                ROUND(MAX(cpu_pct), 2) AS cpu_pct_max,
+                ROUND(AVG(mem_used_pct), 2) AS mem_used_pct_avg
+         FROM device_samples
+         WHERE ts >= ?
+         GROUP BY device, bts
+         ORDER BY device ASC, bts ASC`
+      )
+      .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, since) as Array<Record<string, unknown>>;
+    const devices = new Map<string, HistorySampleRouter[]>();
+    for (const r of devRows) {
+      const dev = String(r.device ?? '');
+      const list = devices.get(dev) ?? [];
+      list.push({
+        ts: Number(r.bts ?? 0),
+        cpu_pct_avg: numOrNull(r.cpu_pct_avg),
+        cpu_pct_max: numOrNull(r.cpu_pct_max),
+        mem_used_pct_avg: numOrNull(r.mem_used_pct_avg)
+      });
+      devices.set(dev, list);
+    }
+
+    const swRows = db
+      .prepare(
+        `SELECT if_name,
+                (ts / ?) * ? AS bts,
+                ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
+                ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg
+         FROM interface_samples
+         WHERE device = ? AND ts >= ?
+         GROUP BY if_name, bts
+         ORDER BY if_name ASC, bts ASC`
+      )
+      .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, switchDevice, since) as Array<
+      Record<string, unknown>
+    >;
+    const switchPorts = new Map<string, HistorySamplePort[]>();
+    for (const r of swRows) {
+      const ifName = String(r.if_name ?? '');
+      const list = switchPorts.get(ifName) ?? [];
+      list.push({
+        ts: Number(r.bts ?? 0),
+        rx_mbps_avg: numOrNull(r.rx_mbps_avg),
+        tx_mbps_avg: numOrNull(r.tx_mbps_avg)
+      });
+      switchPorts.set(ifName, list);
+    }
+
+    return {
+      bucket_seconds: HISTORY_BUCKET_SECONDS,
+      hours,
+      router,
+      wans,
+      devices,
+      switch_ports: switchPorts
+    };
+  }
+
+  public getNodeOverrides(): Map<string, NodeOverride> {
+    const db = this.requireConn();
+    const rows = db
+      .prepare('SELECT node_id, display_name, node_kind, notes, updated_at FROM node_overrides')
+      .all() as Array<Record<string, unknown>>;
+    const out = new Map<string, NodeOverride>();
+    for (const r of rows) {
+      const nodeId = String(r.node_id ?? '');
+      out.set(nodeId, {
+        node_id: nodeId,
+        display_name: strOrNull(r.display_name),
+        node_kind: strOrNull(r.node_kind),
+        notes: strOrNull(r.notes),
+        updated_at: Number(r.updated_at ?? 0)
+      });
+    }
+    return out;
+  }
+
+  public upsertNodeOverride(
+    nodeId: string,
+    displayName: string | null = null,
+    nodeKind: string | null = null,
+    notes: string | null = null,
+    updatedAt: number = Math.floor(Date.now() / 1000)
+  ): NodeOverride {
+    const db = this.requireConn();
+    db.prepare(
+      `INSERT INTO node_overrides (node_id, display_name, node_kind, notes, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         display_name = excluded.display_name,
+         node_kind = excluded.node_kind,
+         notes = excluded.notes,
+         updated_at = excluded.updated_at`
+    ).run(nodeId, displayName, nodeKind, notes, updatedAt);
+    return {
+      node_id: nodeId,
+      display_name: displayName,
+      node_kind: nodeKind,
+      notes,
+      updated_at: updatedAt
+    };
+  }
+
+  public deleteNodeOverride(nodeId: string): boolean {
+    const db = this.requireConn();
+    const res = db.prepare('DELETE FROM node_overrides WHERE node_id = ?').run(nodeId);
+    return Number(res.changes) > 0;
+  }
+
+  public getOuiCache(): { entries: Map<string, string>; updatedAt: number | null } {
+    const db = this.requireConn();
+    const rows = db.prepare('SELECT prefix, vendor FROM oui_cache').all() as Array<
+      Record<string, unknown>
+    >;
+    const entries = new Map<string, string>();
+    for (const r of rows) {
+      entries.set(String(r.prefix ?? ''), String(r.vendor ?? ''));
+    }
+    const meta = this.getMeta('oui_updated_at');
+    const updatedAt = meta && /^\d+$/.test(meta) ? Number.parseInt(meta, 10) : null;
+    return { entries, updatedAt };
+  }
+
+  public replaceOuiCache(entries: ReadonlyMap<string, string>, updatedAt: number): void {
+    if (!entries.size) return;
+    const db = this.requireConn();
+    const insert = db.prepare('INSERT INTO oui_cache (prefix, vendor) VALUES (?, ?)');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec('DELETE FROM oui_cache');
+      for (const [prefix, vendor] of entries) {
+        insert.run(prefix, vendor);
+      }
+      db.prepare(
+        `INSERT INTO meta (key, value) VALUES ('oui_updated_at', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      ).run(String(updatedAt));
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public getMeta(key: string, defaultValue: string | null = null): string | null {
+    const db = this.requireConn();
+    const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row || row.value === null || row.value === undefined) return defaultValue;
+    return String(row.value);
+  }
+
+  public setMeta(key: string, value: string): void {
+    const db = this.requireConn();
+    db.prepare(
+      `INSERT INTO meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).run(key, value);
+  }
+
+  private requireConn(): Database {
+    if (!this.conn) {
+      throw new Error('MetricsDB is not open');
+    }
+    return this.conn;
+  }
+}

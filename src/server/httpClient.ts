@@ -1,0 +1,209 @@
+/**
+ * Per-client undici HTTP helpers with isolated TLS configuration.
+ * Never sets NODE_TLS_REJECT_UNAUTHORIZED=0 globally.
+ */
+import { createHash } from 'node:crypto';
+
+import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from 'undici';
+
+export interface HttpClientOptions {
+  readonly verifyTls: boolean;
+  readonly timeoutMs: number;
+  readonly maxBytes?: number;
+}
+
+const DEFAULT_MAX_BYTES = 2_097_152;
+const DEFAULT_CONNECT_TIMEOUT_MS = 3000;
+
+export function createClientDispatcher(verifyTls: boolean, timeoutMs: number): Agent | undefined {
+  if (verifyTls) return undefined;
+  return new Agent({
+    connect: {
+      rejectUnauthorized: false,
+      timeout: Math.min(timeoutMs, DEFAULT_CONNECT_TIMEOUT_MS)
+    }
+  });
+}
+
+export async function readBoundedText(resp: UndiciResponse, maxBytes: number): Promise<string> {
+  const reader = resp.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error(`Response exceeds MAX_RESPONSE_BYTES (${String(maxBytes)})`);
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+}
+
+export async function httpGetText(
+  url: string,
+  options: HttpClientOptions,
+  headers: Record<string, string> = {}
+): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
+  const dispatcher = createClientDispatcher(options.verifyTls, options.timeoutMs);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  try {
+    const resp = await undiciFetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      headers,
+      signal: controller.signal,
+      ...(dispatcher ? { dispatcher } : {})
+    });
+    const text = await readBoundedText(resp, options.maxBytes ?? DEFAULT_MAX_BYTES);
+    return { status: resp.status, text, headers: resp.headers };
+  } finally {
+    clearTimeout(timer);
+    if (dispatcher) {
+      await dispatcher.close();
+    }
+  }
+}
+
+function md5Hex(input: string): string {
+  return createHash('md5').update(input, 'utf8').digest('hex');
+}
+
+function parseDigestChallenge(header: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const body = header.replace(/^Digest\s+/i, '');
+  const re = /([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^,\s]+))/g;
+  for (let m = re.exec(body); m !== null; m = re.exec(body)) {
+    const key = m[1]?.toLowerCase();
+    const val = m[2] ?? m[3] ?? '';
+    if (key) out.set(key, val);
+  }
+  return out;
+}
+
+export function buildDigestAuthHeader(
+  challengeHeader: string,
+  username: string,
+  password: string,
+  method: string,
+  uri: string
+): string {
+  const params = parseDigestChallenge(challengeHeader);
+  const realm = params.get('realm') ?? '';
+  const nonce = params.get('nonce') ?? '';
+  const qop = (params.get('qop') ?? '').split(',')[0]?.trim() ?? '';
+  const opaque = params.get('opaque');
+  const ha1 = md5Hex(`${username}:${realm}:${password}`);
+  const ha2 = md5Hex(`${method}:${uri}`);
+  const nc = '00000001';
+  const cnonce = md5Hex(`${username}:${nonce}:${String(Date.now())}`).slice(0, 16);
+  const responseHash = qop
+    ? md5Hex(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`)
+    : md5Hex(`${ha1}:${nonce}:${ha2}`);
+  const parts = [
+    `username="${username}"`,
+    `realm="${realm}"`,
+    `nonce="${nonce}"`,
+    `uri="${uri}"`,
+    `response="${responseHash}"`
+  ];
+  if (qop) {
+    parts.push(`qop=${qop}`, `nc=${nc}`, `cnonce="${cnonce}"`);
+  }
+  if (opaque) {
+    parts.push(`opaque="${opaque}"`);
+  }
+  return `Digest ${parts.join(', ')}`;
+}
+
+export class DigestHttpSession {
+  private readonly dispatcher: Agent | undefined;
+  private cachedChallenge: string | null = null;
+  private readonly username: string;
+  private readonly password: string;
+  private readonly timeoutMs: number;
+
+  public constructor(username: string, password: string, verifyTls: boolean, timeoutMs: number) {
+    this.username = username;
+    this.password = password;
+    this.timeoutMs = timeoutMs;
+    this.dispatcher = createClientDispatcher(verifyTls, timeoutMs);
+  }
+
+  public async getText(url: string): Promise<string> {
+    const parsed = new URL(url);
+    const uri = `${parsed.pathname}${parsed.search}`;
+    const firstHeaders: Record<string, string> = {};
+    if (this.cachedChallenge) {
+      firstHeaders.authorization = buildDigestAuthHeader(
+        this.cachedChallenge,
+        this.username,
+        this.password,
+        'GET',
+        uri
+      );
+    }
+    const first = await this.rawGet(url, firstHeaders);
+    if (first.status !== 401) {
+      if (first.status < 200 || first.status >= 300) {
+        throw new Error(`HTTP ${String(first.status)} for ${parsed.pathname}`);
+      }
+      return first.text;
+    }
+    const wwwAuth = first.headers.get('www-authenticate');
+    if (!wwwAuth || !wwwAuth.toLowerCase().startsWith('digest')) {
+      throw new Error(`HTTP 401 without Digest challenge for ${parsed.pathname}`);
+    }
+    this.cachedChallenge = wwwAuth;
+    const authHeader = buildDigestAuthHeader(
+      wwwAuth,
+      this.username,
+      this.password,
+      'GET',
+      uri
+    );
+    const second = await this.rawGet(url, { authorization: authHeader });
+    if (second.status < 200 || second.status >= 300) {
+      throw new Error(`HTTP ${String(second.status)} for ${parsed.pathname}`);
+    }
+    return second.text;
+  }
+
+  public async close(): Promise<void> {
+    if (this.dispatcher) {
+      await this.dispatcher.close();
+    }
+  }
+
+  private async rawGet(
+    url: string,
+    headers: Record<string, string>
+  ): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const resp = await undiciFetch(url, {
+        method: 'GET',
+        redirect: 'manual',
+        headers,
+        signal: controller.signal,
+        ...(this.dispatcher ? { dispatcher: this.dispatcher } : {})
+      });
+      const text = await readBoundedText(resp, DEFAULT_MAX_BYTES);
+      return { status: resp.status, text, headers: resp.headers };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}

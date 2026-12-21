@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import hmac
 import ipaddress
 import logging
@@ -89,6 +90,16 @@ async def api_switch() -> dict[str, Any]:
     return state.get_switch_payload()
 
 
+@app.get("/api/routers", dependencies=[Depends(require_api_key)])
+async def api_routers() -> dict[str, Any]:
+    return state.get_routers_payload()
+
+
+@app.get("/api/switches", dependencies=[Depends(require_api_key)])
+async def api_switches() -> dict[str, Any]:
+    return state.get_switches_payload()
+
+
 @app.get("/api/wifi", dependencies=[Depends(require_api_key)])
 async def api_wifi() -> dict[str, Any]:
     return state.get_wifi_payload()
@@ -104,20 +115,30 @@ async def api_topology() -> dict[str, Any]:
     return state.get_topology_payload()
 
 
+def _format_history_payload(hist: dict[str, Any]) -> dict[str, Any]:
+    labels = state.get_switch_port_labels()
+    raw_ports = hist.get("switch_ports", {})
+    if labels:
+        hist["switch_ports"] = {labels[k]: v for k, v in raw_ports.items() if k in labels}
+    else:
+        hist["switch_ports"] = raw_ports
+    hist["switch_name"] = state.switch_live_name or state.s.switch_name
+    return hist
+
+
 @app.get("/api/history", dependencies=[Depends(require_api_key)])
 async def api_history(hours: int = Query(default=24, ge=1, le=settings.retention_days * 24)) -> dict[str, Any]:
     hist = await db.get_history(hours, state.detected_wan_ifaces())
-    labels = state.get_switch_port_labels()
-    hist["switch_ports"] = {labels.get(k, k): v for k, v in hist.get("switch_ports", {}).items()}
-    return hist
+    return _format_history_payload(hist)
 
 
 @app.get("/topology", response_class=HTMLResponse, dependencies=[Depends(require_lan_cidr)])
 async def topology_page() -> HTMLResponse:
     with open(STATIC_HTML_PATH, "r", encoding="utf-8") as f:
-        html = f.read()
-    html = html.replace("__UI_REFRESH_SECONDS__", str(settings.topology_ui_refresh))
-    return HTMLResponse(content=html)
+        page_html = f.read()
+    page_html = page_html.replace("__UI_REFRESH_SECONDS__", str(settings.topology_ui_refresh))
+    page_html = page_html.replace("__SITE_NAME__", html.escape(settings.site_name, quote=True))
+    return HTMLResponse(content=page_html)
 
 
 @app.get("/topology/data", dependencies=[Depends(require_lan_cidr)])
@@ -138,6 +159,4 @@ async def topology_refresh() -> JSONResponse:
 @app.get("/topology/history", dependencies=[Depends(require_lan_cidr)])
 async def topology_history(hours: int = Query(default=24, ge=1, le=settings.retention_days * 24)) -> dict[str, Any]:
     hist = await db.get_history(hours, state.detected_wan_ifaces())
-    labels = state.get_switch_port_labels()
-    hist["switch_ports"] = {labels.get(k, k): v for k, v in hist.get("switch_ports", {}).items()}
-    return hist
+    return _format_history_payload(hist)

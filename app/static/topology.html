@@ -3,9 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Topologia de Red - Homelab</title>
+<meta name="color-scheme" content="dark">
+<title>Topología de Red - __SITE_NAME__</title>
 <style>
   :root {
+    color-scheme: dark;
     --bg: #18181b;
     --panel: #232329;
     --border: #32323b;
@@ -17,6 +19,21 @@
     --amber: #f59e0b;
     --purple: #a855f7;
     --gray: #52525b;
+    --scrollbar-thumb: #6b6b76;
+    --scrollbar-track: #18181b;
+    accent-color: var(--blue);
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+  ::selection { background: rgba(59, 130, 246, 0.35); color: #fff; }
+  button:focus-visible, .dp-close:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #hist-view, #detail-panel {
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+  @supports not (scrollbar-color: auto) {
+    #hist-view, #detail-panel { scrollbar-width: auto; }
+    #hist-view::-webkit-scrollbar, #detail-panel::-webkit-scrollbar { width: 12px; height: 12px; }
+    #hist-view::-webkit-scrollbar-thumb, #detail-panel::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); }
+    #hist-view::-webkit-scrollbar-track, #detail-panel::-webkit-scrollbar-track { background: var(--scrollbar-track); }
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -63,8 +80,8 @@
   main { flex: 1; position: relative; overflow: hidden; }
   #topo-view, #hist-view { width: 100%; height: 100%; }
   #hist-view { display: none; padding: 14px; overflow-y: auto; }
-  svg { width: 100%; height: 100%; display: block; cursor: grab; }
-  svg:active { cursor: grabbing; }
+  svg { width: 100%; height: 100%; display: block; cursor: default; user-select: none; -webkit-user-select: none; touch-action: none; }
+  svg text { pointer-events: none; user-select: none; -webkit-user-select: none; }
   #tooltip {
     position: fixed;
     pointer-events: none;
@@ -142,11 +159,12 @@
 <body>
 <header>
   <div class="header-left">
-    <button class="btn" id="btn-refresh" title="Forzar actualización de todos los equipos">↻ Refrescar</button>
-    <div class="title-wrap">Topologia de Red (SNMP + EasyMesh)</div>
+    <button class="btn" id="btn-refresh" type="button" title="Forzar actualización de todos los equipos">↻ Refrescar</button>
+    <button class="btn" id="btn-fit" type="button" title="Centrar y ajustar el zoom para ver toda la topología">⌖ Centrar todo</button>
+    <div class="title-wrap">Topología de Red - __SITE_NAME__</div>
     <div class="tabs">
-      <button class="btn active" id="tab-topo">Topologia</button>
-      <button class="btn" id="tab-hist">Historico 24h</button>
+      <button class="btn active" id="tab-topo" type="button" aria-pressed="true">Topologia</button>
+      <button class="btn" id="tab-hist" type="button" aria-pressed="false">Historico 24h</button>
     </div>
   </div>
   <div class="status-row" id="status-bar"></div>
@@ -157,6 +175,7 @@
       <div class="lg-item"><span class="lg-swatch" style="border-color:#0ea5e9"></span>WAN / ISP</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#2563eb"></span>Router</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#7c3aed"></span>Switch</div>
+      <div class="lg-item"><span class="lg-swatch dashed" style="border-color:#f59e0b"></span>Switch no administrable / Multi-MAC</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#06b6d4"></span>NVR</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#d97706"></span>AP EasyMesh</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#16a34a"></span>Cableado / Activo</div>
@@ -194,30 +213,97 @@
   let vb = { x: 0, y: 0, w: 1320, h: 760 };
   let dragging = null;
 
+  let vbRaf = null;
   function applyVb() {
-    graph.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+    if (vbRaf !== null) return;
+    vbRaf = requestAnimationFrame(() => {
+      vbRaf = null;
+      graph.setAttribute("viewBox", `${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}`);
+    });
+  }
+  function screenToSvg(clientX, clientY) {
+    const ctm = graph.getScreenCTM();
+    if (!ctm) {
+      const r = graph.getBoundingClientRect();
+      return { x: vb.x + (clientX - r.left) * (vb.w / r.width), y: vb.y + (clientY - r.top) * (vb.h / r.height) };
+    }
+    const inv = ctm.inverse();
+    return {
+      x: clientX * inv.a + clientY * inv.c + inv.e,
+      y: clientX * inv.b + clientY * inv.d + inv.f,
+    };
   }
   graph.addEventListener("wheel", (e) => {
     e.preventDefault();
+    tooltip.style.display = "none";
     userMoved = true;
-    const scale = e.deltaY > 0 ? 1.12 : 0.89;
-    vb.w = Math.min(3600, Math.max(360, vb.w * scale));
-    vb.h = Math.min(2400, Math.max(220, vb.h * scale));
+    // Trackpad horizontal/vertical pan or Shift+wheel pans smoothly
+    if (e.shiftKey || (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 2)) {
+      const rect = graph.getBoundingClientRect();
+      const dx = (e.shiftKey && Math.abs(e.deltaX) < 1 ? e.deltaY : e.deltaX) * (vb.w / Math.max(1, rect.width));
+      const dy = (e.shiftKey ? 0 : e.deltaY) * (vb.h / Math.max(1, rect.height));
+      vb.x += dx;
+      vb.y += dy;
+      applyVb();
+      return;
+    }
+    const pt = screenToSvg(e.clientX, e.clientY);
+    const scale = e.deltaY > 0 ? 1.15 : 0.87;
+    const nw = Math.min(16000, Math.max(320, vb.w * scale));
+    const nh = Math.min(10000, Math.max(200, vb.h * scale));
+    const fx = (pt.x - vb.x) / vb.w;
+    const fy = (pt.y - vb.y) / vb.h;
+    vb.x = pt.x - fx * nw;
+    vb.y = pt.y - fy * nh;
+    vb.w = nw;
+    vb.h = nh;
     applyVb();
   }, { passive: false });
-  graph.addEventListener("mousedown", (e) => {
-    dragStart = { x: e.clientX, y: e.clientY };
-    dragging = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y };
+  function stopDrag(pointerId) {
+    if (dragging && pointerId != null && graph.hasPointerCapture && graph.hasPointerCapture(pointerId)) {
+      try { graph.releasePointerCapture(pointerId); } catch (_) {}
+    }
+    dragging = null;
+  }
+  graph.addEventListener("auxclick", (e) => {
+    if (e.button === 1) e.preventDefault();
   });
-  window.addEventListener("mousemove", (e) => {
-    if (!dragging) return;
-    if (Math.hypot(e.clientX - dragging.x, e.clientY - dragging.y) > 4) userMoved = true;
-    const rect = graph.getBoundingClientRect();
-    vb.x = dragging.vx - (e.clientX - dragging.x) * (vb.w / rect.width);
-    vb.y = dragging.vy - (e.clientY - dragging.y) * (vb.h / rect.height);
+  graph.addEventListener("pointerdown", (e) => {
+    const isMiddleMouse = e.pointerType === "mouse" && e.button === 1;
+    const isTouchPan = e.pointerType === "touch" && !(e.target && e.target.closest && e.target.closest("[data-no-pan]"));
+    if (!isMiddleMouse && !isTouchPan) {
+      // Left click reserved strictly for interacting with cards and buttons
+      if (e.button === 0) dragStart = { x: e.clientX, y: e.clientY };
+      return;
+    }
+    e.preventDefault();
+    dragStart = { x: e.clientX, y: e.clientY };
+    dragging = { id: e.pointerId, captured: false, startClientX: e.clientX, startClientY: e.clientY, vx: vb.x, vy: vb.y };
+    tooltip.style.display = "none";
+  });
+  graph.addEventListener("pointermove", (e) => {
+    if (!dragging || dragging.id !== e.pointerId) return;
+    if (!dragging.captured && Math.hypot(e.clientX - dragging.startClientX, e.clientY - dragging.startClientY) > 4) {
+      userMoved = true;
+      dragging.captured = true;
+      try { graph.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    if (!dragging.captured) return;
+    const ctm = graph.getScreenCTM();
+    if (ctm) {
+      const s = 1 / Math.max(0.0001, ctm.a);
+      vb.x = dragging.vx - (e.clientX - dragging.startClientX) * s;
+      vb.y = dragging.vy - (e.clientY - dragging.startClientY) * s;
+    } else {
+      const rect = graph.getBoundingClientRect();
+      vb.x = dragging.vx - (e.clientX - dragging.startClientX) * (vb.w / Math.max(1, rect.width));
+      vb.y = dragging.vy - (e.clientY - dragging.startClientY) * (vb.h / Math.max(1, rect.height));
+    }
     applyVb();
   });
-  window.addEventListener("mouseup", () => { dragging = null; });
+  graph.addEventListener("pointerup", (e) => stopDrag(e.pointerId));
+  graph.addEventListener("pointercancel", (e) => stopDrag(e.pointerId));
+  window.addEventListener("blur", () => stopDrag(dragging ? dragging.id : null));
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       selectedNodeId = null;
@@ -261,11 +347,17 @@
   function renderStatus(collectors) {
     statusBar.textContent = "";
     if (!collectors) return;
+    const rInfo = collectors.router || {};
+    const sInfo = collectors.switch || {};
+    const rLabel = (rInfo.total_count > 1) ? `Routers ${rInfo.online_count ?? 0}/${rInfo.total_count}` : "Router";
+    const sLabel = (sInfo.total_count > 1) ? `Switches ${sInfo.online_count ?? 0}/${sInfo.total_count}` : "Switch";
     const items = [
-      ["Router", collectors.router?.online ? "up" : "down", collectors.router?.age_seconds],
-      ["Switch", collectors.switch?.online ? "up" : "down", collectors.switch?.age_seconds],
-      ["Wi-Fi", collectors.wifi?.online ? "up" : (collectors.wifi?.stale ? "stale" : "down"), collectors.wifi?.age_seconds],
+      [rLabel, rInfo.online ? "up" : "down", rInfo.age_seconds],
+      [sLabel, sInfo.online ? "up" : "down", sInfo.age_seconds],
     ];
+    if (collectors.wifi && collectors.wifi.status !== "disabled") {
+      items.push(["Wi-Fi", collectors.wifi.online ? "up" : (collectors.wifi.stale ? "stale" : "down"), collectors.wifi.age_seconds]);
+    }
     if (collectors.nvr && collectors.nvr.status !== "disabled") {
       items.push(["NVR", collectors.nvr.online ? "up" : (collectors.nvr.stale ? "stale" : "down"), collectors.nvr.age_seconds]);
     }
@@ -288,7 +380,12 @@
       return "#52525b";
     }
     if (n.type === "ap") return "#d97706";
-    if (n.type === "hub") return "#475569";
+    if (n.type === "hub") {
+      if (n.port_class === "pending") return "#71717a";
+      if (n.port_class === "virtual_host") return "#06b6d4";
+      if (n.port_class === "multi_nic") return "#94a3b8";
+      return "#f59e0b";
+    }
     if (n.type === "wifi_client") {
       if (n.band === "5G") return "#3b82f6";
       if (n.band === "2.4G") return "#f59e0b";
@@ -467,6 +564,11 @@
     if (n.type === "wan") return { w: 146, h: 42 };
     if (n.type === "camera") return { w: 102, h: 32 };
     const lines = cardLines(n);
+    if (n.type === "hub") {
+      const sub = cardSubtitle(n);
+      const maxLen = Math.max((n.name || n.id).length, sub.length);
+      return { w: Math.max(132, Math.min(200, Math.round(maxLen * 6.0 + 26))), h: 46 };
+    }
     if (lines.length >= 2) {
       const maxLen = Math.max((n.name || n.id).length, ...lines.map((l) => l.length));
       const w = Math.max(156, Math.round(maxLen * 5.4 + 24));
@@ -477,12 +579,185 @@
 
   function shortPortLabel(lbl) {
     if (!lbl) return "";
-    // "Port2 (FRANCO-NAS)" -> "Port2" (full name is already inside the device card)
-    const m = String(lbl).match(/^(Port\d+|SFP\d+)/i);
+    // "Port2 (FRANCO-NAS)" -> "Port2", preserve Cisco giX / Aruba 1/X / RouterOS etherX / SFP+X
+    const m = String(lbl).match(/^(Port\d+|SFP\+?\d+|gi\d+|fa\d+|te\d+|ether\d+|1\/\d+)/i);
     return m ? m[1] : lbl;
   }
 
+  const expandedParents = new Set();
+  let lastTopologyData = null;
+
+  function layoutMultiDevice(nodes, links) {
+    const pos = {};
+    const nodeById = Object.fromEntries(nodes.map((n) => [n.id, n]));
+    const routers = nodes.filter((n) => n.type === "router");
+    const wans = nodes.filter((n) => n.type === "wan");
+    const infraTypes = new Set(["router", "switch", "hub"]);
+
+    // Build parent -> children map strictly from the rooted tree (excluding WAN->router)
+    const childrenByParent = {};
+    const hasParent = new Set();
+    for (const l of links) {
+      const s = nodeById[l.source];
+      const t = nodeById[l.target];
+      if (!s || !t) continue;
+      if (s.type === "wan" && t.type === "router") continue;
+      if (t.type === "host" && !expandedParents.has(s.id)) continue;
+      (childrenByParent[s.id] ||= []).push(t);
+      hasParent.add(t.id);
+    }
+
+    const splitChildren = (nid) => {
+      const all = childrenByParent[nid] || [];
+      const infra = all
+        .filter((c) => infraTypes.has(c.type))
+        .sort((a, b) => (a.type === b.type ? (a.name || "").localeCompare(b.name || "") : (a.type === "switch" ? -1 : 1)));
+      const hosts = all
+        .filter((c) => !infraTypes.has(c.type))
+        .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+      return { infra, hosts };
+    };
+
+    const SUBTREE_GAP = 32;
+    const HOST_RAIL_W = 22;
+    const HOST_GAP_X = 36;
+    const HOST_GAP_Y = 34;
+    const HOST_COLS = 3;
+    const LEVEL_GAP_Y = 92;
+
+    const hostGridMetrics = (hosts) => {
+      if (!hosts.length) return { w: 0, h: 0, cols: 0, colW: 0, rowHs: [] };
+      const cols = Math.min(HOST_COLS, hosts.length);
+      const colW = Math.max(...hosts.map((h) => nodeSize(h).w), 132);
+      const rowHs = [];
+      for (let i = 0; i < hosts.length; i += cols) {
+        rowHs.push(Math.max(...hosts.slice(i, i + cols).map((h) => nodeSize(h).h), 46));
+      }
+      // Reserve a clean left rail gutter for every column so bus edges never cross cards
+      const w = cols * (HOST_RAIL_W + colW) + Math.max(0, cols - 1) * (HOST_GAP_X - HOST_RAIL_W);
+      const h = rowHs.reduce((a, b) => a + b, 0) + Math.max(0, rowHs.length - 1) * HOST_GAP_Y;
+      return { w, h, cols, colW, rowHs };
+    };
+
+    // Post-order pass: exact non-overlapping horizontal span per subtree
+    const spanW = {};
+    const visitedSpan = new Set();
+    const computeSpan = (n) => {
+      if (visitedSpan.has(n.id)) return nodeSize(n).w;
+      visitedSpan.add(n.id);
+      const ownW = nodeSize(n).w;
+      const { infra, hosts } = splitChildren(n.id);
+      const infraW = infra.length
+        ? infra.reduce((sum, c) => sum + computeSpan(c), 0) + (infra.length - 1) * SUBTREE_GAP
+        : 0;
+      const hg = hostGridMetrics(hosts);
+      const parts = [ownW];
+      if (infraW > 0 && hg.w > 0) parts.push(infraW + SUBTREE_GAP + hg.w);
+      else parts.push(infraW, hg.w);
+      const total = Math.max(...parts);
+      spanW[n.id] = total;
+      return total;
+    };
+
+    const roots = nodes.filter((n) => infraTypes.has(n.type) && !hasParent.has(n.id));
+    roots.sort((a, b) => (a.type === "router" ? -1 : b.type === "router" ? 1 : (a.name || "").localeCompare(b.name || "")));
+    roots.forEach(computeSpan);
+
+    // Pre-order pass: assign final (x, y) strictly inside each node's reserved span
+    const placed = new Set();
+    const placeSubtree = (n, leftX, topY) => {
+      if (placed.has(n.id)) return;
+      placed.add(n.id);
+      const sz = nodeSize(n);
+      const mySpan = spanW[n.id] || sz.w;
+      const { infra, hosts } = splitChildren(n.id);
+      const hg = hostGridMetrics(hosts);
+      const infraW = infra.length
+        ? infra.reduce((sum, c) => sum + (spanW[c.id] || nodeSize(c).w), 0) + (infra.length - 1) * SUBTREE_GAP
+        : 0;
+      const childrenTotalW = infraW > 0 && hg.w > 0 ? infraW + SUBTREE_GAP + hg.w : infraW + hg.w;
+
+      pos[n.id] = { x: leftX + mySpan / 2, y: topY + sz.h / 2 };
+
+      const childTopY = topY + sz.h + LEVEL_GAP_Y;
+      let cursorX = leftX + (mySpan - childrenTotalW) / 2;
+
+      for (const c of infra) {
+        const cw = spanW[c.id] || nodeSize(c).w;
+        placeSubtree(c, cursorX, childTopY);
+        cursorX += cw + SUBTREE_GAP;
+      }
+
+      if (hosts.length) {
+        const colStride = HOST_RAIL_W + hg.colW + (HOST_GAP_X - HOST_RAIL_W);
+        let ry = childTopY;
+        for (let i = 0; i < hosts.length; i += hg.cols) {
+          const row = hosts.slice(i, i + hg.cols);
+          const rowH = hg.rowHs[Math.floor(i / hg.cols)];
+          row.forEach((h, col) => {
+            const railX = cursorX + col * colStride;
+            pos[h.id] = {
+              x: railX + HOST_RAIL_W + hg.colW / 2,
+              y: ry + rowH / 2,
+              railX,
+            };
+          });
+          ry += rowH + HOST_GAP_Y;
+        }
+      }
+    };
+
+    const ROOT_TOP_Y = wans.length ? 165 : 64;
+    let rx = 0;
+    for (const r of roots) {
+      const rw = spanW[r.id] || nodeSize(r.id).w;
+      placeSubtree(r, rx, ROOT_TOP_Y);
+      rx += rw + SUBTREE_GAP * 2;
+    }
+
+    // Center WAN nodes directly above their target router
+    const wanTarget = {};
+    for (const l of links) {
+      if (nodeById[l.source]?.type === "wan") wanTarget[l.source] = l.target;
+    }
+    const wansByRouter = {};
+    for (const w of wans) {
+      const rid = wanTarget[w.id] || (routers[0] && routers[0].id);
+      if (rid) (wansByRouter[rid] ||= []).push(w);
+    }
+    for (const [rid, wlist] of Object.entries(wansByRouter)) {
+      const rp = pos[rid];
+      if (!rp) continue;
+      const gap = 18;
+      const total = wlist.reduce((s, w) => s + nodeSize(w).w, 0) + (wlist.length - 1) * gap;
+      let wx = rp.x - total / 2;
+      for (const w of wlist) {
+        const ww = nodeSize(w).w;
+        pos[w.id] = { x: wx + ww / 2, y: 60 };
+        wx += ww + gap;
+      }
+    }
+
+    const placedNodes = nodes.filter((n) => pos[n.id]);
+    const xs = placedNodes.flatMap((n) => [pos[n.id].x - nodeSize(n).w / 2, pos[n.id].x + nodeSize(n).w / 2]);
+    const ys = placedNodes.flatMap((n) => [pos[n.id].y - nodeSize(n).h / 2, pos[n.id].y + nodeSize(n).h / 2]);
+    const minX = Math.min(...xs, -400) - 60;
+    const maxX = Math.max(...xs, 400) + 60;
+    const minY = Math.min(...ys, 0) - 40;
+    const maxY = Math.max(...ys, 600) + 60;
+    if (!userMoved) {
+      vb = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+      applyVb();
+    }
+    return pos;
+  }
+
   function layout(nodes, links) {
+    const routerCount = nodes.filter((n) => n.type === "router").length;
+    const switchCount = nodes.filter((n) => n.type === "switch").length;
+    if (routerCount > 1 || switchCount > 1) {
+      return layoutMultiDevice(nodes, links);
+    }
     const pos = {};
     const byType = (t) => nodes.filter((n) => n.type === t);
     const wans = byType("wan");
@@ -626,10 +901,50 @@
     };
     const statusLabel = n.status === "arp" ? "En caché ARP, no confirmado" : n.status;
     push("Nombre", n.name, true);
+    const norm = (s) => String(s || "").trim().toLowerCase();
+    const curName = norm(n.name);
+    if (n.real_name && norm(n.real_name) !== curName) push("Nombre real", n.real_name, true);
+    if (n.custom_name) push("Personalizado", n.custom_name, true);
+    if (n.alias && norm(n.alias) !== curName && norm(n.alias) !== norm(n.real_name)) {
+      push("Alias", n.alias, true);
+    }
+    if (n.parent_label && norm(n.parent_label) !== curName && norm(n.parent_label) !== norm(n.alias)) {
+      push("Etiqueta padre", n.parent_label, true);
+    }
     push("Tipo", n.type, false);
+    if (n.type === "hub") {
+      const cls = n.classification || null;
+      const clsLabel = cls?.description || n.unmanaged_label || "No (L2 transparente / inferido)";
+      push("Clasificacion", clsLabel, true);
+      if (cls?.confidence) push("Confianza", cls.overridden ? "manual (override)" : cls.confidence, true);
+      if (n.mac_count != null) push("MACs detectadas", String(n.mac_count), false);
+      if (cls?.laa_count > 0) push("MACs LAA (virtuales)", String(cls.laa_count), false);
+      if (cls?.cluster_count >= 2) push("MACs en cluster /40", String(cls.cluster_count), false);
+      if (cls?.vendors && Object.keys(cls.vendors).length) {
+        const vStr = Object.entries(cls.vendors)
+          .sort((a, b) => b[1] - a[1])
+          .map(([k, v]) => `${k} (${v})`)
+          .join(", ");
+        push("Fabricantes IEEE", vStr, false);
+      }
+      if (cls?.evidence?.length) {
+        push("Evidencia", cls.evidence.join(" · "), false);
+      }
+      if (cls?.notes) {
+        push("Notas", cls.notes, false);
+      }
+      push("IP", "Sin IP", false);
+      push("MAC", n.mac || "—", false);
+    }
     push("Estado", statusLabel, n.status != null && n.status !== "up");
-    push("IP", n.ip, true);
-    push("MAC", n.mac, false);
+    if (n.type !== "hub") {
+      push("IP", n.ip, true);
+      if (Array.isArray(n.all_ips) && n.all_ips.length > 1) {
+        push("Otras IPs", n.all_ips.filter((x) => x !== n.ip).join(", "), false);
+      }
+      push("MAC", n.mac, false);
+      if (n.vendor) push("Fabricante", n.vendor, false);
+    }
     push("Fuente", n.source, false);
     if (n.model) push("Modelo", n.model, false);
     if (n.firmware_version) push("Firmware", n.firmware_version, false);
@@ -824,20 +1139,44 @@
       if (n.temp_c != null) parts.push(`${n.temp_c}°C`);
       return parts.join(" · ");
     }
-    if (n.status === "arp" && String(n.source || "").startsWith("arp_fallback")) {
-      return `${n.ip || (n.mac ? n.mac.slice(-8) : "")} · ARP`;
+    if (n.type === "hub") {
+      const tag = n.port_class_label || (n.managed === false ? "No admin" : (n.type || "hub"));
+      return n.mac_count != null ? `${tag} · ${n.mac_count} MACs` : tag;
     }
-    return n.ip || (n.mac ? n.mac.slice(-8) : n.type);
+    if (n.status === "arp" && String(n.source || "").startsWith("arp_fallback")) {
+      const base = n.ip || n.vendor || "Sin IP";
+      return `${base} · ARP`;
+    }
+    const shortVendor = (v) => {
+      if (!v) return "";
+      const s = String(v).replace(/,?\s*(Inc\.?|Ltd\.?|LLC|Corp\.?|Corporation|Co\.?,?\s*LTD\.?|GmbH)$/i, "").trim();
+      return s.length > 22 ? `${s.slice(0, 21)}…` : s;
+    };
+    if (n.ip && n.name && n.name !== n.ip) return n.ip;
+    if (n.vendor) return shortVendor(n.vendor);
+    return n.ip ? "" : "Sin IP (solo L2)";
   }
 
   function renderGraph(data) {
+    tooltip.style.display = "none";
+    lastTopologyData = data;
     renderStatus(data.collectors);
     graph.textContent = "";
     const nodes = data.nodes || [];
     const links = data.links || [];
+    const isMulti = nodes.filter((n) => n.type === "router").length > 1 || nodes.filter((n) => n.type === "switch").length > 1;
     const pos = layout(nodes, links);
     const nodeById = Object.fromEntries(nodes.map((n) => [n.id, n]));
     const incomingLink = Object.fromEntries(links.map((l) => [l.target, l]));
+    const hiddenHostCounts = {};
+    if (isMulti) {
+      for (const l of links) {
+        const tgt = nodeById[l.target];
+        if (tgt && tgt.type === "host" && !pos[tgt.id]) {
+          hiddenHostCounts[l.source] = (hiddenHostCounts[l.source] || 0) + 1;
+        }
+      }
+    }
 
     const linkLayer = el("g");
     const labelLayer = el("g");
@@ -859,18 +1198,49 @@
       if (l.band === "backhaul") stroke = "#a855f7";
       const isWireless = l.band === "2.4G" || l.band === "5G" || l.band === "backhaul";
       const isArpFallback = l.status === "arp";
+      const srcH = nodeById[l.source] ? nodeSize(nodeById[l.source]).h : 46;
+      const tgtW = nodeById[l.target] ? nodeSize(nodeById[l.target]).w : 132;
+      const tgtH = nodeById[l.target] ? nodeSize(nodeById[l.target]).h : 46;
+      const sx = a.x;
+      const sy = a.y + srcH / 2;
+      const tx = b.x;
+      const ty = b.y - tgtH / 2;
+      let pathD;
+      if (isMulti && tgtType === "host" && b.railX != null) {
+        // Option A: vertical side-rail bus per column -> horizontal branch into host left edge (zero card crossings)
+        const busY = sy + 28;
+        const railX = b.railX;
+        const cardLeftX = b.x - tgtW / 2;
+        const endY = b.y;
+        const r = 8;
+        const dxBus = Math.abs(railX - sx);
+        const dirH = railX >= sx ? 1 : -1;
+        if (dxBus < 4) {
+          pathD = `M ${sx},${sy} V ${endY - r} Q ${sx},${endY} ${sx + r},${endY} H ${cardLeftX}`;
+        } else {
+          const rBus = Math.min(r, dxBus / 2);
+          pathD = `M ${sx},${sy} V ${busY - rBus} Q ${sx},${busY} ${sx + dirH * rBus},${busY} H ${railX - dirH * rBus} Q ${railX},${busY} ${railX},${busY + rBus} V ${endY - r} Q ${railX},${endY} ${railX + r},${endY} H ${cardLeftX}`;
+        }
+      } else if (!isMulti || isWireless || Math.abs(sx - tx) < 4 || sy >= ty) {
+        pathD = `M ${a.x},${a.y} L ${b.x},${b.y}`;
+      } else {
+        // Rounded orthogonal step connector (prevents diagonal spaghetti across subtrees)
+        const midY = sy + Math.max(20, (ty - sy) * 0.45);
+        const r = Math.min(10, Math.abs(tx - sx) / 2, Math.abs(midY - sy) / 2, Math.abs(ty - midY) / 2);
+        const dir = tx > sx ? 1 : -1;
+        pathD = `M ${sx},${sy} V ${midY - r} Q ${sx},${midY} ${sx + dir * r},${midY} H ${tx - dir * r} Q ${tx},${midY} ${tx},${midY + r} V ${ty}`;
+      }
       const attrs = {
-        x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+        d: pathD, fill: "none",
         stroke: isArpFallback ? "#64748b" : stroke,
         "stroke-width": l.band === "backhaul" ? 3 : (isArpFallback ? 1.2 : 1.8),
         "stroke-opacity": isArpFallback ? 0.55 : 0.85,
       };
       if (isWireless) attrs["stroke-dasharray"] = "6,4";
       else if (isArpFallback) attrs["stroke-dasharray"] = "2,3";
-      linkLayer.appendChild(el("line", attrs));
+      linkLayer.appendChild(el("path", attrs));
 
       // Place ONLY non-overlapping summary pills on infrastructure links.
-      // Per-client Wi-Fi band/RSSI and ARP source live cleanly inside each client card + hover tooltip.
       const mx = (a.x + b.x) / 2;
       const my = (a.y + b.y) / 2;
       if (l.band === "backhaul" && l.label) {
@@ -885,13 +1255,14 @@
         const p = shortPortLabel(l.label);
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
         const txt = [p, rate].filter(Boolean).join(" · ");
-        if (txt) drawPill(labelLayer, mx, my - 2, txt, stroke, "#e4e4e7", 9.5);
+        if (txt) {
+          const px = isMulti ? b.x : mx;
+          const py = isMulti ? (b.y - tgtH / 2 - 12) : (my - 2);
+          drawPill(labelLayer, px, py, txt, stroke, "#e4e4e7", 9.0);
+        }
       } else if (srcType === "router" && tgtType === "ap") {
         drawPill(labelLayer, mx, my - 2, "LAN AP", "#22c55e", "#dcfce7", 9.5);
       } else if (srcType === "switch" && (tgtType === "host" || tgtType === "hub" || tgtType === "nvr")) {
-        // Place pill right above the target card dynamically so taller stacked-bar cards never collide
-        const tgtNode = nodeById[l.target];
-        const tgtH = tgtNode ? nodeSize(tgtNode).h : 56;
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
         const txt = [shortPortLabel(l.label), rate].filter(Boolean).join(" · ");
         if (txt) drawPill(labelLayer, b.x, b.y - tgtH / 2 - 11, txt, "#7c3aed", "#e4e4e7", 8.8);
@@ -909,6 +1280,7 @@
       const borderStroke = hasCrit ? "#ef4444" : (hasWarn ? "#f59e0b" : nodeColor(n));
       const isInactive = (n.type === "camera" && n.status !== "up" && !n.dropped) || (n.status === "down" && !hasCrit);
       const isArpOnly = n.source === "arp_fallback";
+      const isHub = n.type === "hub";
       const g = el("g", { transform: `translate(${p.x},${p.y})` });
       if (isInactive) g.setAttribute("opacity", "0.62");
       const rectAttrs = {
@@ -918,6 +1290,7 @@
         "stroke-width": hasCrit ? 2.6 : 2,
       };
       if (isInactive) rectAttrs["stroke-dasharray"] = "5,4";
+      else if (isHub) rectAttrs["stroke-dasharray"] = "5,3";
       else if (isArpOnly && !hasCrit && !hasWarn) rectAttrs["stroke-dasharray"] = "2,3";
       g.appendChild(el("rect", rectAttrs));
       const isCam = n.type === "camera";
@@ -983,10 +1356,39 @@
           x: w / 2 - bw / 2 + 6, y: -h / 2 + 3.5, "font-size": 11, "text-anchor": "middle"
         }, badgeTxt));
       }
-      g.addEventListener("mousemove", (e) => showTip(e, n, incomingLink[n.id]));
+      if (isMulti && (hiddenHostCounts[n.id] > 0 || expandedParents.has(n.id))) {
+        const isExp = expandedParents.has(n.id);
+        const cnt = hiddenHostCounts[n.id] || 0;
+        const btxt = isExp ? "− hosts" : `+${cnt} hosts`;
+        const bw = Math.max(54, btxt.length * 6.2 + 12);
+        const bg = el("g", { transform: `translate(0, ${h / 2 + 2})`, "data-no-pan": "1" });
+        bg.style.cursor = "pointer";
+        bg.appendChild(el("rect", {
+          x: -bw / 2, y: -8, width: bw, height: 16, rx: 8,
+          fill: isExp ? "#1e3a8a" : "#27272a", stroke: isExp ? "#3b82f6" : "#52525b", "stroke-width": 1
+        }));
+        bg.appendChild(el("text", {
+          x: 0, y: 3.5, fill: "#e4e4e7", "font-size": 8.4, "font-weight": 600, "text-anchor": "middle"
+        }, btxt));
+        bg.addEventListener("pointerdown", (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+        });
+        bg.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          tooltip.style.display = "none";
+          stopDrag(dragging ? dragging.id : null);
+          if (expandedParents.has(n.id)) expandedParents.delete(n.id);
+          else expandedParents.add(n.id);
+          if (lastTopologyData) renderGraph(lastTopologyData);
+        });
+        g.appendChild(bg);
+      }
+      g.addEventListener("mousemove", (e) => { if (!dragging) showTip(e, n, incomingLink[n.id]); });
       g.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
       g.addEventListener("mouseup", (e) => {
         if (dragStart && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) < 5) {
+          tooltip.style.display = "none";
           selectedNodeId = n.id;
           renderDetail(n, incomingLink[n.id]);
         }
@@ -1005,6 +1407,8 @@
     const head = hEl("div", "dp-head");
     head.appendChild(hEl("div", "dp-title", n.name || n.id));
     const closeBtn = hEl("button", "dp-close", "×");
+    closeBtn.setAttribute("type", "button");
+    closeBtn.setAttribute("aria-label", "Cerrar panel");
     closeBtn.addEventListener("click", () => {
       selectedNodeId = null;
       detailPanel.style.display = "none";
@@ -1190,9 +1594,19 @@
     } catch (_) {}
   }
 
-  function makeLineChart(title, points, series, unit) {
+  function makeLineChart(title, points, series, unit, subtitle = "") {
     const card = hEl("div", "chart-card");
-    card.appendChild(hEl("h3", "", title));
+    const h3 = hEl("h3", "");
+    const titleSpan = hEl("span", "", title);
+    titleSpan.style.color = "#f4f4f5";
+    h3.appendChild(titleSpan);
+    if (subtitle) {
+      const subSpan = hEl("span", "", `  ${subtitle}`);
+      subSpan.style.color = "#a1a1aa";
+      subSpan.style.fontWeight = "400";
+      h3.appendChild(subSpan);
+    }
+    card.appendChild(h3);
     const svg = el("svg", { class: "chart-svg", viewBox: "0 0 400 120" });
     if (!points.length) {
       svg.appendChild(el("text", { x: 200, y: 65, fill: "#71717a", "font-size": 11, "text-anchor": "middle" }, "Sin datos todavia"));
@@ -1241,12 +1655,12 @@
           if (hasCpu) s.push({ key: "cpu_pct_max", label: "CPU max", color: "#a855f7" });
           if (hasMem) s.push({ key: "mem_used_pct_avg", label: "RAM avg", color: "#f59e0b" });
           if (s.length) {
-            chartsEl.appendChild(makeLineChart(`${devName} (CPU/RAM %)`, pts, s, "%"));
+            chartsEl.appendChild(makeLineChart(devName, pts, s, "%"));
           }
         }
       } else {
         chartsEl.appendChild(makeLineChart(
-          "Router CPU (%)",
+          "Router",
           data.router || [],
           [{ key: "cpu_pct_avg", label: "CPU avg", color: "#3b82f6" }, { key: "cpu_pct_max", label: "CPU max", color: "#f59e0b" }],
           "%"
@@ -1254,35 +1668,71 @@
       }
       for (const [ifName, pts] of Object.entries(data.wans || {})) {
         chartsEl.appendChild(makeLineChart(
-          `WAN ${ifName} (Mbps)`,
+          ifName,
           pts,
           [{ key: "rx_mbps_avg", label: "RX avg", color: "#22c55e" }, { key: "tx_mbps_avg", label: "TX avg", color: "#a855f7" }],
-          "Mbps"
+          "Mbps",
+          "(WAN)"
         ));
       }
+      const swTitle = data.switch_name || "Switch";
       for (const [portName, pts] of Object.entries(data.switch_ports || {})) {
+        // Prioritize real connected device/label name first; show parent switch & port muted in parentheses
+        const m = String(portName).match(/^([^\s(]+)\s*\(([^)]+)\)$/);
+        const mainTitle = m ? m[2] : portName;
+        const origin = m ? `(${swTitle} · ${m[1]})` : `(${swTitle})`;
         chartsEl.appendChild(makeLineChart(
-          `Switch ${portName} (Mbps)`,
+          mainTitle,
           pts,
           [{ key: "rx_mbps_avg", label: "RX avg", color: "#22c55e" }, { key: "tx_mbps_avg", label: "TX avg", color: "#06b6d4" }],
-          "Mbps"
+          "Mbps",
+          origin
         ));
       }
     } catch (_) {}
   }
 
   document.getElementById("tab-topo").addEventListener("click", () => {
-    document.getElementById("tab-topo").classList.add("active");
-    document.getElementById("tab-hist").classList.remove("active");
+    const t = document.getElementById("tab-topo");
+    const h = document.getElementById("tab-hist");
+    t.classList.add("active");
+    t.setAttribute("aria-pressed", "true");
+    h.classList.remove("active");
+    h.setAttribute("aria-pressed", "false");
     document.getElementById("topo-view").style.display = "block";
     document.getElementById("hist-view").style.display = "none";
   });
   document.getElementById("tab-hist").addEventListener("click", () => {
-    document.getElementById("tab-hist").classList.add("active");
-    document.getElementById("tab-topo").classList.remove("active");
+    const t = document.getElementById("tab-topo");
+    const h = document.getElementById("tab-hist");
+    h.classList.add("active");
+    h.setAttribute("aria-pressed", "true");
+    t.classList.remove("active");
+    t.setAttribute("aria-pressed", "false");
     document.getElementById("topo-view").style.display = "none";
     document.getElementById("hist-view").style.display = "block";
     fetchHistory();
+  });
+
+  function fitAll() {
+    userMoved = false;
+    try {
+      const bb = graph.getBBox();
+      if (bb && bb.width > 0 && bb.height > 0) {
+        const pad = 48;
+        vb = { x: bb.x - pad, y: bb.y - pad, w: bb.width + pad * 2, h: bb.height + pad * 2 };
+        applyVb();
+        return;
+      }
+    } catch (_) {}
+    if (lastTopologyData) renderGraph(lastTopologyData);
+  }
+
+  document.getElementById("btn-fit").addEventListener("click", () => {
+    if (document.getElementById("topo-view").style.display === "none") {
+      document.getElementById("tab-topo").click();
+    }
+    fitAll();
   });
 
   const refreshBtn = document.getElementById("btn-refresh");

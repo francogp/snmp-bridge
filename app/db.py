@@ -55,6 +55,21 @@ class MetricsDB:
               PRIMARY KEY (device, ts)
             );
             CREATE INDEX IF NOT EXISTS idx_dev_ts ON device_samples(ts);
+            CREATE TABLE IF NOT EXISTS node_overrides (
+              node_id TEXT PRIMARY KEY,
+              display_name TEXT,
+              node_kind TEXT,
+              notes TEXT,
+              updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS oui_cache (
+              prefix TEXT PRIMARY KEY,
+              vendor TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS meta (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            );
             """
         )
         conn.commit()
@@ -182,10 +197,22 @@ class MetricsDB:
             for r in fetched
         }
 
-    async def get_history(self, hours: int, wan_ifaces: list[str]) -> dict[str, Any]:
-        return await asyncio.to_thread(self._get_history_sync, hours, wan_ifaces)
+    async def get_history(
+        self,
+        hours: int,
+        wan_ifaces: list[str],
+        router_device: str = "router",
+        switch_device: str = "switch",
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(self._get_history_sync, hours, wan_ifaces, router_device, switch_device)
 
-    def _get_history_sync(self, hours: int, wan_ifaces: list[str]) -> dict[str, Any]:
+    def _get_history_sync(
+        self,
+        hours: int,
+        wan_ifaces: list[str],
+        router_device: str = "router",
+        switch_device: str = "switch",
+    ) -> dict[str, Any]:
         assert self._conn is not None
         bucket = 300
         since = int(time.time()) - hours * 3600
@@ -214,11 +241,11 @@ class MetricsDB:
                        ROUND(MAX(rx_mbps), 2) AS rx_mbps_max,
                        ROUND(MAX(tx_mbps), 2) AS tx_mbps_max
                 FROM interface_samples
-                WHERE device = 'router' AND if_name = ? AND ts >= ?
+                WHERE device = ? AND if_name = ? AND ts >= ?
                 GROUP BY bts
                 ORDER BY bts ASC
                 """,
-                (bucket, bucket, if_name, since),
+                (bucket, bucket, router_device, if_name, since),
             ).fetchall()
             wans[if_name] = [
                 {
@@ -263,11 +290,11 @@ class MetricsDB:
                    ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
                    ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg
             FROM interface_samples
-            WHERE device = 'switch' AND ts >= ?
+            WHERE device = ? AND ts >= ?
             GROUP BY if_name, bts
             ORDER BY if_name ASC, bts ASC
             """,
-            (bucket, bucket, since),
+            (bucket, bucket, switch_device, since),
         ).fetchall()
         switch_ports: dict[str, list[dict[str, Any]]] = {}
         for r in sw_rows:
@@ -295,3 +322,113 @@ class MetricsDB:
             "devices": devices,
             "switch_ports": switch_ports,
         }
+
+    # --- Node overrides (prepared for future UI annotations) ---
+
+    async def get_node_overrides(self) -> dict[str, dict[str, Any]]:
+        async with self._lock:
+            return await asyncio.to_thread(self._get_node_overrides_sync)
+
+    def _get_node_overrides_sync(self) -> dict[str, dict[str, Any]]:
+        assert self._conn is not None
+        rows = self._conn.execute(
+            "SELECT node_id, display_name, node_kind, notes, updated_at FROM node_overrides"
+        ).fetchall()
+        return {
+            r["node_id"]: {
+                "node_id": r["node_id"],
+                "display_name": r["display_name"],
+                "node_kind": r["node_kind"],
+                "notes": r["notes"],
+                "updated_at": int(r["updated_at"]),
+            }
+            for r in rows
+        }
+
+    async def upsert_node_override(
+        self,
+        node_id: str,
+        display_name: str | None = None,
+        node_kind: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        ts = int(time.time())
+        async with self._lock:
+            return await asyncio.to_thread(
+                self._upsert_node_override_sync, node_id, display_name, node_kind, notes, ts
+            )
+
+    def _upsert_node_override_sync(
+        self,
+        node_id: str,
+        display_name: str | None,
+        node_kind: str | None,
+        notes: str | None,
+        ts: int,
+    ) -> dict[str, Any]:
+        assert self._conn is not None
+        self._conn.execute(
+            """
+            INSERT INTO node_overrides (node_id, display_name, node_kind, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(node_id) DO UPDATE SET
+              display_name = excluded.display_name,
+              node_kind = excluded.node_kind,
+              notes = excluded.notes,
+              updated_at = excluded.updated_at
+            """,
+            (node_id, display_name, node_kind, notes, ts),
+        )
+        self._conn.commit()
+        return {
+            "node_id": node_id,
+            "display_name": display_name,
+            "node_kind": node_kind,
+            "notes": notes,
+            "updated_at": ts,
+        }
+
+    async def delete_node_override(self, node_id: str) -> bool:
+        async with self._lock:
+            return await asyncio.to_thread(self._delete_node_override_sync, node_id)
+
+    def _delete_node_override_sync(self, node_id: str) -> bool:
+        assert self._conn is not None
+        cur = self._conn.execute("DELETE FROM node_overrides WHERE node_id = ?", (node_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    # --- IEEE OUI cache (persisted fallback in SQLite) ---
+
+    async def get_oui_cache(self) -> tuple[dict[str, str], int | None]:
+        async with self._lock:
+            return await asyncio.to_thread(self._get_oui_cache_sync)
+
+    def _get_oui_cache_sync(self) -> tuple[dict[str, str], int | None]:
+        assert self._conn is not None
+        rows = self._conn.execute("SELECT prefix, vendor FROM oui_cache").fetchall()
+        meta_row = self._conn.execute("SELECT value FROM meta WHERE key = 'oui_updated_at'").fetchone()
+        updated_at = int(meta_row["value"]) if meta_row and str(meta_row["value"]).isdigit() else None
+        return ({r["prefix"]: r["vendor"] for r in rows}, updated_at)
+
+    async def replace_oui_cache(self, entries: dict[str, str], updated_at: int) -> None:
+        if not entries:
+            return
+        async with self._lock:
+            await asyncio.to_thread(self._replace_oui_cache_sync, entries, updated_at)
+
+    def _replace_oui_cache_sync(self, entries: dict[str, str], updated_at: int) -> None:
+        assert self._conn is not None
+        with self._conn:
+            self._conn.execute("DELETE FROM oui_cache")
+            self._conn.executemany(
+                "INSERT INTO oui_cache (prefix, vendor) VALUES (?, ?)",
+                entries.items(),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO meta (key, value) VALUES ('oui_updated_at', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(updated_at),),
+            )

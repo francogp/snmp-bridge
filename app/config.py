@@ -28,6 +28,30 @@ def _str(name: str, default: str = "") -> str:
     return raw.strip() if raw is not None else default
 
 
+def parse_snmp_port_overrides(raw: str) -> tuple[tuple[str, int], ...]:
+    """Parse comma-separated host:port overrides (IPv4, hostname, or [IPv6]:port)."""
+    items: dict[str, int] = {}
+    for part in (raw or "").split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        if tok.startswith("["):
+            m = re.match(r"^\[([^\]]+)\]:(\d+)$", tok)
+            if not m:
+                raise ValueError(f"Invalid SNMP_PORT_OVERRIDES entry: {tok!r}")
+            host, port_s = m.group(1).strip(), m.group(2)
+        else:
+            if tok.count(":") != 1:
+                raise ValueError(f"Invalid SNMP_PORT_OVERRIDES entry: {tok!r}")
+            host, port_s = tok.split(":", 1)
+            host = host.strip()
+        port = int(port_s)
+        if not host or not (1 <= port <= 65535):
+            raise ValueError(f"Invalid SNMP_PORT_OVERRIDES entry (port 1-65535): {tok!r}")
+        items[host.lower()] = port
+    return tuple(sorted(items.items()))
+
+
 def normalize_mac(raw: str | None) -> str | None:
     if not raw:
         return None
@@ -107,14 +131,60 @@ class Settings:
     win_exporter_port: int
     hw_exporter_port: int
 
+    lan_cidrs: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
+    site_name: str = "Homelab"
+    snmp_discovery_enabled: bool = True
+    snmp_discovery_interval: int = 300
+    snmp_discovery_concurrency: int = 8
+    snmp_discovery_timeout: int = 2
+    snmp_poll_concurrency: int = 8
+    oui_lookup_enabled: bool = True
+    oui_cache_ttl_days: int = 30
+    oui_source_url: str = "https://standards-oui.ieee.org/oui/oui.txt"
+    oui_fetch_timeout: int = 15
+    snmp_default_port: int = 161
+    snmp_port_overrides: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def effective_lan_cidrs(self) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+        return self.lan_cidrs if self.lan_cidrs else (self.lan_cidr,)
+
+    def snmp_port_for(self, host: str) -> int:
+        key = (host or "").strip().strip("[]").lower()
+        for h, p in self.snmp_port_overrides:
+            if h == key:
+                return p
+        return self.snmp_default_port
+
+    @property
+    def has_v3_creds(self) -> bool:
+        return bool(self.router_snmp_user and self.router_snmp_auth_pass and self.router_snmp_priv_pass)
+
+    @property
+    def has_v2_creds(self) -> bool:
+        return bool(self.switch_snmp_community)
+
 
 def load_settings() -> Settings:
     api_key = _str("BRIDGE_API_KEY")
     if api_key.lower() in PLACEHOLDER_KEYS:
         raise RuntimeError("BRIDGE_API_KEY must be set to a strong non-placeholder value in .env")
 
-    lan_cidr = ipaddress.ip_network(_str("LAN_CIDR", "192.168.1.0/24"), strict=False)
-    raw_cidrs = _str("ALLOWED_CIDRS", f"{lan_cidr},127.0.0.1/32")
+    lan_cidr_raw = _str("LAN_CIDR", "192.168.1.0/24")
+    lan_cidrs_raw = _str("LAN_CIDRS")
+    if lan_cidrs_raw:
+        lan_cidrs = tuple(
+            ipaddress.ip_network(item.strip(), strict=False)
+            for item in lan_cidrs_raw.split(",")
+            if item.strip()
+        )
+        lan_cidr = lan_cidrs[0]
+    else:
+        lan_cidr = ipaddress.ip_network(lan_cidr_raw, strict=False)
+        lan_cidrs = (lan_cidr,)
+
+    default_allowed = ",".join([*(str(n) for n in lan_cidrs), "127.0.0.1/32"])
+    raw_cidrs = _str("ALLOWED_CIDRS", default_allowed)
     cidrs = tuple(
         ipaddress.ip_network(item.strip(), strict=False)
         for item in raw_cidrs.split(",")
@@ -175,7 +245,7 @@ def load_settings() -> Settings:
         db_cleanup_interval=_int("DB_CLEANUP_INTERVAL_SECONDS", 3600, min_val=60),
         router_enabled=router_enabled,
         router_name=_str("ROUTER_NAME", "Router"),
-        router_host=_str("ROUTER_HOST", "192.168.1.1"),
+        router_host=_str("ROUTER_HOST", ""),
         router_snmp_user=router_snmp_user,
         router_snmp_auth_proto=_str("ROUTER_SNMP_AUTH_PROTO", "SHA"),
         router_snmp_auth_pass=router_snmp_auth_pass,
@@ -183,7 +253,7 @@ def load_settings() -> Settings:
         router_snmp_priv_pass=router_snmp_priv_pass,
         switch_enabled=switch_enabled,
         switch_name=_str("SWITCH_NAME", "Switch"),
-        switch_host=_str("SWITCH_HOST", "192.168.1.2"),
+        switch_host=_str("SWITCH_HOST", ""),
         switch_snmp_community=switch_snmp_community,
         tplink_enabled=tplink_enabled,
         tplink_host=tplink_host,
@@ -207,4 +277,17 @@ def load_settings() -> Settings:
         win_exporter_enabled=_bool("WIN_EXPORTER_ENABLED", True),
         win_exporter_port=_int("WIN_EXPORTER_PORT", 9182, min_val=1),
         hw_exporter_port=_int("HW_EXPORTER_PORT", 9888, min_val=1),
+        lan_cidrs=lan_cidrs,
+        site_name=_str("SITE_NAME", "Homelab") or "Homelab",
+        snmp_discovery_enabled=_bool("SNMP_DISCOVERY_ENABLED", True),
+        snmp_discovery_interval=_int("SNMP_DISCOVERY_INTERVAL_SECONDS", 300, min_val=60),
+        snmp_discovery_concurrency=_int("SNMP_DISCOVERY_CONCURRENCY", 8, min_val=1),
+        snmp_discovery_timeout=_int("SNMP_DISCOVERY_TIMEOUT_SECONDS", 2, min_val=1),
+        snmp_poll_concurrency=_int("SNMP_POLL_CONCURRENCY", 8, min_val=1),
+        oui_lookup_enabled=_bool("OUI_LOOKUP_ENABLED", True),
+        oui_cache_ttl_days=_int("OUI_CACHE_TTL_DAYS", 30, min_val=1),
+        oui_source_url=_str("OUI_SOURCE_URL", "https://standards-oui.ieee.org/oui/oui.txt") or "https://standards-oui.ieee.org/oui/oui.txt",
+        oui_fetch_timeout=_int("OUI_FETCH_TIMEOUT_SECONDS", 15, min_val=3),
+        snmp_default_port=_int("SNMP_DEFAULT_PORT", 161, min_val=1),
+        snmp_port_overrides=parse_snmp_port_overrides(_str("SNMP_PORT_OVERRIDES", "")),
     )

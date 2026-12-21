@@ -23,6 +23,7 @@ COPY --link --chown=${APP_UID}:${APP_GID} app/ ./app/
 RUN install -d -o ${APP_UID} -g ${APP_GID} /app/data
 
 USER ${APP_UID}:${APP_GID}
+LABEL org.opencontainers.image.source="https://github.com/francogp/snmp-bridge"
 EXPOSE 8010
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["python", "-m", "app.healthcheck"]

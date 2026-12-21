@@ -13,7 +13,16 @@ from app.config import Settings, normalize_mac
 log = logging.getLogger("snmp_bridge.snmp")
 
 # Numeric OIDs (Debian net-snmp ships without IANA/IETF MIB files)
+OID_SYS_DESCR = ".1.3.6.1.2.1.1.1.0"
 OID_SYS_UPTIME = ".1.3.6.1.2.1.1.3.0"
+OID_SYS_NAME = ".1.3.6.1.2.1.1.5.0"
+OID_IP_FORWARDING = ".1.3.6.1.2.1.4.1.0"
+OID_BRIDGE_NUM_PORTS = ".1.3.6.1.2.1.17.1.2.0"
+OID_LLDP_LOC_PORT_DESC = ".1.0.8802.1.1.2.1.3.7.1.4"
+OID_LLDP_REM_CHASSIS_ID = ".1.0.8802.1.1.2.1.4.1.1.5"
+OID_LLDP_REM_PORT_ID = ".1.0.8802.1.1.2.1.4.1.1.7"
+OID_LLDP_REM_SYS_NAME = ".1.0.8802.1.1.2.1.4.1.1.9"
+OID_QBRIDGE_FDB_PORT = ".1.3.6.1.2.1.17.7.1.2.2.1.2"
 OID_HR_PROCESSOR_LOAD = ".1.3.6.1.2.1.25.3.3.1.2"
 OID_HR_STORAGE_TYPE = ".1.3.6.1.2.1.25.2.3.1.2"
 OID_HR_STORAGE_DESCR = ".1.3.6.1.2.1.25.2.3.1.3"
@@ -75,6 +84,139 @@ _SKIP_MOUNT_PREFIXES = (
     "/var/lib/containerd",
     "/snap/",
 )
+
+_PHYS_PORT_RE = re.compile(r"^(gi|fa|te|eth|ether|wlan|sfp\+?|port)\d+|^1/\d+", re.IGNORECASE)
+_MODEL_COPPER_SFP_RE = re.compile(r"(\d+)(?:G|P|C)-(\d+)S", re.IGNORECASE)
+
+
+def _infer_swos_port_layout(sys_descr: str) -> tuple[int, int, bool] | None:
+    """Dynamically parse (copper_count, sfp_count, sfp_first) from sysDescr model string."""
+    sd = (sys_descr or "").upper()
+    m = _MODEL_COPPER_SFP_RE.search(sd)
+    if not m:
+        return None
+    copper, sfp = int(m.group(1)), int(m.group(2))
+    # Fiber-core models list more SFP ports than copper ports and enumerate SFP indices first
+    sfp_first = sfp > copper
+    return copper, sfp, sfp_first
+
+
+def format_switch_port_name(if_index: int, descr: str, name: str, sys_descr: str = "") -> tuple[str, str, str]:
+    """Return (phys_port, label, display) for multi-model switches."""
+    raw_label = (descr or name or f"Port{if_index}").strip()
+    candidate = (name or descr or "").strip()
+
+    # Preserve native physical port names (Cisco gi24, Aruba 1/15, RouterOS ether1/sfp1)
+    if _PHYS_PORT_RE.match(candidate) and candidate.lower() == (name or "").strip().lower():
+        phys = candidate
+        label = descr.strip() if descr and descr.strip().lower() != phys.lower() else phys
+        display = phys if label.lower() == phys.lower() else f"{phys} ({label})"
+        return phys, label, display
+    if _PHYS_PORT_RE.match(raw_label):
+        return raw_label, raw_label, raw_label
+
+    # SwOS exposes custom user label in ifDescr/ifName; infer physical layout dynamically from sysDescr
+    layout = _infer_swos_port_layout(sys_descr)
+    if layout is not None:
+        copper_count, sfp_count, sfp_first = layout
+        if sfp_first:
+            phys = f"SFP{if_index}" if if_index <= sfp_count else f"Port{if_index - sfp_count}"
+        else:
+            phys = f"Port{if_index}" if if_index <= copper_count else f"SFP{if_index - copper_count}"
+    else:
+        phys = f"Port{if_index}"
+
+    display = phys if raw_label.lower() == phys.lower() else f"{phys} ({raw_label})"
+    return phys, raw_label, display
+
+
+def classify_device_capabilities(
+    sys_name: str,
+    sys_descr: str,
+    ip_forwarding: int | None,
+    bridge_num_ports: int | None,
+    has_default_route: bool = False,
+) -> dict[str, Any]:
+    """Classify SNMP device using orthogonal capability flags."""
+    sd_low = (sys_descr or "").lower()
+    l3_forwarder = ip_forwarding == 1
+    l2_bridge = bridge_num_ports is not None and bridge_num_ports > 0
+    is_mikrotik = any(tok in sd_low for tok in ("mikrotik", "routeros", "swos"))
+    is_linux = "linux" in sd_low and not is_mikrotik
+
+    if l3_forwarder and not l2_bridge and is_linux:
+        role = "host"
+    elif l3_forwarder and (has_default_route or (is_mikrotik and not l2_bridge) or (not is_linux and not l2_bridge)):
+        role = "router"
+    elif l2_bridge:
+        role = "switch"
+    else:
+        role = "host"
+
+    return {
+        "sys_name": (sys_name or "").strip(),
+        "sys_descr": (sys_descr or "").strip(),
+        "l3_forwarder": l3_forwarder,
+        "l2_bridge": l2_bridge,
+        "has_default_route": has_default_route,
+        "is_mikrotik": is_mikrotik,
+        "role": role,
+    }
+
+
+def parse_lldp_rem_rows(
+    loc_desc_rows: list[tuple[str, str]],
+    rem_chassis_rows: list[tuple[str, str]],
+    rem_port_rows: list[tuple[str, str]],
+    rem_name_rows: list[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """Parse LLDP-MIB remote neighbor rows indexed by (timeMark, localPortNum, remIndex)."""
+    loc_map: dict[int, str] = {}
+    for k, raw in loc_desc_rows:
+        tail = k.rsplit(".", 1)[-1]
+        if tail.isdigit():
+            loc_map[int(tail)] = _unquote(raw)
+
+    def _idx3(oid: str) -> tuple[str, int] | None:
+        parts = oid.rsplit(".", 3)
+        if len(parts) < 3:
+            return None
+        try:
+            lport = int(parts[-2])
+            key = f"{parts[-3]}.{parts[-2]}.{parts[-1]}"
+            return key, lport
+        except ValueError:
+            return None
+
+    entries: dict[str, dict[str, Any]] = {}
+    for k, raw in rem_chassis_rows:
+        parsed = _idx3(k)
+        if not parsed:
+            continue
+        key, lport = parsed
+        e = entries.setdefault(key, {"local_port_num": lport, "local_port": loc_map.get(lport)})
+        e["rem_chassis_mac"] = normalize_mac(raw)
+
+    for k, raw in rem_port_rows:
+        parsed = _idx3(k)
+        if not parsed:
+            continue
+        key, lport = parsed
+        e = entries.setdefault(key, {"local_port_num": lport, "local_port": loc_map.get(lport)})
+        e["rem_port_id"] = _unquote(raw)
+
+    for k, raw in rem_name_rows:
+        parsed = _idx3(k)
+        if not parsed:
+            continue
+        key, lport = parsed
+        e = entries.setdefault(key, {"local_port_num": lport, "local_port": loc_map.get(lport)})
+        e["rem_sys_name"] = _unquote(raw)
+
+    return [
+        e for e in entries.values()
+        if e.get("rem_chassis_mac") or e.get("rem_sys_name")
+    ]
 
 
 def _parse_size_kb(raw: str | None) -> float | None:
@@ -235,9 +377,23 @@ class SnmpClient:
         self._v3_dir: str | None = None
         self._v2_dir: str | None = None
         self._switch_bulk_ok = settings.switch_use_getbulk
+        self._poll_sem: asyncio.Semaphore | None = None
+        self._disc_sem: asyncio.Semaphore | None = None
+        self._sensor_none_hosts: set[str] = set()
+        self._host_version_cache: dict[str, str] = {}
+
+    def _get_poll_sem(self) -> asyncio.Semaphore:
+        if self._poll_sem is None:
+            self._poll_sem = asyncio.Semaphore(max(1, self.s.snmp_poll_concurrency))
+        return self._poll_sem
+
+    def _get_disc_sem(self) -> asyncio.Semaphore:
+        if self._disc_sem is None:
+            self._disc_sem = asyncio.Semaphore(max(1, self.s.snmp_discovery_concurrency))
+        return self._disc_sem
 
     def setup(self) -> None:
-        if self.s.router_enabled:
+        if self.s.has_v3_creds:
             self._v3_dir = tempfile.mkdtemp(prefix="snmpv3_", dir="/tmp")
             os.chmod(self._v3_dir, 0o700)
             conf_path = os.path.join(self._v3_dir, "snmp.conf")
@@ -252,7 +408,7 @@ class SnmpClient:
                     f"defPrivType {self.s.router_snmp_priv_proto}\n"
                     f"defPrivPassphrase {self.s.router_snmp_priv_pass}\n"
                 )
-        if self.s.switch_enabled:
+        if self.s.has_v2_creds:
             self._v2_dir = tempfile.mkdtemp(prefix="snmpv2_", dir="/tmp")
             os.chmod(self._v2_dir, 0o700)
             conf_path = os.path.join(self._v2_dir, "snmp.conf")
@@ -270,37 +426,96 @@ class SnmpClient:
         self._v3_dir = None
         self._v2_dir = None
 
-    async def _run(self, args: list[str], conf_dir: str) -> str:
-        outer_timeout = max(15, self.s.snmp_timeout * (self.s.snmp_retries + 1) * 2)
+    async def _run(
+        self,
+        args: list[str],
+        conf_dir: str,
+        timeout: int | None = None,
+        retries: int | None = None,
+        sem: asyncio.Semaphore | None = None,
+    ) -> str:
+        t = self.s.snmp_timeout if timeout is None else timeout
+        r = self.s.snmp_retries if retries is None else retries
+        if timeout is not None or retries is not None:
+            outer_timeout = max(t + 2, t * (r + 1) + 2)
+        else:
+            outer_timeout = max(15, t * (r + 1) * 2)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "MIBS": "", "SNMPCONFPATH": conf_dir}
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=outer_timeout)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise RuntimeError(f"SNMP command timed out after {outer_timeout}s")
 
-        if proc.returncode != 0:
-            err = stderr.decode("utf-8", errors="replace").strip()
-            # Avoid ever echoing secrets in logs/errors
-            err = err[:200] if err else f"exit {proc.returncode}"
-            raise RuntimeError(f"SNMP error: {err}")
-        return stdout.decode("utf-8", errors="replace")
+        async def _exec() -> str:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+            )
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=outer_timeout)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise RuntimeError(f"SNMP command timed out after {outer_timeout}s")
 
-    async def _get(self, version: str, conf_dir: str, host: str, oid: str, extra: list[str] | None = None) -> str:
-        cmd = ["snmpget", "-v", version, "-t", str(self.s.snmp_timeout), "-r", str(self.s.snmp_retries), "-On", "-Oq"]
+            if proc.returncode != 0:
+                err = stderr.decode("utf-8", errors="replace").strip()
+                # Avoid ever echoing secrets in logs/errors
+                err = err[:200] if err else f"exit {proc.returncode}"
+                raise RuntimeError(f"SNMP error: {err}")
+            return stdout.decode("utf-8", errors="replace")
+
+        use_sem = sem if sem is not None else self._get_poll_sem()
+        async with use_sem:
+            return await _exec()
+
+    def _target_spec(self, host: str) -> str:
+        port = self.s.snmp_port_for(host)
+        if port == 161:
+            return host
+        if ":" in host and not host.startswith("["):
+            return f"[{host}]:{port}"
+        return f"{host}:{port}"
+
+    async def _get(
+        self,
+        version: str,
+        conf_dir: str,
+        host: str,
+        oid: str,
+        extra: list[str] | None = None,
+        timeout: int | None = None,
+        retries: int | None = None,
+        sem: asyncio.Semaphore | None = None,
+    ) -> str:
+        t = self.s.snmp_timeout if timeout is None else timeout
+        r = self.s.snmp_retries if retries is None else retries
+        cmd = ["snmpget", "-v", version, "-t", str(t), "-r", str(r), "-On", "-Oq"]
         if extra:
             cmd.extend(extra)
-        cmd.extend([host, oid])
-        out = await self._run(cmd, conf_dir)
+        cmd.extend([self._target_spec(host), oid])
+        out = await self._run(cmd, conf_dir, timeout=timeout, retries=retries, sem=sem)
         pairs = _split_kv(out)
         return pairs[0][1] if pairs else ""
+
+    async def _get_multi(
+        self,
+        version: str,
+        conf_dir: str,
+        host: str,
+        oids: list[str],
+        extra: list[str] | None = None,
+        timeout: int | None = None,
+        retries: int | None = None,
+        sem: asyncio.Semaphore | None = None,
+    ) -> dict[str, str]:
+        t = self.s.snmp_timeout if timeout is None else timeout
+        r = self.s.snmp_retries if retries is None else retries
+        cmd = ["snmpget", "-v", version, "-t", str(t), "-r", str(r), "-On", "-Oq"]
+        if extra:
+            cmd.extend(extra)
+        cmd.append(self._target_spec(host))
+        cmd.extend(oids)
+        out = await self._run(cmd, conf_dir, timeout=timeout, retries=retries, sem=sem)
+        return {k: v for k, v in _split_kv(out)}
 
     async def _walk(
         self,
@@ -310,26 +525,33 @@ class SnmpClient:
         oid: str,
         use_bulk: bool = True,
         extra: list[str] | None = None,
+        timeout: int | None = None,
+        retries: int | None = None,
+        sem: asyncio.Semaphore | None = None,
     ) -> list[tuple[str, str]]:
-        base = ["-v", version, "-t", str(self.s.snmp_timeout), "-r", str(self.s.snmp_retries), "-On", "-Oq"]
+        t = self.s.snmp_timeout if timeout is None else timeout
+        r = self.s.snmp_retries if retries is None else retries
+        base = ["-v", version, "-t", str(t), "-r", str(r), "-On", "-Oq"]
         if extra:
             base.extend(extra)
         if use_bulk:
-            cmd = ["snmpbulkwalk", f"-Cr{self.s.snmp_bulk_max_rep}", *base, host, oid]
+            cmd = ["snmpbulkwalk", f"-Cr{self.s.snmp_bulk_max_rep}", *base, self._target_spec(host), oid]
             try:
-                out = await self._run(cmd, conf_dir)
+                out = await self._run(cmd, conf_dir, timeout=timeout, retries=retries, sem=sem)
                 return _split_kv(out)
             except Exception as e:
                 if version == "2c" and self._switch_bulk_ok:
                     log.warning("SwOS GetBulk failed for %s (%s); falling back to snmpwalk", oid, e)
                 else:
                     raise
-        cmd = ["snmpwalk", *base, host, oid]
-        out = await self._run(cmd, conf_dir)
+        cmd = ["snmpwalk", *base, self._target_spec(host), oid]
+        out = await self._run(cmd, conf_dir, timeout=timeout, retries=retries, sem=sem)
         return _split_kv(out)
 
     async def _probe_sensors(self, version: str, conf_dir: str, host: str) -> dict[str, Any]:
         """Probe standard SNMP temperature, fan, and disk SMART OIDs generically on any device."""
+        if host in self._sensor_none_hosts:
+            return {"temp_c": None, "fan_rpm": None, "hdd_temp_c": None, "hdd": None}
         temps: list[float] = []
         fans: list[int] = []
 
@@ -443,16 +665,104 @@ class SnmpClient:
                 "disks": disks,
             }
 
-        return {
-            "temp_c": max(temps) if temps else None,
+        valid_temps = [t for t in temps if t > 0]
+        result = {
+            "temp_c": max(valid_temps) if valid_temps else None,
             "fan_rpm": max(fans) if fans else None,
             "hdd_temp_c": hdd_temp_c,
             "hdd": hdd,
         }
+        if result["temp_c"] is None and result["fan_rpm"] is None and result["hdd"] is None:
+            self._sensor_none_hosts.add(host)
+        return result
 
-    async def collect_router_metrics(self) -> dict[str, Any]:
+    async def probe_device(self, host: str) -> dict[str, Any] | None:
+        """Probe a candidate IP using a single multi-OID GET (v3 preferred, v2c fallback)."""
+        probe_oids = [OID_SYS_NAME, OID_SYS_DESCR, OID_IP_FORWARDING, OID_BRIDGE_NUM_PORTS]
+        cached_ver = self._host_version_cache.get(host)
+        candidates: list[tuple[str, str]] = []
+        if cached_ver == "3" and self._v3_dir:
+            candidates.append(("3", self._v3_dir))
+        elif cached_ver == "2c" and self._v2_dir:
+            candidates.append(("2c", self._v2_dir))
+        if self._v3_dir and ("3", self._v3_dir) not in candidates:
+            candidates.append(("3", self._v3_dir))
+        if self._v2_dir and ("2c", self._v2_dir) not in candidates:
+            candidates.append(("2c", self._v2_dir))
+
+        async def _try_ver(ver: str, cdir: str) -> tuple[str, str, dict[str, str]] | None:
+            try:
+                res = await self._get_multi(
+                    ver,
+                    cdir,
+                    host,
+                    probe_oids,
+                    timeout=self.s.snmp_discovery_timeout,
+                    retries=0,
+                    sem=self._get_disc_sem(),
+                )
+                if res:
+                    return ver, cdir, res
+            except Exception:
+                pass
+            return None
+
+        kv: dict[str, str] | None = None
+        hit_ver: str | None = None
+        hit_dir: str | None = None
+        if cached_ver and len(candidates) > 1:
+            # Fast-path cached version first; fallback only if it fails
+            first = await _try_ver(candidates[0][0], candidates[0][1])
+            if first:
+                hit_ver, hit_dir, kv = first
+            else:
+                results = await asyncio.gather(*(_try_ver(v, d) for v, d in candidates[1:]))
+                hit = next((r for r in results if r is not None), None)
+                if hit:
+                    hit_ver, hit_dir, kv = hit
+        else:
+            # Probe v3 and v2c concurrently; prefer v3 if both respond
+            results = await asyncio.gather(*(_try_ver(v, d) for v, d in candidates))
+            hits = [r for r in results if r is not None]
+            if hits:
+                hits.sort(key=lambda r: 0 if r[0] == "3" else 1)
+                hit_ver, hit_dir, kv = hits[0]
+
+        if not kv or not hit_ver or not hit_dir:
+            return None
+
+        self._host_version_cache[host] = hit_ver
+        sys_name = _unquote(kv.get(OID_SYS_NAME, ""))
+        sys_descr = _unquote(kv.get(OID_SYS_DESCR, ""))
+        ip_fwd = _parse_int(kv.get(OID_IP_FORWARDING))
+        bridge_ports = _parse_int(kv.get(OID_BRIDGE_NUM_PORTS))
+
+        has_default_route = False
+        if ip_fwd == 1:
+            try:
+                rrows = await self._walk(
+                    hit_ver,
+                    hit_dir,
+                    host,
+                    OID_CIDR_ROUTE_IFINDEX,
+                    use_bulk=False,
+                    timeout=self.s.snmp_discovery_timeout,
+                    retries=0,
+                    sem=self._get_disc_sem(),
+                )
+                has_default_route = any(
+                    k[len(OID_CIDR_ROUTE_IFINDEX) + 1 :].startswith("0.0.0.0.0.0.0.0.")
+                    for k, _ in rrows
+                )
+            except Exception:
+                has_default_route = False
+
+        caps = classify_device_capabilities(sys_name, sys_descr, ip_fwd, bridge_ports, has_default_route)
+        return {"ip": host, "version": hit_ver, **caps}
+
+    async def collect_router_metrics(self, host: str | None = None) -> dict[str, Any]:
         assert self._v3_dir is not None
-        h = self.s.router_host
+        h = host or self.s.router_host
         d = self._v3_dir
 
         uptime_raw, cpu_rows, st_type, st_descr, st_units, st_size, st_used = await asyncio.gather(
@@ -521,9 +831,9 @@ class SnmpClient:
             out["storage_used_pct"] = storage_used_pct
         return out
 
-    async def collect_router_topo(self) -> dict[str, Any]:
+    async def collect_router_topo(self, host: str | None = None) -> dict[str, Any]:
         assert self._v3_dir is not None
-        h = self.s.router_host
+        h = host or self.s.router_host
         d = self._v3_dir
 
         mac_rows, arp_mac_rows, arp_type_rows, route_rows = await asyncio.gather(
@@ -573,25 +883,30 @@ class SnmpClient:
             "default_wan_if_indices": sorted(default_wan_if_indices),
         }
 
-    async def collect_switch_metrics(self) -> dict[str, Any]:
-        assert self._v2_dir is not None
-        h = self.s.switch_host
-        d = self._v2_dir
-        bulk = self._switch_bulk_ok
+    async def collect_switch_metrics(
+        self,
+        host: str | None = None,
+        version: str = "2c",
+        sys_descr: str = "",
+    ) -> dict[str, Any]:
+        d = self._v3_dir if version == "3" else self._v2_dir
+        assert d is not None
+        h = host or self.s.switch_host
+        bulk = self._switch_bulk_ok if version == "2c" else True
 
         uptime_raw, descrs, names, statuses, speeds, in_hc, out_hc = await asyncio.gather(
-            self._get("2c", d, h, OID_SYS_UPTIME, extra=["-Ot"]),
-            self._walk("2c", d, h, OID_IF_DESCR, use_bulk=bulk),
-            self._walk("2c", d, h, OID_IF_NAME, use_bulk=bulk),
-            self._walk("2c", d, h, OID_IF_OPER_STATUS, use_bulk=bulk),
-            self._walk("2c", d, h, OID_IF_HIGH_SPEED, use_bulk=bulk),
-            self._walk("2c", d, h, OID_IF_HC_IN_OCTETS, use_bulk=bulk),
-            self._walk("2c", d, h, OID_IF_HC_OUT_OCTETS, use_bulk=bulk),
+            self._get(version, d, h, OID_SYS_UPTIME, extra=["-Ot"]),
+            self._walk(version, d, h, OID_IF_DESCR, use_bulk=bulk),
+            self._walk(version, d, h, OID_IF_NAME, use_bulk=bulk),
+            self._walk(version, d, h, OID_IF_OPER_STATUS, use_bulk=bulk),
+            self._walk(version, d, h, OID_IF_HIGH_SPEED, use_bulk=bulk),
+            self._walk(version, d, h, OID_IF_HC_IN_OCTETS, use_bulk=bulk),
+            self._walk(version, d, h, OID_IF_HC_OUT_OCTETS, use_bulk=bulk),
         )
         if not in_hc or not out_hc:
             in_hc, out_hc = await asyncio.gather(
-                self._walk("2c", d, h, OID_IF_IN_OCTETS_32, use_bulk=bulk),
-                self._walk("2c", d, h, OID_IF_OUT_OCTETS_32, use_bulk=bulk),
+                self._walk(version, d, h, OID_IF_IN_OCTETS_32, use_bulk=bulk),
+                self._walk(version, d, h, OID_IF_OUT_OCTETS_32, use_bulk=bulk),
             )
 
         name_m = {k.rsplit(".", 1)[-1]: _unquote(v) for k, v in names}
@@ -605,13 +920,7 @@ class SnmpClient:
         ports: list[dict[str, Any]] = []
         for i in indices:
             idx = str(i)
-            label = descr_m.get(idx) or name_m.get(idx) or f"Port{i}"
-            # SwOS exposes user label in ifDescr/ifName; resolve physical port from ifIndex
-            if i <= 8:
-                phys = f"Port{i}"
-            else:
-                phys = f"SFP{i - 8}"
-            display = phys if label.lower() == phys.lower() else f"{phys} ({label})"
+            phys, label, display = format_switch_port_name(i, descr_m.get(idx, ""), name_m.get(idx, ""), sys_descr)
             ports.append(
                 {
                     "if_index": i,
@@ -625,7 +934,7 @@ class SnmpClient:
                 }
             )
 
-        sensors = await self._probe_sensors("2c", d, h)
+        sensors = await self._probe_sensors(version, d, h)
         return {
             "uptime_sec": _parse_timeticks_sec(uptime_raw),
             "temp_c": sensors["temp_c"],
@@ -633,24 +942,24 @@ class SnmpClient:
             "ports": ports,
         }
 
-    async def collect_switch_topo(self) -> dict[str, Any]:
-        assert self._v2_dir is not None
-        h = self.s.switch_host
-        d = self._v2_dir
-        bulk = self._switch_bulk_ok
+    async def collect_switch_topo(self, host: str | None = None, version: str = "2c") -> dict[str, Any]:
+        d = self._v3_dir if version == "3" else self._v2_dir
+        assert d is not None
+        h = host or self.s.switch_host
+        bulk = self._switch_bulk_ok if version == "2c" else True
 
         bridge_mac: str | None = None
         try:
-            raw_ba = await self._get("2c", d, h, OID_BRIDGE_ADDR, extra=["-Ox"])
+            raw_ba = await self._get(version, d, h, OID_BRIDGE_ADDR, extra=["-Ox"])
             bridge_mac = normalize_mac(raw_ba)
         except Exception:
             bridge_mac = None
 
         base_ports, fdb_addrs, fdb_ports, fdb_status = await asyncio.gather(
-            self._walk("2c", d, h, OID_BASE_PORT_IFINDEX, use_bulk=bulk),
-            self._walk("2c", d, h, OID_FDB_ADDR, use_bulk=bulk, extra=["-Ox"]),
-            self._walk("2c", d, h, OID_FDB_PORT, use_bulk=bulk),
-            self._walk("2c", d, h, OID_FDB_STATUS, use_bulk=bulk),
+            self._walk(version, d, h, OID_BASE_PORT_IFINDEX, use_bulk=bulk),
+            self._walk(version, d, h, OID_FDB_ADDR, use_bulk=bulk, extra=["-Ox"]),
+            self._walk(version, d, h, OID_FDB_PORT, use_bulk=bulk),
+            self._walk(version, d, h, OID_FDB_STATUS, use_bulk=bulk),
         )
 
         port_to_ifindex: dict[int, int] = {}
@@ -685,17 +994,65 @@ class SnmpClient:
             if_index = port_to_ifindex.get(bp, bp)
             fdb_entries.append({"mac": mac, "bridge_port": bp, "if_index": if_index, "status": st})
 
+        # Fallback: Q-BRIDGE-MIB when VLAN-unaware BRIDGE-MIB returns empty
+        if not fdb_entries:
+            try:
+                q_rows = await self._walk(version, d, h, OID_QBRIDGE_FDB_PORT, use_bulk=bulk)
+                for k, raw in q_rows:
+                    suffix = k[len(OID_QBRIDGE_FDB_PORT) + 1 :]
+                    parts = suffix.split(".")
+                    if len(parts) < 7:
+                        continue
+                    mac_hex = ":".join(f"{int(x):02X}" for x in parts[-6:])
+                    bp = _parse_int(raw)
+                    if bp is None or bp <= 0:
+                        continue
+                    if_index = port_to_ifindex.get(bp, bp)
+                    fdb_entries.append({"mac": mac_hex, "bridge_port": bp, "if_index": if_index, "status": 3})
+            except Exception:
+                pass
+
         return {
             "bridge_mac": bridge_mac,
             "fdb": fdb_entries,
         }
+
+    async def collect_lldp_neighbors(self, host: str | None = None, version: str = "2c") -> list[dict[str, Any]]:
+        d = self._v3_dir if version == "3" else self._v2_dir
+        if not d:
+            return []
+        h = host or self.s.switch_host
+
+        async def _safe_walk(oid: str, extra: list[str] | None = None) -> list[tuple[str, str]]:
+            try:
+                return await self._walk(version, d, h, oid, use_bulk=False, extra=extra)
+            except Exception:
+                return []
+
+        loc_desc, rem_chassis, rem_port, rem_name = await asyncio.gather(
+            _safe_walk(OID_LLDP_LOC_PORT_DESC),
+            _safe_walk(OID_LLDP_REM_CHASSIS_ID, extra=["-Ox"]),
+            _safe_walk(OID_LLDP_REM_PORT_ID),
+            _safe_walk(OID_LLDP_REM_SYS_NAME),
+        )
+        return parse_lldp_rem_rows(loc_desc, rem_chassis, rem_port, rem_name)
 
     async def probe_host_snmpv3(self, host: str) -> dict[str, Any] | None:
         if not self._v3_dir:
             return None
         d = self._v3_dir
         try:
-            sys_descr = _unquote(await self._get("3", d, host, ".1.3.6.1.2.1.1.1.0"))
+            sys_descr = _unquote(
+                await self._get(
+                    "3",
+                    d,
+                    host,
+                    OID_SYS_DESCR,
+                    timeout=self.s.snmp_discovery_timeout,
+                    retries=0,
+                    sem=self._get_disc_sem(),
+                )
+            )
         except Exception:
             return None
         uptime_sec: int | None = None

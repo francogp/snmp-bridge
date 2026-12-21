@@ -468,6 +468,15 @@
         color: gaugeColorPct(ht, 48, 55),
       });
     }
+    if (n.fan_rpm != null) {
+      const pct = Math.max(4, Math.min(100, (n.fan_rpm / 8000) * 100));
+      g.push({
+        label: "FAN",
+        pct,
+        text: `${Math.round(n.fan_rpm)} RPM`,
+        color: gaugeColorPct(n.fan_rpm, 5500, 7000),
+      });
+    }
     if (n.storage_used_pct != null && n.type !== "nvr") {
       const fd = fullestDisk(n);
       const multi = (n.storage || []).length > 1;
@@ -508,7 +517,6 @@
       if (n.band && n.band !== "unknown") parts.push(n.band);
       if (n.rssi != null) parts.push(`${n.rssi}dBm`);
     }
-    if (n.fan_rpm != null) parts.push(`${n.fan_rpm} RPM`);
     return parts.join(" · ");
   }
 
@@ -728,8 +736,8 @@
       }
     };
 
-    const PUB_OFFSET_X = 68;
-    const PUB_GAP_Y = 18;
+    const PUB_OFFSET_X = 76;
+    const PUB_GAP_Y = 30;
     const pubExtraWidth = (nid) => {
       const pubList = publicHostsByParent[nid] || [];
       if (!pubList.length) return 0;
@@ -758,7 +766,7 @@
     for (const [rid, wlist] of Object.entries(wansByRouter)) {
       const rp = pos[rid];
       if (!rp) continue;
-      const gap = 18;
+      const gap = 36;
       const total = wlist.reduce((s, w) => s + nodeSize(w).w, 0) + (wlist.length - 1) * gap;
       let wx = rp.x - total / 2;
       for (const w of wlist) {
@@ -1310,7 +1318,7 @@
       const mx = (a.x + b.x) / 2;
       const my = (a.y + b.y) / 2;
       if (isPublicLink && b.lateralPublic && l.label) {
-        drawPill(labelLayer, a.x + srcW / 2 + 44, b.y - tgtH / 2 - 11, l.label, PUB_COLOR, "#e0f2fe", 8.6);
+        drawPill(labelLayer, b.x, b.y - tgtH / 2 - 11, l.label, PUB_COLOR, "#e0f2fe", 8.6);
       } else if (l.band === "backhaul" && l.label) {
         const lines = String(l.label).split(" / ");
         lines.forEach((ln, idx) => {
@@ -1318,7 +1326,7 @@
         });
       } else if (srcType === "wan") {
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0} / ${l.tx_mbps ?? 0} Mbps` : "";
-        drawPill(labelLayer, mx, my, [l.label || "", rate], stroke, "#e4e4e7", 9.2);
+        drawPill(labelLayer, a.x, a.y + srcH / 2 + 24, [l.label || "", rate], stroke, "#e4e4e7", 9.0);
       } else if (tgtType === "switch") {
         const p = shortPortLabel(l.label);
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
@@ -1376,7 +1384,7 @@
         }, gaugeSubtitle(n)));
         const padX = 11;
         const lblW = 28;
-        const valW = 30;
+        const valW = gauges.some((gg) => String(gg.text).includes("RPM")) ? 48 : 30;
         const trackX = -w / 2 + padX + lblW;
         const trackW = Math.max(40, w - padX * 2 - lblW - valW);
         const barH = 5;

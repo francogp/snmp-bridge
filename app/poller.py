@@ -1540,6 +1540,11 @@ class BridgeState:
                 "uptime_sec": hstats.get("uptime_sec"),
                 "source": source,
             }
+            if hstats.get("storage"):
+                node["storage"] = hstats["storage"]
+                node["storage_used_pct"] = hstats.get("storage_used_pct")
+            if hstats.get("fan_rpm") is not None:
+                node["fan_rpm"] = hstats["fan_rpm"]
             if real_nm:
                 node["real_name"] = str(real_nm)
             if alias_nm:

@@ -610,12 +610,12 @@
   const PUB_MIN_W = 156;
   let lastTopologyData = null;
 
-  function layoutMultiDevice(nodes, links) {
+  function layout(nodes, links) {
     const pos = {};
     const nodeById = Object.fromEntries(nodes.map((n) => [n.id, n]));
     const routers = nodes.filter((n) => n.type === "router");
     const wans = nodes.filter((n) => n.type === "wan");
-    const infraTypes = new Set(["router", "switch", "hub"]);
+    const infraTypes = new Set(["router", "switch", "hub", "nvr", "ap"]);
 
     // Build parent -> children map strictly from the rooted tree (excluding WAN->router and public lateral band)
     const publicHostsByParent = {};
@@ -638,9 +638,10 @@
 
     const splitChildren = (nid) => {
       const all = childrenByParent[nid] || [];
+      const typeOrder = { switch: 0, nvr: 1, ap: 2, hub: 3 };
       const infra = all
         .filter((c) => infraTypes.has(c.type))
-        .sort((a, b) => (a.type === b.type ? (a.name || "").localeCompare(b.name || "") : (a.type === "switch" ? -1 : 1)));
+        .sort((a, b) => (a.type === b.type ? (a.name || "").localeCompare(b.name || "") : ((typeOrder[a.type] ?? 9) - (typeOrder[b.type] ?? 9))));
       const hosts = all
         .filter((c) => !infraTypes.has(c.type))
         .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
@@ -803,147 +804,6 @@
     const maxY = Math.max(...ys, 600) + 60;
     if (!userMoved) {
       vb = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
-      applyVb();
-    }
-    return pos;
-  }
-
-  function layout(nodes, links) {
-    const routerCount = nodes.filter((n) => n.type === "router").length;
-    const switchCount = nodes.filter((n) => n.type === "switch").length;
-    if (routerCount > 1 || switchCount > 1) {
-      return layoutMultiDevice(nodes, links);
-    }
-    const pos = {};
-    const byType = (t) => nodes.filter((n) => n.type === t);
-    const wans = byType("wan");
-    const router = byType("router");
-    const sw = byType("switch");
-    const aps = byType("ap");
-    const hubs = byType("hub");
-    const hosts = nodes.filter((n) => n.type === "host");
-    const nvrs = byType("nvr");
-    const cams = byType("camera");
-    const wifi = byType("wifi_client");
-
-    const nodeGap = 24;
-    const rowWidth = (arr, gap) => {
-      if (!arr.length) return 0;
-      return arr.reduce((sum, n) => sum + nodeSize(n).w, 0) + (arr.length - 1) * gap;
-    };
-    const placeRow = (arr, y, xCenter, gap) => {
-      if (!arr.length) return;
-      const totalW = rowWidth(arr, gap);
-      let cursor = xCenter - totalW / 2;
-      arr.forEach((n) => {
-        const w = nodeSize(n).w;
-        pos[n.id] = { x: cursor + w / 2, y };
-        cursor += w + gap;
-      });
-    };
-
-    // Dynamic non-overlapping 3-lane layout (left: Switch+wired+NVR cams, center: router ARP cache, right: APs+Wi-Fi)
-    const swChildren = new Set(links.filter((l) => sw[0] && l.source === sw[0].id).map((l) => l.target));
-    const swNodes = hosts.filter((n) => swChildren.has(n.id)).concat(nvrs, hubs);
-    const hubKids = hosts.filter((n) => !swChildren.has(n.id) && links.some((l) => l.target === n.id && l.source.startsWith("hub:")));
-    const arpList = hosts.filter((h) => String(h.source || "").startsWith("arp_fallback") && !swChildren.has(h.id) && !hubKids.includes(h));
-    const rightClients = wifi;
-
-    const camCols = 4;
-    const camColGap = 112;
-    const camRowGap = 46;
-    const camW = cams.length ? (Math.min(camCols, cams.length) - 1) * camColGap + 102 : 0;
-
-    const swGap = nodeGap;
-    const swRowW = swNodes.length ? rowWidth(swNodes, swGap) : 156;
-    const hubRowW = hubKids.length ? rowWidth(hubKids, nodeGap) : 0;
-    const lastSwW = swNodes.length ? nodeSize(swNodes[swNodes.length - 1]).w : 156;
-    // Extra right padding if the rightmost switch child is the NVR with a 4-col camera grid
-    const nvrExtraRight = (nvrs.length && cams.length) ? Math.max(0, camW / 2 - lastSwW / 2) : 0;
-    const leftWidth = Math.max(swRowW, hubRowW, camW, 200) + nvrExtraRight;
-
-    const arpCols = Math.max(1, Math.min(3, arpList.length || 1));
-    const maxArpW = arpList.length ? Math.max(...arpList.map((n) => nodeSize(n).w)) : 132;
-    const colGap = Math.max(152, maxArpW + nodeGap);
-    const rowGap = 72;
-    const arpLaneW = arpList.length ? (arpCols - 1) * colGap + maxArpW : 0;
-
-    const cols = 4;
-    const maxWifiW = rightClients.length ? Math.max(...rightClients.map((n) => nodeSize(n).w)) : 132;
-    const wifiColGap = Math.max(152, maxWifiW + nodeGap);
-    const rightGridCols = Math.max(1, Math.min(cols, rightClients.length || 1));
-    const rightGridW = (rightGridCols - 1) * wifiColGap + maxWifiW;
-    const apsW = aps.length ? rowWidth(aps, 160) : 156;
-    const rightWidth = Math.max(rightGridW, apsW, 200);
-
-    const SUBTREE_GAP = 80;
-    const leftCenter = leftWidth / 2;
-    const centerWidth = arpLaneW > 0 ? arpLaneW + SUBTREE_GAP : SUBTREE_GAP;
-    const rootCenter = leftWidth + centerWidth / 2;
-    const rightCenter = leftWidth + centerWidth + rightWidth / 2;
-
-    placeRow(wans, 64, rootCenter, 150);
-    placeRow(router, 190, rootCenter, 40);
-
-    if (sw.length) pos[sw[0].id] = { x: leftCenter, y: 318 };
-    placeRow(aps, 318, rightCenter, 160);
-
-    // Place switch children left of center lane (always strictly <= leftWidth)
-    const swRowCenter = leftCenter - nvrExtraRight / 2;
-    placeRow(swNodes, 480, swRowCenter, swGap);
-
-    // Place compact camera grid directly under NVR node (guaranteed inside leftWidth)
-    let camBottomY = 500;
-    if (nvrs.length && cams.length) {
-      const nvrPos = pos[nvrs[0].id];
-      const gridSpan = (Math.min(camCols, cams.length) - 1) * camColGap;
-      const startX = Math.max(51, Math.min(nvrPos.x - gridSpan / 2, leftWidth - gridSpan - 51));
-      const startY = nvrPos.y + nodeSize(nvrs[0]).h / 2 + 44;
-      cams.forEach((c, idx) => {
-        const r = Math.floor(idx / camCols);
-        const col = idx % camCols;
-        pos[c.id] = { x: startX + col * camColGap, y: startY + r * camRowGap };
-        camBottomY = Math.max(camBottomY, startY + r * camRowGap);
-      });
-    }
-
-    placeRow(hubKids, Math.max(600, camBottomY + 72), swRowCenter, nodeGap);
-
-    // Center lane: ARP-only hosts directly under router (true top-edge stacking, 28px badge-safe gap)
-    if (arpList.length) {
-      const arpLeft = rootCenter - ((arpCols - 1) * colGap) / 2;
-      let arpTop = 452;
-      for (let i = 0; i < arpList.length; i += arpCols) {
-        const rowNodes = arpList.slice(i, i + arpCols);
-        const rowH = Math.max(...rowNodes.map((n) => nodeSize(n).h), 46);
-        const rowCenterY = arpTop + rowH / 2;
-        rowNodes.forEach((n, c) => {
-          pos[n.id] = { x: arpLeft + c * colGap, y: rowCenterY };
-        });
-        arpTop += rowH + 28;
-      }
-    }
-
-    // Wi-Fi clients in clean rows centered under APs (true top-edge stacking, 28px badge-safe gap)
-    const apLeft = rightCenter - ((rightGridCols - 1) * wifiColGap) / 2;
-    let wifiTop = 452;
-    for (let i = 0; i < wifi.length; i += cols) {
-      const rowNodes = wifi.slice(i, i + cols);
-      const rowH = Math.max(...rowNodes.map((n) => nodeSize(n).h), 46);
-      const rowCenterY = wifiTop + rowH / 2;
-      rowNodes.forEach((n, c) => {
-        pos[n.id] = { x: apLeft + c * wifiColGap, y: rowCenterY };
-      });
-      wifiTop += rowH + 28;
-    }
-
-    const xs = nodes.filter((n) => pos[n.id]).map((n) => [pos[n.id].x - nodeSize(n).w / 2, pos[n.id].x + nodeSize(n).w / 2]).flat();
-    const ys = nodes.filter((n) => pos[n.id]).map((n) => pos[n.id].y + nodeSize(n).h / 2);
-    const minX = Math.min(...xs, 0) - 60;
-    const maxX = Math.max(...xs, 1200) + 60;
-    const maxY = Math.max(...ys, 620) + 50;
-    if (!userMoved) {
-      vb = { x: minX, y: 0, w: maxX - minX, h: maxY };
       applyVb();
     }
     return pos;
@@ -1223,17 +1083,14 @@
     graph.textContent = "";
     const nodes = data.nodes || [];
     const links = data.links || [];
-    const isMulti = nodes.filter((n) => n.type === "router").length > 1 || nodes.filter((n) => n.type === "switch").length > 1;
     const pos = layout(nodes, links);
     const nodeById = Object.fromEntries(nodes.map((n) => [n.id, n]));
     const incomingLink = Object.fromEntries(links.map((l) => [l.target, l]));
     const hiddenHostCounts = {};
-    if (isMulti) {
-      for (const l of links) {
-        const tgt = nodeById[l.target];
-        if (tgt && tgt.type === "host" && !pos[tgt.id]) {
-          hiddenHostCounts[l.source] = (hiddenHostCounts[l.source] || 0) + 1;
-        }
+    for (const l of links) {
+      const tgt = nodeById[l.target];
+      if (tgt && tgt.type === "host" && !pos[tgt.id]) {
+        hiddenHostCounts[l.source] = (hiddenHostCounts[l.source] || 0) + 1;
       }
     }
 
@@ -1280,7 +1137,7 @@
         } else {
           pathD = `M ${rxStart},${ryStart} H ${midX - r} Q ${midX},${ryStart} ${midX},${ryStart + dirY * r} V ${lyEnd - dirY * r} Q ${midX},${lyEnd} ${midX + r},${lyEnd} H ${lxEnd}`;
         }
-      } else if (isMulti && tgtType === "host" && b.railX != null) {
+      } else if ((tgtType === "host" || tgtType === "camera" || tgtType === "wifi_client") && b.railX != null) {
         // Option A: vertical side-rail bus per column -> horizontal branch into host left edge (zero card crossings)
         const busY = sy + 28;
         const railX = b.railX;
@@ -1295,7 +1152,7 @@
           const rBus = Math.min(r, dxBus / 2);
           pathD = `M ${sx},${sy} V ${busY - rBus} Q ${sx},${busY} ${sx + dirH * rBus},${busY} H ${railX - dirH * rBus} Q ${railX},${busY} ${railX},${busY + rBus} V ${endY - r} Q ${railX},${endY} ${railX + r},${endY} H ${cardLeftX}`;
         }
-      } else if (!isMulti || isWireless || Math.abs(sx - tx) < 4 || sy >= ty) {
+      } else if (isWireless || Math.abs(sx - tx) < 4 || sy >= ty) {
         pathD = `M ${a.x},${a.y} L ${b.x},${b.y}`;
       } else {
         // Rounded orthogonal step connector (prevents diagonal spaghetti across subtrees)
@@ -1332,12 +1189,10 @@
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
         const txt = [p, rate].filter(Boolean).join(" · ");
         if (txt) {
-          const px = isMulti ? b.x : mx;
-          const py = isMulti ? (b.y - tgtH / 2 - 12) : (my - 2);
-          drawPill(labelLayer, px, py, txt, stroke, "#e4e4e7", 9.0);
+          drawPill(labelLayer, b.x, b.y - tgtH / 2 - 12, txt, stroke, "#e4e4e7", 9.0);
         }
       } else if (srcType === "router" && tgtType === "ap") {
-        drawPill(labelLayer, mx, my - 2, "LAN AP", "#22c55e", "#dcfce7", 9.5);
+        drawPill(labelLayer, b.x, b.y - tgtH / 2 - 11, "LAN AP", "#22c55e", "#dcfce7", 9.0);
       } else if (srcType === "switch" && (tgtType === "host" || tgtType === "hub" || tgtType === "nvr")) {
         const rate = (l.rx_mbps != null || l.tx_mbps != null) ? `${l.rx_mbps ?? 0}/${l.tx_mbps ?? 0}M` : "";
         const txt = [shortPortLabel(l.label), rate].filter(Boolean).join(" · ");
@@ -1432,7 +1287,7 @@
           x: w / 2 - bw / 2 + 6, y: -h / 2 + 3.5, "font-size": 11, "text-anchor": "middle"
         }, badgeTxt));
       }
-      if (isMulti && (hiddenHostCounts[n.id] > 0 || expandedParents.has(n.id))) {
+      if (hiddenHostCounts[n.id] > 0 || expandedParents.has(n.id)) {
         const isExp = expandedParents.has(n.id);
         const cnt = hiddenHostCounts[n.id] || 0;
         const btxt = isExp ? "− hosts" : `+${cnt} hosts`;

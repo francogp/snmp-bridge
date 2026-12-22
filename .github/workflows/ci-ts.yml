@@ -31,13 +31,17 @@ jobs:
           fi
       - uses: actions/setup-node@v4
         with:
-          node-version: '26'
-          cache: npm
+          node-version: '26.15.1'
       - name: Rewrite git+ssh GitHub URLs to HTTPS
         run: |
           git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
           git config --global url."https://github.com/".insteadOf "git@github.com:"
-      - run: npm install -g npm@12.2.3
+      - name: Upgrade npm to 12.2.3
+        run: |
+          npm install -g npm@12.2.3
+          hash -r
+          node -v
+          npm -v
       - run: npm ci --allow-git=all
       - run: npm run build:ui
       - run: npm run build:plugin

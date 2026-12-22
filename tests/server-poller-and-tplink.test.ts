@@ -95,7 +95,9 @@ describe('server/poller BridgeState lifecycle', () => {
         bridge_mac: 'AA:BB:CC:00:00:02',
         fdb: [{ mac: 'AA:BB:CC:00:00:01', bridge_port: 1, if_index: 1, status: 3 }]
       })),
-      collectLldpNeighbors: vi.fn(async () => [])
+      collectLldpNeighbors: vi.fn(async () => []),
+      probeDevice: vi.fn(async () => null),
+      probeHostSnmpv3: vi.fn(async () => null)
     } as unknown as SnmpClient;
 
     const fakeTplink = {

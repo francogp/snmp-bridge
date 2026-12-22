@@ -522,6 +522,7 @@ export function mountTopologyWidget(
   void (async () => {
     await fetchPrefs();
     await fetchTopology();
+    void fetchHistory();
   })();
 
   return {

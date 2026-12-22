@@ -9,7 +9,11 @@ import type {
   TopologyPrefs
 } from '../shared/types.ts';
 import { renderDetailPanel } from './detailPanel.ts';
-import { renderHistoryCharts } from './historyView.ts';
+import {
+  listHistorySwitches,
+  renderHistoryCharts,
+  renderNodeHistoryCharts
+} from './historyView.ts';
 import { renderStatusBar, renderTopologySvg, showTooltip } from './renderer.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
@@ -120,8 +124,25 @@ export function mountTopologyWidget(
   topoView.append(legend, svg);
 
   const histView = hEl('div', 'sb-hist-view');
+  const histToolbar = hEl('div', 'sb-hist-toolbar');
+  const histFilter = globalThis.document.createElement('input');
+  histFilter.type = 'search';
+  histFilter.className = 'sb-hist-filter';
+  histFilter.placeholder = 'Filtrar gráficas por nombre, IP o puerto...';
+  histFilter.setAttribute('aria-label', 'Filtrar gráficas de historial');
+  const histSwitchSelect = globalThis.document.createElement('select');
+  histSwitchSelect.className = 'sb-hist-switch-select';
+  histSwitchSelect.setAttribute('aria-label', 'Filtrar por switch');
+  const makeAllDevicesOption = (): HTMLOptionElement => {
+    const opt = globalThis.document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Todos los equipos';
+    return opt;
+  };
+  histSwitchSelect.appendChild(makeAllDevicesOption());
+  histToolbar.append(histFilter, histSwitchSelect);
   const charts = hEl('div', 'sb-chart-grid');
-  histView.appendChild(charts);
+  histView.append(histToolbar, charts);
 
   const tooltip = hEl('div', 'sb-tooltip');
   const detailPanel = hEl('aside', 'sb-detail-panel');
@@ -136,12 +157,69 @@ export function mountTopologyWidget(
   let expandAllHosts = false;
   let lastEtag: string | null = null;
   let lastData: TopologyPayload | null = null;
+  let lastHistory: HistoryPayload | null = null;
   let selectedNodeId: string | null = null;
-  let userMoved = false;
   const DEFAULT_VB_X = -400;
   const DEFAULT_VB_W = 1320;
   const DEFAULT_VB_H = 760;
-  let vb = { x: DEFAULT_VB_X, y: 0, w: DEFAULT_VB_W, h: DEFAULT_VB_H };
+  const VB_SAVE_DEBOUNCE_MS = 150;
+  const vbStorageKey = `snmp-bridge:camera-vb:${baseUrl}`;
+
+  const loadSavedVb = (): { x: number; y: number; w: number; h: number } | null => {
+    try {
+      const raw = globalThis.localStorage?.getItem(vbStorageKey);
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const obj = parsed as Record<string, unknown>;
+      const { x, y, w, h } = obj;
+      if (
+        typeof x === 'number' &&
+        typeof y === 'number' &&
+        typeof w === 'number' &&
+        typeof h === 'number' &&
+        Number.isFinite(x) &&
+        Number.isFinite(y) &&
+        Number.isFinite(w) &&
+        Number.isFinite(h) &&
+        w > 0 &&
+        h > 0
+      ) {
+        return { x, y, w, h };
+      }
+    } catch {
+      // Ignore unavailable/blocked storage
+    }
+    return null;
+  };
+
+  let vbSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearSavedVb = (): void => {
+    if (vbSaveTimer !== null) {
+      clearTimeout(vbSaveTimer);
+      vbSaveTimer = null;
+    }
+    try {
+      globalThis.localStorage?.removeItem(vbStorageKey);
+    } catch {
+      // Ignore unavailable/blocked storage
+    }
+  };
+  const scheduleSaveVb = (): void => {
+    if (vbSaveTimer !== null) clearTimeout(vbSaveTimer);
+    vbSaveTimer = setTimeout(() => {
+      vbSaveTimer = null;
+      try {
+        globalThis.localStorage?.setItem(vbStorageKey, JSON.stringify(vb));
+      } catch {
+        // Ignore quota/blocked storage
+      }
+    }, VB_SAVE_DEBOUNCE_MS);
+  };
+
+  const savedVb = loadSavedVb();
+  let userMoved = savedVb !== null;
+  let vb = savedVb ?? { x: DEFAULT_VB_X, y: 0, w: DEFAULT_VB_W, h: DEFAULT_VB_H };
   let dragging: { id: number; x: number; y: number; vbX: number; vbY: number } | null = null;
   let dragStart: { x: number; y: number } | null = null;
   let destroyed = false;
@@ -149,6 +227,7 @@ export function mountTopologyWidget(
   const applyVb = (): void => {
     svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
   };
+  applyVb();
 
   const renderGraph = (data: TopologyPayload): void => {
     tooltip.style.display = 'none';
@@ -166,6 +245,8 @@ export function mountTopologyWidget(
           selectedNodeId = null;
           detailPanel.style.display = 'none';
         });
+        if (lastHistory) renderNodeHistoryCharts(detailPanel, node, lastHistory);
+        else void fetchHistory();
         options.onNodeSelect?.(node);
       },
       onToggleExpand: (nodeId) => {
@@ -173,7 +254,7 @@ export function mountTopologyWidget(
         else expandedParents.add(nodeId);
         if (lastData) renderGraph(lastData);
       },
-      onHoverNode: (ev, node, inc) => showTooltip(tooltip, main, ev, node, inc),
+      onHoverNode: (ev, node, inc) => showTooltip(tooltip, main, ev, node, inc, lastHistory),
       onLeaveNode: () => {
         tooltip.style.display = 'none';
       },
@@ -191,11 +272,13 @@ export function mountTopologyWidget(
           selectedNodeId = null;
           detailPanel.style.display = 'none';
         });
+        if (lastHistory) renderNodeHistoryCharts(detailPanel, sel, lastHistory);
       }
     }
   };
 
   const fitAll = (): void => {
+    clearSavedVb();
     userMoved = false;
     if (lastData) renderGraph(lastData);
   };
@@ -232,11 +315,40 @@ export function mountTopologyWidget(
         return;
       }
       const data = (await res.json()) as HistoryPayload;
-      if (!destroyed) renderHistoryCharts(charts, data);
+      if (destroyed) return;
+      lastHistory = data;
+      const prevSw = histSwitchSelect.value;
+      histSwitchSelect.textContent = '';
+      histSwitchSelect.appendChild(makeAllDevicesOption());
+      for (const swName of listHistorySwitches(data)) {
+        const opt = globalThis.document.createElement('option');
+        opt.value = swName;
+        opt.textContent = swName;
+        histSwitchSelect.appendChild(opt);
+      }
+      if ([...histSwitchSelect.options].some((o) => o.value === prevSw)) {
+        histSwitchSelect.value = prevSw;
+      }
+      renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value);
+      if (selectedNodeId && lastData) {
+        const sel = lastData.nodes.find((n) => n.id === selectedNodeId);
+        if (sel) renderNodeHistoryCharts(detailPanel, sel, data);
+      }
     } catch (err) {
       reportError(err);
     }
   };
+
+  histFilter.addEventListener('input', () => {
+    if (lastHistory) {
+      renderHistoryCharts(charts, lastHistory, histFilter.value, histSwitchSelect.value);
+    }
+  });
+  histSwitchSelect.addEventListener('change', () => {
+    if (lastHistory) {
+      renderHistoryCharts(charts, lastHistory, histFilter.value, histSwitchSelect.value);
+    }
+  });
 
   const fetchPrefs = async (): Promise<void> => {
     try {
@@ -280,6 +392,7 @@ export function mountTopologyWidget(
       vb.y = dragging.vbY - ((e.clientY - dragging.y) / rect.height) * vb.h;
       userMoved = true;
       applyVb();
+      scheduleSaveVb();
     },
     { signal }
   );
@@ -310,6 +423,7 @@ export function mountTopologyWidget(
       vb.h = newH;
       userMoved = true;
       applyVb();
+      scheduleSaveVb();
     },
     { passive: false, signal }
   );
@@ -414,6 +528,10 @@ export function mountTopologyWidget(
     refresh: fetchTopology,
     destroy: () => {
       destroyed = true;
+      if (vbSaveTimer !== null) {
+        clearTimeout(vbSaveTimer);
+        vbSaveTimer = null;
+      }
       listeners.abort();
       svg.removeEventListener('pointerup', endDrag);
       svg.removeEventListener('pointercancel', endDrag);

@@ -1,11 +1,14 @@
 /**
  * Core polling orchestrator, multi-device tree inference, and topology builder.
  */
+import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
+import { isPublicIp } from './ipUtils.ts';
 
+import { normalizeMac } from '../shared/mac.ts';
 import type { MeshAp, MeshClient, TopologyPayload } from '../shared/types.ts';
 import { isIpInCidr, type Settings } from './config.ts';
-import type { MetricsDB } from './db.ts';
+import type { MetricsDB, NodeOverride } from './db.ts';
 import { collectDhcpLeases, type DhcpLeaseEntry } from './dhcpClient.ts';
 import { collectNvr, type NvrPayload } from './nvrClient.ts';
 import { OuiResolver } from './portClassifier.ts';
@@ -21,24 +24,70 @@ import {
 } from './winExporterClient.ts';
 
 const IPV4_FAMILY = 4;
-const IPV6_FAMILY = 6;
-const PRIVATE_CLASS_A_OCTET = 10;
-const LOOPBACK_OCTET = 127;
-const LINK_LOCAL_FIRST_OCTET = 169;
-const LINK_LOCAL_SECOND_OCTET = 254;
-const PRIVATE_CLASS_B_FIRST_OCTET = 172;
-const PRIVATE_CLASS_B_SECOND_MIN = 16;
-const PRIVATE_CLASS_B_SECOND_MAX = 31;
-const PRIVATE_CLASS_C_FIRST_OCTET = 192;
-const PRIVATE_CLASS_C_SECOND_OCTET = 168;
-const CGNAT_FIRST_OCTET = 100;
-const CGNAT_MIN = 64;
-const CGNAT_MAX = 127;
-const MULTICAST_MIN = 224;
 const DEFAULT_NEG_BACKOFF_SEC = 300;
 const FORCE_REFRESH_COOLDOWN_SEC = 10;
 const NEG_BACKOFF_SCHEDULE = [300, 1800, 7200] as const;
+const MAX_SWEEP_HOSTS = 1024;
+const INITIAL_DISCOVERY_DELAY_MS = 2000;
 const MS_PER_SECOND = 1000;
+
+function readLocalArpTable(): Array<{ ip: string; mac: string }> {
+  try {
+    const raw = readFileSync('/proc/net/arp', 'utf8');
+    const out: Array<{ ip: string; mac: string }> = [];
+    for (const line of raw.split(/\r?\n/).slice(1)) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 4) continue;
+      const ipStr = parts[0] ?? '';
+      const mac = normalizeMac(parts[3]);
+      if (ipStr && mac && mac !== '00:00:00:00:00:00') {
+        out.push({ ip: ipStr, mac });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function expandIpv4CidrHosts(cidr: string, maxHosts: number): string[] {
+  const slashIdx = cidr.indexOf('/');
+  if (slashIdx <= 0) return [];
+  const ipStr = cidr.slice(0, slashIdx).trim();
+  const prefix = Number.parseInt(cidr.slice(slashIdx + 1), 10);
+  if (isIP(ipStr) !== IPV4_FAMILY || Number.isNaN(prefix) || prefix < 23 || prefix > 32) return [];
+  const octs = ipStr.split('.').map((p) => Number.parseInt(p, 10));
+  const base =
+    (((octs[0] ?? 0) << 24) | ((octs[1] ?? 0) << 16) | ((octs[2] ?? 0) << 8) | (octs[3] ?? 0)) >>>
+    0;
+  const total = 2 ** (32 - prefix);
+  const net = prefix === 32 ? base : (base & ((0xffffffff << (32 - prefix)) >>> 0)) >>> 0;
+  const start = prefix >= 31 ? net : net + 1;
+  const end = prefix >= 31 ? net + total - 1 : net + total - 2;
+  const out: string[] = [];
+  for (let addr = start; addr <= end && out.length < maxHosts; addr++) {
+    out.push(
+      `${String((addr >>> 24) & 255)}.${String((addr >>> 16) & 255)}.${String((addr >>> 8) & 255)}.${String(addr & 255)}`
+    );
+  }
+  return out;
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>
+): Promise<void> {
+  const limit = Math.max(1, concurrency);
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      const cur = items[idx++];
+      if (cur !== undefined) await fn(cur);
+    }
+  });
+  await Promise.all(workers);
+}
 
 export interface TplinkClientLike {
   poll(): Promise<{
@@ -83,45 +132,7 @@ export interface ManagedDevice {
   miss_count: number;
 }
 
-export function isPublicIp(ipStr: string | null | undefined): boolean {
-  if (!ipStr) return false;
-  const s = ipStr.trim();
-  const fam = isIP(s);
-  if (fam === IPV4_FAMILY) {
-    const parts = s.split('.').map((p) => Number.parseInt(p, 10));
-    const [a = 0, b = 0] = parts;
-    if (a === 0 || a === PRIVATE_CLASS_A_OCTET || a === LOOPBACK_OCTET) return false;
-    if (a === LINK_LOCAL_FIRST_OCTET && b === LINK_LOCAL_SECOND_OCTET) return false;
-    if (
-      a === PRIVATE_CLASS_B_FIRST_OCTET &&
-      b >= PRIVATE_CLASS_B_SECOND_MIN &&
-      b <= PRIVATE_CLASS_B_SECOND_MAX
-    ) {
-      return false;
-    }
-    if (a === PRIVATE_CLASS_C_FIRST_OCTET && b === PRIVATE_CLASS_C_SECOND_OCTET) return false;
-    if (a === CGNAT_FIRST_OCTET && b >= CGNAT_MIN && b <= CGNAT_MAX) return false;
-    if (a >= MULTICAST_MIN) return false;
-    return true;
-  }
-  if (fam === IPV6_FAMILY) {
-    const low = s.toLowerCase();
-    if (low === '::' || low === '::1') return false;
-    if (
-      low.startsWith('fc') ||
-      low.startsWith('fd') ||
-      low.startsWith('fe8') ||
-      low.startsWith('fe9') ||
-      low.startsWith('fea') ||
-      low.startsWith('feb') ||
-      low.startsWith('ff')
-    ) {
-      return false;
-    }
-    return true;
-  }
-  return false;
-}
+export { isPublicIp };
 
 export function negBackoffSec(failCount: number): number {
   const idx = Math.min(Math.max(0, failCount - 1), NEG_BACKOFF_SCHEDULE.length - 1);
@@ -189,6 +200,12 @@ export class BridgeState {
   >();
 
   public switchLiveName: string | null = null;
+  public hostSnmpStats = new Map<string, Record<string, unknown>>();
+  public nodeOverrides = new Map<string, NodeOverride>();
+  public initialDiscoveryDone: boolean;
+  private ipToDevId = new Map<string, string>();
+  private negCache = new Map<string, { mac: string | null; fails: number; retryAtMono: number }>();
+  private discoveryInFlight = false;
   public topologyPayload: TopologyPayload = {
     nodes: [],
     links: []
@@ -207,6 +224,7 @@ export class BridgeState {
     this.db = db;
     this.snmp = snmp;
     this.tplink = tplink;
+    this.initialDiscoveryDone = !settings.snmpDiscoveryEnabled;
     this.oui = new OuiResolver(
       db,
       settings.ouiSourceUrl,
@@ -222,8 +240,16 @@ export class BridgeState {
 
   public start(): void {
     this.oui.loadFromDb();
+    this.nodeOverrides = this.db.getNodeOverrides();
     void this.oui.refreshIfStale();
     void this.pollAllOnce();
+    if (this.s.snmpDiscoveryEnabled) {
+      const initDisc = setTimeout(() => {
+        void this.refreshDeviceIdentities().then(() => this.discoverDevicesOnce());
+      }, INITIAL_DISCOVERY_DELAY_MS);
+      initDisc.unref();
+      this.timers.push(initDisc);
+    }
     const metricsTimer = setInterval(() => {
       void this.collectMetricsOnce();
     }, this.s.snmpMetricsInterval * MS_PER_SECOND);
@@ -235,6 +261,14 @@ export class BridgeState {
     }, this.s.snmpTopoInterval * MS_PER_SECOND);
     topoTimer.unref();
     this.timers.push(topoTimer);
+
+    if (this.s.snmpDiscoveryEnabled) {
+      const discoveryTimer = setInterval(() => {
+        void this.discoverDevicesOnce();
+      }, this.s.snmpDiscoveryInterval * MS_PER_SECOND);
+      discoveryTimer.unref();
+      this.timers.push(discoveryTimer);
+    }
 
     if (this.s.tplinkEnabled) {
       const wifiTimer = setInterval(() => {
@@ -302,9 +336,134 @@ export class BridgeState {
   public async seedConfiguredDevices(): Promise<void> {
     if (this.s.routerEnabled && this.s.routerHost) {
       this.ensureDevice('router', this.s.routerHost, this.s.routerName, 'router', '3');
+      this.ipToDevId.set(this.s.routerHost, 'router');
     }
     if (this.s.switchEnabled && this.s.switchHost) {
       this.ensureDevice('switch', this.s.switchHost, this.s.switchName, 'switch', '2c');
+      this.ipToDevId.set(this.s.switchHost, 'switch');
+    }
+  }
+
+  private collectManagedIps(): Set<string> {
+    const out = new Set<string>();
+    for (const d of this.devices.values()) out.add(d.ip);
+    return out;
+  }
+
+  private collectSweepCandidates(): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const add = (ip: string): void => {
+      const s = ip.trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    };
+    if (this.s.routerHost) add(this.s.routerHost);
+    if (this.s.switchHost) add(this.s.switchHost);
+    for (const ovHost of this.s.snmpPortOverrides.keys()) add(ovHost);
+    for (const d of this.devices.values()) {
+      for (const row of d.topo?.arp ?? []) {
+        if (row.ip) add(row.ip);
+      }
+    }
+    let budget = MAX_SWEEP_HOSTS;
+    for (const cidr of this.s.lanCidrs) {
+      if (budget <= 0) break;
+      for (const ip of expandIpv4CidrHosts(cidr.raw, budget)) {
+        if (!seen.has(ip)) {
+          seen.add(ip);
+          out.push(ip);
+          budget -= 1;
+        }
+      }
+    }
+    return out;
+  }
+
+  public async refreshDeviceIdentities(): Promise<void> {
+    const targets = [...this.devices.values()];
+    if (!targets.length) return;
+    await runWithConcurrency(targets, this.s.snmpPollConcurrency, async (dev) => {
+      const info = await this.snmp.probeDevice(dev.ip);
+      if (!info) return;
+      if (info.sys_name.trim()) dev.name = info.sys_name.trim();
+      if (info.sys_descr.trim()) dev.sys_descr = info.sys_descr.trim();
+      if (dev.id === 'switch') this.switchLiveName = dev.name;
+      if (info.role === 'router' || info.role === 'switch') {
+        dev.role = info.role;
+      }
+      dev.version = info.version;
+    });
+    this.rebuildTopology();
+  }
+
+  public async discoverDevicesOnce(): Promise<void> {
+    if (!this.s.snmpDiscoveryEnabled || this.discoveryInFlight) return;
+    this.discoveryInFlight = true;
+    try {
+      const nowMono = performance.now() / MS_PER_SECOND;
+      const arpMacByIp = new Map<string, string>();
+      for (const d of this.devices.values()) {
+        for (const row of d.topo?.arp ?? []) {
+          if (row.ip && row.mac) arpMacByIp.set(row.ip, row.mac);
+        }
+      }
+      const managedIps = this.collectManagedIps();
+      const candidates: string[] = [];
+      for (const ipStr of this.collectSweepCandidates()) {
+        if (managedIps.has(ipStr) && this.ipToDevId.has(ipStr)) continue;
+        const curMac = arpMacByIp.get(ipStr) ?? null;
+        const neg = this.negCache.get(ipStr);
+        if (neg) {
+          if (curMac && neg.mac && curMac !== neg.mac) {
+            this.negCache.delete(ipStr);
+          } else if (nowMono < neg.retryAtMono) {
+            continue;
+          }
+        }
+        candidates.push(ipStr);
+      }
+
+      let discoveredBatch = 0;
+      await runWithConcurrency(candidates, this.s.snmpDiscoveryConcurrency, async (ipStr) => {
+        const info = await this.snmp.probeDevice(ipStr);
+        if (info && (info.role === 'router' || info.role === 'switch')) {
+          const did = `${info.role}:${ipStr}`;
+          const dev = this.ensureDevice(
+            did,
+            ipStr,
+            info.sys_name.trim() || ipStr,
+            info.role,
+            info.version
+          );
+          dev.sys_descr = info.sys_descr.trim();
+          this.ipToDevId.set(ipStr, did);
+          this.negCache.delete(ipStr);
+          discoveredBatch += 1;
+          this.rebuildTopology();
+        } else {
+          const prev = this.negCache.get(ipStr);
+          const fails = (prev?.fails ?? 0) + 1;
+          this.negCache.set(ipStr, {
+            mac: arpMacByIp.get(ipStr) ?? null,
+            fails,
+            retryAtMono: nowMono + negBackoffSec(fails)
+          });
+        }
+      });
+
+      if (discoveredBatch > 0) {
+        await this.collectMetricsOnce();
+        await this.collectTopoOnce();
+      }
+      if (!this.initialDiscoveryDone) {
+        this.initialDiscoveryDone = true;
+        this.rebuildTopology();
+      }
+    } finally {
+      this.discoveryInFlight = false;
     }
   }
 
@@ -358,9 +517,22 @@ export class BridgeState {
           dev.last_ok_ts = nowTs;
           dev.miss_count = 0;
           if (dev.id === 'router') {
-            this.db.writeRouterSample(nowTs, m.cpu_pct, m.mem_used_pct, m.uptime_sec);
+            this.db.writeRouterSample(
+              nowTs,
+              m.cpu_pct,
+              m.mem_used_pct,
+              m.uptime_sec,
+              m.temp_c ?? null
+            );
           }
-          this.db.writeDeviceSample(nowTs, dev.id, m.cpu_pct, m.mem_used_pct, m.uptime_sec);
+          this.db.writeDeviceSample(
+            nowTs,
+            dev.id,
+            m.cpu_pct,
+            m.mem_used_pct,
+            m.uptime_sec,
+            m.temp_c ?? null
+          );
           this.db.writeInterfaceSamples(
             interfaces.map(
               (it) =>
@@ -394,6 +566,9 @@ export class BridgeState {
           dev.miss_count = 0;
           if (dev.id === 'switch') {
             this.switchLiveName = dev.name;
+          }
+          if (m.temp_c !== null && m.temp_c !== undefined && m.temp_c > 0) {
+            this.db.writeDeviceSample(nowTs, dev.id, null, null, m.uptime_sec, m.temp_c);
           }
           this.db.writeInterfaceSamples(
             ports.map(
@@ -430,7 +605,8 @@ export class BridgeState {
               dev.id,
               dev.metrics.cpu_pct ?? null,
               dev.metrics.mem_used_pct ?? null,
-              dev.metrics.uptime_sec ?? null
+              dev.metrics.uptime_sec ?? null,
+              dev.metrics.temp_c ?? null
             );
           }
         }
@@ -442,7 +618,8 @@ export class BridgeState {
   }
 
   public async collectTopoOnce(): Promise<void> {
-    for (const dev of this.devices.values()) {
+    const devs = [...this.devices.values()];
+    await runWithConcurrency(devs, this.s.snmpPollConcurrency, async (dev) => {
       try {
         if (dev.role === 'router') {
           const topo = await this.snmp.collectRouterTopo(dev.ip);
@@ -452,13 +629,48 @@ export class BridgeState {
           const topo = await this.snmp.collectSwitchTopo(dev.ip, dev.version);
           dev.topo = topo;
           if (topo.bridge_mac) dev.macs.add(topo.bridge_mac);
-          this.lldpById.set(dev.id, await this.snmp.collectLldpNeighbors(dev.ip, dev.version));
+          if (!/swos/i.test(dev.sys_descr)) {
+            this.lldpById.set(dev.id, await this.snmp.collectLldpNeighbors(dev.ip, dev.version));
+          }
         }
       } catch {
         // Keep last topology snapshot
       }
-    }
+    });
     this.rebuildTopology();
+
+    // Auto-discover SNMPv3 metrics on LAN + public/DMZ hosts across all routers
+    if (this.s.routerSnmpUser && this.s.routerSnmpAuthPass && this.s.routerSnmpPrivPass) {
+      const managedIps = this.collectManagedIps();
+      const candidateSet = new Set<string>();
+      for (const dev of this.devices.values()) {
+        if (dev.role !== 'router') continue;
+        for (const row of dev.topo?.arp ?? []) {
+          if (row.ip && this.isInLanCidrs(row.ip) && !managedIps.has(row.ip)) {
+            candidateSet.add(row.ip);
+          }
+        }
+      }
+      for (const ovHost of this.s.snmpPortOverrides.keys()) {
+        if (!managedIps.has(ovHost)) candidateSet.add(ovHost);
+      }
+      const probeList = [...candidateSet].sort();
+      const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+      await runWithConcurrency(probeList, this.s.snmpDiscoveryConcurrency, async (ipStr) => {
+        const stats = await this.snmp.probeHostSnmpv3(ipStr);
+        if (stats) {
+          this.hostSnmpStats.set(ipStr, stats);
+          const cpu = typeof stats.cpu_pct === 'number' ? stats.cpu_pct : null;
+          const mem = typeof stats.mem_used_pct === 'number' ? stats.mem_used_pct : null;
+          const up = typeof stats.uptime_sec === 'number' ? stats.uptime_sec : null;
+          const temp = typeof stats.temp_c === 'number' ? stats.temp_c : null;
+          this.db.writeDeviceSample(nowTs, ipStr, cpu, mem, up, temp);
+        } else {
+          this.hostSnmpStats.delete(ipStr);
+        }
+      });
+      this.rebuildTopology();
+    }
   }
 
   public async collectWifiOnce(): Promise<void> {
@@ -559,9 +771,10 @@ export class BridgeState {
   public async collectWinOnce(): Promise<void> {
     if (!this.s.winExporterEnabled) return;
     const nowTs = Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND;
-    for (const ip of this.collectWinCandidateIps()) {
+    const ips = [...this.collectWinCandidateIps()];
+    await runWithConcurrency(ips, this.s.snmpDiscoveryConcurrency, async (ip) => {
       await this.collectSingleWinHost(ip, nowTs);
-    }
+    });
   }
 
   public async forceRefresh(): Promise<{ refreshed: boolean; cooldown_remaining_sec?: number }> {
@@ -574,6 +787,9 @@ export class BridgeState {
       };
     }
     this.lastRefreshMono = monoNow;
+    this.negCache.clear();
+    this.nodeOverrides = this.db.getNodeOverrides();
+    await this.refreshDeviceIdentities();
     await this.pollAllOnce();
     return { refreshed: true };
   }
@@ -597,7 +813,11 @@ export class BridgeState {
       nvrData: this.nvrData,
       nvrLastErr: this.nvrLastErr,
       wifiData: this.wifiData,
-      dhcpLeases: this.dhcpLeases
+      dhcpLeases: this.dhcpLeases,
+      hostSnmpStats: this.hostSnmpStats,
+      nodeOverrides: this.nodeOverrides,
+      localArpRows: readLocalArpTable(),
+      initialDiscoveryDone: this.initialDiscoveryDone
     });
     this.topologyPayload = payload;
     this.topologyEtag = etag;
@@ -673,5 +893,34 @@ export class BridgeState {
 
   public getTopologyPayload(): TopologyPayload {
     return this.topologyPayload;
+  }
+
+  public getDeviceDisplayName(devId: string): string {
+    const ov = this.nodeOverrides.get(devId)?.display_name?.trim();
+    if (ov) return ov;
+    const byNodeId = this.topologyPayload.nodes.find((n) => n.id === devId);
+    if (byNodeId && byNodeId.name.trim()) return byNodeId.name.trim();
+    const byIp = this.topologyPayload.nodes.find((n) => n.ip === devId);
+    if (byIp && byIp.name.trim()) return byIp.name.trim();
+    const dev = this.devices.get(devId);
+    if (dev && dev.name.trim()) return dev.name.trim();
+    return devId;
+  }
+
+  public getSwitchDeviceIds(): string[] {
+    return [...this.devices.values()].filter((d) => d.role === 'switch').map((d) => d.id);
+  }
+
+  public getAllSwitchPortLabels(): Map<string, Map<string, string>> {
+    const out = new Map<string, Map<string, string>>();
+    for (const dev of this.devices.values()) {
+      if (dev.role !== 'switch') continue;
+      const labels = new Map<string, string>();
+      for (const p of dev.metrics?.ports ?? []) {
+        if (p.port && p.display) labels.set(p.port, p.display);
+      }
+      out.set(dev.id, labels);
+    }
+    return out;
   }
 }

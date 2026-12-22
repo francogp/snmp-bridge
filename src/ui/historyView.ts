@@ -1,13 +1,32 @@
 /**
- * 24-hour history SVG charts with colored series swatches.
+ * 24-hour history SVG charts with real-first 2-line port titles, automatic temperature
+ * charts, switch selector + search filtering, and reusable node-scoped detail/tooltip views.
  */
-import type { HistoryPayload, HistoryPoint } from '../shared/types.ts';
+import type { HistoryPayload, HistoryPoint, TopologyNode } from '../shared/types.ts';
 import { hEl, svgEl } from './svgDom.ts';
+
+export interface ChartTitle {
+  readonly primary: string;
+  readonly secondary?: string;
+  readonly subtitle?: string;
+}
 
 interface ChartSeries {
   readonly key: keyof HistoryPoint;
   readonly label: string;
   readonly color: string;
+}
+
+type ChartCategory = 'device' | 'router' | 'wan' | 'switch_port';
+
+interface ChartSpec {
+  readonly rawKey: string;
+  readonly category: ChartCategory;
+  readonly sourceSwitch?: string;
+  readonly title: ChartTitle;
+  readonly points: readonly HistoryPoint[];
+  readonly series: readonly ChartSeries[];
+  readonly unit: string;
 }
 
 const CHART_EMPTY_X = 200;
@@ -20,17 +39,218 @@ const CHART_PLOT_W = 380;
 const CHART_PLOT_X_OFFSET = 10;
 const CHART_PLOT_BOTTOM_Y = 105;
 const CHART_PLOT_H = 90;
+const SPARK_W = 220;
+const SPARK_H = 44;
+const SPARK_PAD = 4;
+const MAX_TOOLTIP_SPARKLINES = 2;
 
-function makeLineChart(
-  title: string,
+const PORT_TITLE_RE = /^(.+?)\s*\((.+)\)$/;
+
+const TEMP_SERIES: readonly ChartSeries[] = [
+  { key: 'temp_c_avg', label: 'Temp avg', color: '#f97316' },
+  { key: 'temp_c_max', label: 'Temp max', color: '#ef4444' }
+];
+
+const WAN_SERIES: readonly ChartSeries[] = [
+  { key: 'rx_mbps_avg', label: 'RX avg', color: '#22c55e' },
+  { key: 'tx_mbps_avg', label: 'TX avg', color: '#a855f7' }
+];
+
+const SWITCH_PORT_SERIES: readonly ChartSeries[] = [
+  { key: 'rx_mbps_avg', label: 'RX avg', color: '#22c55e' },
+  { key: 'tx_mbps_avg', label: 'TX avg', color: '#06b6d4' }
+];
+
+const ROUTER_CPU_SERIES: readonly ChartSeries[] = [
+  { key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' },
+  { key: 'cpu_pct_max', label: 'CPU max', color: '#f59e0b' }
+];
+
+export function splitPortChartTitle(portName: string): ChartTitle {
+  const trimmed = portName.trim();
+  const match = PORT_TITLE_RE.exec(trimmed);
+  if (match?.[1] && match[2]) {
+    const portPart = match[1].trim();
+    const aliasPart = match[2].trim();
+    if (portPart.length > 0 && aliasPart.length > 0) {
+      return { primary: aliasPart, secondary: portPart };
+    }
+  }
+  return { primary: trimmed };
+}
+
+function buildChartHeading(title: ChartTitle): HTMLElement {
+  const h3 = hEl('h3', 'sb-chart-title');
+  const mainLine = hEl('div', 'sb-chart-title-main');
+  mainLine.appendChild(hEl('strong', '', title.primary));
+  if (title.secondary) {
+    mainLine.appendChild(document.createTextNode(' '));
+    mainLine.appendChild(hEl('span', 'sb-chart-title-secondary', `(${title.secondary})`));
+  }
+  h3.appendChild(mainLine);
+  if (title.subtitle) {
+    h3.appendChild(hEl('div', 'sb-chart-title-subline', title.subtitle));
+  }
+  return h3;
+}
+
+function collectSeriesValues(
   points: readonly HistoryPoint[],
-  series: readonly ChartSeries[],
-  unit: string
-): HTMLElement {
+  series: readonly ChartSeries[]
+): number[] {
+  const values: number[] = [];
+  for (const pt of points) {
+    for (const s of series) {
+      const val = pt[s.key];
+      if (typeof val === 'number') values.push(val);
+    }
+  }
+  return values;
+}
+
+function buildSeriesCoords(
+  points: readonly HistoryPoint[],
+  key: keyof HistoryPoint,
+  maxVal: number,
+  xOffset: number,
+  plotW: number,
+  bottomY: number,
+  plotH: number
+): Array<readonly [number, number]> {
+  const stepX = points.length > 1 ? plotW / (points.length - 1) : 0;
+  const coords: Array<readonly [number, number]> = [];
+  points.forEach((pt, i) => {
+    const v = pt[key];
+    if (typeof v !== 'number') return;
+    const x = xOffset + i * stepX;
+    const y = bottomY - (v / maxVal) * plotH;
+    coords.push([x, y]);
+  });
+  return coords;
+}
+
+function appendSeriesGraphic(
+  svg: SVGSVGElement,
+  coords: ReadonlyArray<readonly [number, number]>,
+  color: string,
+  strokeWidth: number,
+  dotRadius: number
+): void {
+  if (!coords.length) return;
+  if (coords.length === 1) {
+    const [cx, cy] = coords[0] ?? [0, 0];
+    svg.appendChild(svgEl('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: dotRadius, fill: color }));
+    return;
+  }
+  svg.appendChild(
+    svgEl('polyline', {
+      fill: 'none',
+      stroke: color,
+      'stroke-width': strokeWidth,
+      points: coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+    })
+  );
+}
+
+function hasPositiveTemp(points: readonly HistoryPoint[]): boolean {
+  return points.some((p) => typeof p.temp_c_avg === 'number' && p.temp_c_avg > 0);
+}
+
+function collectHistorySpecs(data: HistoryPayload): ChartSpec[] {
+  const specs: ChartSpec[] = [];
+  const devices = Object.entries(data.devices ?? {});
+  if (devices.length) {
+    for (const [name, pts] of devices) {
+      const hasCpu = pts.some((p) => p.cpu_pct_avg !== null && p.cpu_pct_avg !== undefined);
+      const hasMem = pts.some(
+        (p) => p.mem_used_pct_avg !== null && p.mem_used_pct_avg !== undefined
+      );
+      const series: ChartSeries[] = [];
+      if (hasCpu) series.push({ key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' });
+      if (hasCpu) series.push({ key: 'cpu_pct_max', label: 'CPU max', color: '#a855f7' });
+      if (hasMem) series.push({ key: 'mem_used_pct_avg', label: 'RAM avg', color: '#f59e0b' });
+      if (series.length) {
+        specs.push({ rawKey: name, category: 'device', title: { primary: name }, points: pts, series, unit: '%' });
+      }
+      if (hasPositiveTemp(pts)) {
+        specs.push({
+          rawKey: name,
+          category: 'device',
+          title: { primary: name },
+          points: pts,
+          series: TEMP_SERIES,
+          unit: '°C'
+        });
+      }
+    }
+  } else if (data.router?.length) {
+    specs.push({
+      rawKey: 'router',
+      category: 'router',
+      title: { primary: 'Router' },
+      points: data.router,
+      series: ROUTER_CPU_SERIES,
+      unit: '%'
+    });
+    if (hasPositiveTemp(data.router)) {
+      specs.push({
+        rawKey: 'router',
+        category: 'router',
+        title: { primary: 'Router' },
+        points: data.router,
+        series: TEMP_SERIES,
+        unit: '°C'
+      });
+    }
+  }
+  for (const [ifName, pts] of Object.entries(data.wans ?? {})) {
+    specs.push({
+      rawKey: ifName,
+      category: 'wan',
+      title: { primary: ifName },
+      points: pts,
+      series: WAN_SERIES,
+      unit: 'Mbps'
+    });
+  }
+
+  const byDevice = data.switch_ports_by_device;
+  if (byDevice && Object.keys(byDevice).length > 0) {
+    for (const [swName, ports] of Object.entries(byDevice)) {
+      for (const [portDisplay, pts] of Object.entries(ports)) {
+        specs.push({
+          rawKey: portDisplay,
+          category: 'switch_port',
+          sourceSwitch: swName,
+          title: { primary: swName, subtitle: portDisplay },
+          points: pts,
+          series: SWITCH_PORT_SERIES,
+          unit: 'Mbps'
+        });
+      }
+    }
+  } else {
+    const owner = data.switch_name?.trim();
+    for (const [portName, pts] of Object.entries(data.switch_ports ?? {})) {
+      specs.push({
+        rawKey: portName,
+        category: 'switch_port',
+        sourceSwitch: owner,
+        title: owner ? { primary: owner, subtitle: portName } : splitPortChartTitle(portName),
+        points: pts,
+        series: SWITCH_PORT_SERIES,
+        unit: 'Mbps'
+      });
+    }
+  }
+  return specs;
+}
+
+function renderChartCard(spec: ChartSpec): HTMLElement {
   const card = hEl('div', 'sb-chart-card');
-  card.appendChild(hEl('h3', '', title));
+  card.appendChild(buildChartHeading(spec.title));
   const svg = svgEl('svg', { class: 'sb-chart-svg', viewBox: '0 0 400 120' });
-  if (!points.length) {
+  if (!spec.points.length) {
     svg.appendChild(
       svgEl(
         'text',
@@ -48,44 +268,32 @@ function makeLineChart(
     return card;
   }
 
-  const values: number[] = [];
-  for (const pt of points) {
-    for (const s of series) {
-      const val = pt[s.key];
-      if (typeof val === 'number') values.push(val);
-    }
-  }
-  const maxVal = Math.max(1, ...values);
-  const stepX = points.length > 1 ? CHART_PLOT_W / (points.length - 1) : 0;
-
-  for (const s of series) {
-    const ptsAttr = points
-      .map((pt, i) => {
-        const v = pt[s.key];
-        if (typeof v !== 'number') return null;
-        return `${(CHART_PLOT_X_OFFSET + i * stepX).toFixed(1)},${(CHART_PLOT_BOTTOM_Y - (v / maxVal) * CHART_PLOT_H).toFixed(1)}`;
-      })
-      .filter((item): item is string => item !== null)
-      .join(' ');
-    if (ptsAttr) {
-      svg.appendChild(
-        svgEl('polyline', { fill: 'none', stroke: s.color, 'stroke-width': 2, points: ptsAttr })
-      );
-    }
-  }
+  const maxVal = Math.max(1, ...collectSeriesValues(spec.points, spec.series));
   svg.appendChild(
     svgEl(
       'text',
-      { x: CHART_LABEL_X, y: CHART_LABEL_Y, fill: '#a1a1aa', 'font-size': CHART_LABEL_FONT },
-      `max ${maxVal.toFixed(1)} ${unit}`
+      { x: CHART_LABEL_X, y: CHART_LABEL_Y, fill: '#71717a', 'font-size': CHART_LABEL_FONT },
+      `max ${maxVal.toFixed(1)} ${spec.unit}`
     )
   );
+  for (const s of spec.series) {
+    const coords = buildSeriesCoords(
+      spec.points,
+      s.key,
+      maxVal,
+      CHART_PLOT_X_OFFSET,
+      CHART_PLOT_W,
+      CHART_PLOT_BOTTOM_Y,
+      CHART_PLOT_H
+    );
+    appendSeriesGraphic(svg, coords, s.color, 1.8, 3);
+  }
   card.appendChild(svg);
 
   const legend = hEl('div', 'sb-chart-legend');
-  for (const s of series) {
+  for (const s of spec.series) {
     const item = hEl('span', 'sb-chart-legend-item');
-    const swatch = hEl('span', 'sb-chart-legend-line');
+    const swatch = hEl('i', 'sb-chart-swatch');
     swatch.style.background = s.color;
     item.appendChild(swatch);
     item.appendChild(document.createTextNode(s.label));
@@ -95,59 +303,155 @@ function makeLineChart(
   return card;
 }
 
-export function renderHistoryCharts(container: HTMLElement, data: HistoryPayload): void {
-  container.textContent = '';
-  const devices = Object.entries(data.devices ?? {});
-  if (devices.length) {
-    for (const [name, pts] of devices) {
-      const hasCpu = pts.some((p) => p.cpu_pct_avg !== null && p.cpu_pct_avg !== undefined);
-      const hasMem = pts.some(
-        (p) => p.mem_used_pct_avg !== null && p.mem_used_pct_avg !== undefined
-      );
-      const series: ChartSeries[] = [];
-      if (hasCpu) series.push({ key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' });
-      if (hasCpu) series.push({ key: 'cpu_pct_max', label: 'CPU max', color: '#a855f7' });
-      if (hasMem) series.push({ key: 'mem_used_pct_avg', label: 'RAM avg', color: '#f59e0b' });
-      if (series.length)
-        container.appendChild(makeLineChart(`${name} (CPU/RAM %)`, pts, series, '%'));
+function renderSparklineCard(spec: ChartSpec): HTMLElement {
+  const wrap = hEl('div', 'sb-tooltip-sparkline');
+  const maxVal = Math.max(1, ...collectSeriesValues(spec.points, spec.series));
+
+  const head = hEl('div', 'sb-tooltip-sparkline-head');
+  const titleEl = hEl('strong', 'sb-tooltip-sparkline-title');
+  titleEl.textContent = spec.title.subtitle ?? spec.title.primary;
+  const maxEl = hEl('span', 'sb-tooltip-sparkline-max');
+  maxEl.textContent = `max ${maxVal.toFixed(1)} ${spec.unit}`;
+  head.append(titleEl, maxEl);
+
+  const svg = svgEl('svg', {
+    class: 'sb-sparkline-svg',
+    viewBox: `0 0 ${String(SPARK_W)} ${String(SPARK_H)}`
+  });
+  for (const s of spec.series) {
+    const coords = buildSeriesCoords(
+      spec.points,
+      s.key,
+      maxVal,
+      SPARK_PAD,
+      SPARK_W - SPARK_PAD * 2,
+      SPARK_H - SPARK_PAD,
+      SPARK_H - SPARK_PAD * 2
+    );
+    appendSeriesGraphic(svg, coords, s.color, 1.5, 2.5);
+  }
+
+  const miniLegend = hEl('div', 'sb-tooltip-sparkline-legend');
+  for (const s of spec.series) {
+    const item = hEl('span', 'sb-tooltip-legend-item');
+    const dot = hEl('i', 'sb-tooltip-swatch');
+    dot.style.background = s.color;
+    item.append(dot, document.createTextNode(s.label));
+    miniLegend.appendChild(item);
+  }
+
+  wrap.append(head, svg, miniLegend);
+  return wrap;
+}
+
+function matchesFilter(spec: ChartSpec, needle: string, selectedSwitch: string): boolean {
+  if (selectedSwitch) {
+    const matchSwitch = spec.sourceSwitch === selectedSwitch || spec.rawKey === selectedSwitch;
+    if (!matchSwitch) return false;
+  }
+  if (!needle) return true;
+  const hay = [
+    spec.title.primary,
+    spec.title.secondary ?? '',
+    spec.title.subtitle ?? '',
+    spec.sourceSwitch ?? '',
+    spec.rawKey,
+    spec.unit
+  ]
+    .join(' ')
+    .toLowerCase();
+  return hay.includes(needle);
+}
+
+function findNodeHistorySpecs(node: TopologyNode, data: HistoryPayload): ChartSpec[] {
+  const tokens = new Set<string>();
+  const addToken = (val: string | null | undefined): void => {
+    if (typeof val === 'string' && val.trim().length > 0) tokens.add(val.trim().toLowerCase());
+  };
+  addToken(node.id);
+  addToken(node.name);
+  addToken(node.real_name);
+  addToken(node.ip);
+  if (tokens.size === 0) return [];
+
+  return collectHistorySpecs(data).filter((spec) => {
+    if (node.type === 'wan' && spec.category === 'wan') {
+      return tokens.has(spec.rawKey.trim().toLowerCase());
     }
-  } else if (data.router?.length) {
-    container.appendChild(
-      makeLineChart(
-        'Router CPU (%)',
-        data.router,
-        [
-          { key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' },
-          { key: 'cpu_pct_max', label: 'CPU max', color: '#f59e0b' }
-        ],
-        '%'
-      )
+    if (node.type === 'router' && spec.category === 'router') {
+      return true;
+    }
+    const candidates = [
+      spec.rawKey.trim().toLowerCase(),
+      spec.title.primary.trim().toLowerCase(),
+      (spec.sourceSwitch ?? '').trim().toLowerCase()
+    ];
+    return candidates.some((c) => c.length > 0 && tokens.has(c));
+  });
+}
+
+export function listHistorySwitches(data: HistoryPayload): string[] {
+  const set = new Set<string>();
+  for (const k of Object.keys(data.switch_ports_by_device ?? {})) set.add(k);
+  if (!set.size && data.switch_name?.trim()) set.add(data.switch_name.trim());
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+export function renderHistoryCharts(
+  container: HTMLElement,
+  data: HistoryPayload,
+  filter = '',
+  selectedSwitch = ''
+): void {
+  container.textContent = '';
+  const needle = filter.trim().toLowerCase();
+  const specs = collectHistorySpecs(data).filter((s) => matchesFilter(s, needle, selectedSwitch));
+  if (!specs.length) {
+    if (needle || selectedSwitch) {
+      container.appendChild(hEl('p', 'sb-chart-empty', 'Sin gráficas que coincidan'));
+    }
+    return;
+  }
+  for (const spec of specs) {
+    container.appendChild(renderChartCard(spec));
+  }
+}
+
+export function renderNodeHistoryCharts(
+  container: HTMLElement,
+  node: TopologyNode,
+  data: HistoryPayload | null | undefined
+): void {
+  container.querySelector('.sb-detail-charts')?.remove();
+  if (!data) return;
+  const specs = findNodeHistorySpecs(node, data);
+  if (!specs.length) return;
+  const section = hEl('section', 'sb-detail-charts');
+  section.appendChild(hEl('h4', 'sb-detail-charts-heading', 'Histórico 24h'));
+  for (const spec of specs) {
+    section.appendChild(renderChartCard(spec));
+  }
+  container.appendChild(section);
+}
+
+export function renderNodeHistorySparklines(
+  container: HTMLElement,
+  node: TopologyNode,
+  data: HistoryPayload | null | undefined
+): void {
+  if (!data) return;
+  const allSpecs = findNodeHistorySpecs(node, data);
+  if (!allSpecs.length) return;
+  const visible = allSpecs.slice(0, MAX_TOOLTIP_SPARKLINES);
+  const hiddenCount = allSpecs.length - visible.length;
+  const wrap = hEl('div', 'sb-tooltip-sparklines');
+  for (const spec of visible) {
+    wrap.appendChild(renderSparklineCard(spec));
+  }
+  if (hiddenCount > 0) {
+    wrap.appendChild(
+      hEl('div', 'sb-tooltip-sparkline-more', `+${String(hiddenCount)} más (click para ver todas)`)
     );
   }
-  for (const [ifName, pts] of Object.entries(data.wans ?? {})) {
-    container.appendChild(
-      makeLineChart(
-        `WAN ${ifName} (Mbps)`,
-        pts,
-        [
-          { key: 'rx_mbps_avg', label: 'RX avg', color: '#22c55e' },
-          { key: 'tx_mbps_avg', label: 'TX avg', color: '#a855f7' }
-        ],
-        'Mbps'
-      )
-    );
-  }
-  for (const [portName, pts] of Object.entries(data.switch_ports ?? {})) {
-    container.appendChild(
-      makeLineChart(
-        `Switch ${portName} (Mbps)`,
-        pts,
-        [
-          { key: 'rx_mbps_avg', label: 'RX avg', color: '#22c55e' },
-          { key: 'tx_mbps_avg', label: 'TX avg', color: '#06b6d4' }
-        ],
-        'Mbps'
-      )
-    );
-  }
+  container.appendChild(wrap);
 }

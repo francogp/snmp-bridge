@@ -23,7 +23,7 @@ services:
         max-size: ${LOG_MAX_SIZE:-10m}
         max-file: '${LOG_MAX_FILE:-3}'
     healthcheck:
-      test: ['CMD', 'python', '-m', 'app.healthcheck']
+      test: ['CMD', 'node', 'dist/server/healthcheck.js']
       interval: ${HEALTHCHECK_INTERVAL:-30s}
       timeout: 5s
       retries: 3

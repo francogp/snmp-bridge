@@ -48,6 +48,8 @@ export interface HistorySampleRouter {
   readonly cpu_pct_avg: number | null;
   readonly cpu_pct_max: number | null;
   readonly mem_used_pct_avg: number | null;
+  readonly temp_c_avg: number | null;
+  readonly temp_c_max: number | null;
 }
 
 export interface HistorySampleWan {
@@ -78,7 +80,8 @@ CREATE TABLE IF NOT EXISTS router_samples (
   ts INTEGER PRIMARY KEY,
   cpu_pct REAL,
   mem_used_pct REAL,
-  uptime_sec INTEGER
+  uptime_sec INTEGER,
+  temp_c REAL
 );
 CREATE TABLE IF NOT EXISTS interface_samples (
   ts INTEGER NOT NULL,
@@ -103,6 +106,7 @@ CREATE TABLE IF NOT EXISTS device_samples (
   cpu_pct REAL,
   mem_used_pct REAL,
   uptime_sec INTEGER,
+  temp_c REAL,
   PRIMARY KEY (device, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_dev_ts ON device_samples(ts);
@@ -151,7 +155,26 @@ export class MetricsDB {
     db.exec(`PRAGMA busy_timeout=${String(BUSY_TIMEOUT_MS)};`);
     db.exec('PRAGMA synchronous=NORMAL;');
     db.exec(SCHEMA_SQL);
+    this.ensureColumn(db, 'router_samples', 'temp_c', 'REAL');
+    this.ensureColumn(db, 'device_samples', 'temp_c', 'REAL');
     this.conn = db;
+  }
+
+  private ensureColumn(
+    db: Database,
+    table: 'router_samples' | 'device_samples',
+    column: 'temp_c',
+    ddlType: 'REAL'
+  ): void {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddlType}`);
+    }
+  }
+
+  private sanitizeTempC(raw: number | null | undefined): number | null {
+    const val = numOrNull(raw);
+    return val !== null && val > 0 ? val : null;
   }
 
   public close(): void {
@@ -175,12 +198,13 @@ export class MetricsDB {
     ts: number,
     cpuPct: number | null,
     memUsedPct: number | null,
-    uptimeSec: number | null
+    uptimeSec: number | null,
+    tempC: number | null = null
   ): void {
     const db = this.requireConn();
     db.prepare(
-      'INSERT OR REPLACE INTO router_samples (ts, cpu_pct, mem_used_pct, uptime_sec) VALUES (?, ?, ?, ?)'
-    ).run(ts, cpuPct, memUsedPct, uptimeSec);
+      'INSERT OR REPLACE INTO router_samples (ts, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?)'
+    ).run(ts, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
   }
 
   public writeInterfaceSamples(rows: readonly InterfaceSampleRow[]): void {
@@ -208,12 +232,13 @@ export class MetricsDB {
     device: string,
     cpuPct: number | null,
     memUsedPct: number | null,
-    uptimeSec: number | null
+    uptimeSec: number | null,
+    tempC: number | null = null
   ): void {
     const db = this.requireConn();
     db.prepare(
-      'INSERT OR REPLACE INTO device_samples (ts, device, cpu_pct, mem_used_pct, uptime_sec) VALUES (?, ?, ?, ?, ?)'
-    ).run(ts, device, cpuPct, memUsedPct, uptimeSec);
+      'INSERT OR REPLACE INTO device_samples (ts, device, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(ts, device, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
   }
 
   public cleanupOld(
@@ -285,7 +310,9 @@ export class MetricsDB {
         `SELECT (ts / ?) * ? AS bts,
                 ROUND(AVG(cpu_pct), 2) AS cpu_pct_avg,
                 ROUND(MAX(cpu_pct), 2) AS cpu_pct_max,
-                ROUND(AVG(mem_used_pct), 2) AS mem_used_pct_avg
+                ROUND(AVG(mem_used_pct), 2) AS mem_used_pct_avg,
+                ROUND(AVG(CASE WHEN temp_c > 0 THEN temp_c END), 1) AS temp_c_avg,
+                ROUND(MAX(CASE WHEN temp_c > 0 THEN temp_c END), 1) AS temp_c_max
          FROM router_samples
          WHERE ts >= ?
          GROUP BY bts
@@ -297,7 +324,9 @@ export class MetricsDB {
       ts: Number(r.bts ?? 0),
       cpu_pct_avg: numOrNull(r.cpu_pct_avg),
       cpu_pct_max: numOrNull(r.cpu_pct_max),
-      mem_used_pct_avg: numOrNull(r.mem_used_pct_avg)
+      mem_used_pct_avg: numOrNull(r.mem_used_pct_avg),
+      temp_c_avg: numOrNull(r.temp_c_avg),
+      temp_c_max: numOrNull(r.temp_c_max)
     }));
 
     const wanStmt = db.prepare(
@@ -338,7 +367,9 @@ export class MetricsDB {
                 (ts / ?) * ? AS bts,
                 ROUND(AVG(cpu_pct), 2) AS cpu_pct_avg,
                 ROUND(MAX(cpu_pct), 2) AS cpu_pct_max,
-                ROUND(AVG(mem_used_pct), 2) AS mem_used_pct_avg
+                ROUND(AVG(mem_used_pct), 2) AS mem_used_pct_avg,
+                ROUND(AVG(CASE WHEN temp_c > 0 THEN temp_c END), 1) AS temp_c_avg,
+                ROUND(MAX(CASE WHEN temp_c > 0 THEN temp_c END), 1) AS temp_c_max
          FROM device_samples
          WHERE ts >= ?
          GROUP BY device, bts
@@ -353,7 +384,9 @@ export class MetricsDB {
         ts: Number(r.bts ?? 0),
         cpu_pct_avg: numOrNull(r.cpu_pct_avg),
         cpu_pct_max: numOrNull(r.cpu_pct_max),
-        mem_used_pct_avg: numOrNull(r.mem_used_pct_avg)
+        mem_used_pct_avg: numOrNull(r.mem_used_pct_avg),
+        temp_c_avg: numOrNull(r.temp_c_avg),
+        temp_c_max: numOrNull(r.temp_c_max)
       });
       devices.set(dev, list);
     }
@@ -392,6 +425,61 @@ export class MetricsDB {
       devices,
       switch_ports: switchPorts
     };
+  }
+
+  public getSwitchPortHistoryAll(
+    hours: number,
+    deviceIds: readonly string[],
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): Map<string, Map<string, HistorySamplePort[]>> {
+    const out = new Map<string, Map<string, HistorySamplePort[]>>();
+    if (!deviceIds.length) return out;
+    const db = this.requireConn();
+    const since = nowSec - hours * SECONDS_PER_HOUR;
+    const placeholders = deviceIds.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT device,
+                if_name,
+                (ts / ?) * ? AS bts,
+                ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
+                ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg
+         FROM interface_samples
+         WHERE device IN (${placeholders}) AND ts >= ?
+         GROUP BY device, if_name, bts
+         ORDER BY device ASC, if_name ASC, bts ASC`
+      )
+      .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, ...deviceIds, since) as Array<
+      Record<string, unknown>
+    >;
+
+    const activeKeys = new Set<string>();
+    const grouped = new Map<string, HistorySamplePort[]>();
+    for (const r of rows) {
+      const dev = asText(r.device);
+      const ifName = asText(r.if_name);
+      const rx = numOrNull(r.rx_mbps_avg);
+      const tx = numOrNull(r.tx_mbps_avg);
+      const key = `${dev}\u0000${ifName}`;
+      if ((rx ?? 0) > 0 || (tx ?? 0) > 0) activeKeys.add(key);
+      const list = grouped.get(key) ?? [];
+      list.push({ ts: Number(r.bts ?? 0), rx_mbps_avg: rx, tx_mbps_avg: tx });
+      grouped.set(key, list);
+    }
+
+    for (const [key, list] of grouped) {
+      if (!activeKeys.has(key)) continue;
+      const sepIdx = key.indexOf('\u0000');
+      const dev = key.slice(0, sepIdx);
+      const ifName = key.slice(sepIdx + 1);
+      let devMap = out.get(dev);
+      if (!devMap) {
+        devMap = new Map<string, HistorySamplePort[]>();
+        out.set(dev, devMap);
+      }
+      devMap.set(ifName, list);
+    }
+    return out;
   }
 
   public getNodeOverrides(): Map<string, NodeOverride> {

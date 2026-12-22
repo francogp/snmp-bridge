@@ -13,11 +13,27 @@ jobs:
   test-and-audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 compatible)
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          AUTH_HEADER="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --depth=1 origin "refs/pull/${PR_NUMBER}/head"
+            git checkout --detach FETCH_HEAD
+          else
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --depth=1 origin "${GITHUB_REF}"
+            git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "${GITHUB_SHA}" || { echo "HEAD moved; newer run will build it"; exit 1; }
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
           cache: npm
+      - run: npm install -g npm@12.2.3
       - run: npm ci --allow-git=all
       - run: npm run build:ui
       - run: npm run build:plugin

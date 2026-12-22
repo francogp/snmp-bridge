@@ -6,7 +6,13 @@ import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { nodeGauges, type GaugeEntry } from './gauges.ts';
 import type { NodePosition } from './layout.ts';
 import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
-import { nodeColor, nodeSize } from './nodeGeometry.ts';
+import {
+  nodeColor,
+  nodeSize,
+  resolveNodeTitleText,
+  titleLineHeight,
+  wrapNodeTitle
+} from './nodeGeometry.ts';
 import { svgEl, type SvgAttrKey } from './svgDom.ts';
 
 const DOUBLE = 2;
@@ -28,8 +34,6 @@ const STD_SUB_FONT_SIZE = 8.6;
 const CARD_RX = 8;
 const CRIT_STROKE_W = 2.6;
 const STD_STROKE_W = 2;
-const CAM_TITLE_MAX = 16;
-const STD_TITLE_MAX = 21;
 const MAC_TAIL_LEN = 8;
 const WIDE_GAUGE_TEXT_LEN = 7;
 const GAUGE_PAD_X = 11;
@@ -134,10 +138,34 @@ function cardLine(node: TopologyNode): string {
   return node.ip ?? node.mac?.slice(-MAC_TAIL_LEN) ?? node.type;
 }
 
+function appendWrappedTitle(
+  g: SVGGElement,
+  lines: readonly string[],
+  yStart: number,
+  fontSize: number,
+  fontWeight: number,
+  lineH: number
+): void {
+  const textEl = svgEl('text', {
+    x: 0,
+    y: yStart,
+    fill: '#f4f4f5',
+    'font-size': fontSize,
+    'font-weight': fontWeight,
+    'text-anchor': 'middle'
+  });
+  lines.forEach((line, idx) => {
+    textEl.appendChild(
+      svgEl('tspan', { x: 0, dy: idx === 0 ? 0 : lineH }, line)
+    );
+  });
+  g.appendChild(textEl);
+}
+
 function renderGaugeBars(
   g: SVGGElement,
   node: TopologyNode,
-  title: string,
+  titleLines: readonly string[],
   gauges: readonly GaugeEntry[],
   w: number,
   h: number
@@ -150,26 +178,15 @@ function renderGaugeBars(
   const SUBTITLE_FONT_SIZE = 8.1;
   const LABEL_BASELINE_OFFSET = 2.8;
   const LABEL_FONT_SIZE = 7.6;
+  const lineH = titleLineHeight(false);
+  const extraTitleH = Math.max(0, titleLines.length - 1) * lineH;
+  appendWrappedTitle(g, titleLines, topY + TITLE_OFFSET_Y, TITLE_FONT_SIZE, TITLE_FONT_WEIGHT, lineH);
   g.appendChild(
     svgEl(
       'text',
       {
         x: 0,
-        y: topY + TITLE_OFFSET_Y,
-        fill: '#f4f4f5',
-        'font-size': TITLE_FONT_SIZE,
-        'font-weight': TITLE_FONT_WEIGHT,
-        'text-anchor': 'middle'
-      },
-      title
-    )
-  );
-  g.appendChild(
-    svgEl(
-      'text',
-      {
-        x: 0,
-        y: topY + SUBTITLE_OFFSET_Y,
+        y: topY + SUBTITLE_OFFSET_Y + extraTitleH,
         fill: '#a1a1aa',
         'font-size': SUBTITLE_FONT_SIZE,
         'text-anchor': 'middle'
@@ -183,7 +200,7 @@ function renderGaugeBars(
   const trackX = -w / DOUBLE + GAUGE_PAD_X + GAUGE_LBL_W;
   const trackW = Math.max(GAUGE_MIN_TRACK_W, w - GAUGE_PAD_X * DOUBLE - GAUGE_LBL_W - valW);
   gauges.forEach((gg, idx) => {
-    const cy = topY + GAUGE_ROW_START + idx * GAUGE_ROW_STEP;
+    const cy = topY + GAUGE_ROW_START + extraTitleH + idx * GAUGE_ROW_STEP;
     g.appendChild(
       svgEl(
         'text',
@@ -355,35 +372,28 @@ function buildCardRectAttrs(opts: CardRectOptions): Record<SvgAttrKey, string | 
   return attrs;
 }
 
-function resolveNodeTitle(n: TopologyNode, isCam: boolean): string {
-  const rawTitle = n.name.trim().length > 0 ? n.name : n.id;
-  if (rawTitle.trim().length === 0) {
-    throw new Error('Topology node is missing required identifier');
-  }
-  return rawTitle.slice(0, isCam ? CAM_TITLE_MAX : STD_TITLE_MAX);
-}
-
-function renderCardText(g: SVGGElement, n: TopologyNode, title: string, isCam: boolean): void {
-  g.appendChild(
-    svgEl(
-      'text',
-      {
-        x: 0,
-        y: isCam ? CAM_TITLE_Y : STD_TITLE_Y,
-        fill: '#f4f4f5',
-        'font-size': isCam ? CAM_TITLE_FONT_SIZE : STD_TITLE_FONT_SIZE,
-        'font-weight': FONT_WEIGHT_SEMIBOLD,
-        'text-anchor': 'middle'
-      },
-      title
-    )
+function renderCardText(
+  g: SVGGElement,
+  n: TopologyNode,
+  titleLines: readonly string[],
+  isCam: boolean
+): void {
+  const lineH = titleLineHeight(isCam);
+  const extraTitleH = Math.max(0, titleLines.length - 1) * lineH;
+  appendWrappedTitle(
+    g,
+    titleLines,
+    (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE,
+    isCam ? CAM_TITLE_FONT_SIZE : STD_TITLE_FONT_SIZE,
+    FONT_WEIGHT_SEMIBOLD,
+    lineH
   );
   g.appendChild(
     svgEl(
       'text',
       {
         x: 0,
-        y: isCam ? CAM_SUB_Y : STD_SUB_Y,
+        y: (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE,
         fill: '#a1a1aa',
         'font-size': isCam ? CAM_SUB_FONT_SIZE : STD_SUB_FONT_SIZE,
         'text-anchor': 'middle'
@@ -416,10 +426,10 @@ export function renderTopologyNode(
   );
 
   const isCam = n.type === 'camera';
-  const title = resolveNodeTitle(n, isCam);
+  const titleLines = wrapNodeTitle(resolveNodeTitleText(n), isCam);
   const gauges = nodeGauges(n);
-  if (gauges.length > 0) renderGaugeBars(g, n, title, gauges, w, h);
-  else renderCardText(g, n, title, isCam);
+  if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h);
+  else renderCardText(g, n, titleLines, isCam);
 
   if (alerts.length) renderAlertBadge(g, alerts, w, h, hasCrit, borderStroke);
   if (!cb.expandAllHosts && (hiddenCount > 0 || cb.expandedParents.has(n.id))) {

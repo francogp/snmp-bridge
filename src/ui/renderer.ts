@@ -3,11 +3,13 @@
  */
 import type {
   CollectorsMap,
+  HistoryPayload,
   TopologyLink,
   TopologyNode,
   TopologyPayload
 } from '../shared/types.ts';
 import { buildNodeFields } from './detailFields.ts';
+import { renderNodeHistorySparklines } from './historyView.ts';
 import { computeLayout } from './layout.ts';
 import { renderTopologyNode, type NodeCardCallbacks } from './rendererCards.ts';
 import { renderTopologyLink } from './rendererLinks.ts';
@@ -15,8 +17,6 @@ import { hEl, svgEl } from './svgDom.ts';
 
 const TOOLTIP_OFFSET = 12;
 const TOOLTIP_PAD = 8;
-const TOOLTIP_MAX_W = 290;
-const TOOLTIP_MAX_H = 210;
 
 function collectStatusItems(
   collectors: CollectorsMap
@@ -80,7 +80,8 @@ export function showTooltip(
   hostContainer: HTMLElement,
   event: MouseEvent,
   node: TopologyNode,
-  linkInfo?: TopologyLink
+  linkInfo?: TopologyLink,
+  history?: HistoryPayload | null
 ): void {
   tooltip.textContent = '';
   for (const f of buildNodeFields(node, linkInfo).filter((fld) => fld.critical)) {
@@ -89,12 +90,33 @@ export function showTooltip(
     line.appendChild(document.createTextNode(f.v));
     tooltip.appendChild(line);
   }
+  renderNodeHistorySparklines(tooltip, node, history);
   const rect = hostContainer.getBoundingClientRect();
-  const relX = event.clientX - rect.left + TOOLTIP_OFFSET;
-  const relY = event.clientY - rect.top + TOOLTIP_OFFSET;
+  const mouseX = event.clientX - rect.left;
+  const mouseY = event.clientY - rect.top;
+
+  // Measure real rendered tooltip dimensions before positioning (offset -> flip -> shift)
+  tooltip.style.visibility = 'hidden';
   tooltip.style.display = 'block';
-  tooltip.style.left = `${Math.max(TOOLTIP_PAD, Math.min(rect.width - TOOLTIP_MAX_W, relX))}px`;
-  tooltip.style.top = `${Math.max(TOOLTIP_PAD, Math.min(rect.height - TOOLTIP_MAX_H, relY))}px`;
+  tooltip.style.left = '0px';
+  tooltip.style.top = '0px';
+  const ttW = tooltip.offsetWidth;
+  const ttH = tooltip.offsetHeight;
+
+  let left = mouseX + TOOLTIP_OFFSET;
+  if (left + ttW + TOOLTIP_PAD > rect.width) {
+    left = mouseX - ttW - TOOLTIP_OFFSET;
+  }
+  let top = mouseY + TOOLTIP_OFFSET;
+  if (top + ttH + TOOLTIP_PAD > rect.height) {
+    top = mouseY - ttH - TOOLTIP_OFFSET;
+  }
+
+  const maxLeft = Math.max(TOOLTIP_PAD, rect.width - ttW - TOOLTIP_PAD);
+  const maxTop = Math.max(TOOLTIP_PAD, rect.height - ttH - TOOLTIP_PAD);
+  tooltip.style.left = `${Math.max(TOOLTIP_PAD, Math.min(maxLeft, left))}px`;
+  tooltip.style.top = `${Math.max(TOOLTIP_PAD, Math.min(maxTop, top))}px`;
+  tooltip.style.visibility = 'visible';
 }
 
 export function renderTopologySvg(

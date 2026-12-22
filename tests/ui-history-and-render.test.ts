@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vite-plus/test';
 
 import type { TopologyNode } from '../src/shared/types.ts';
 import { renderDetailPanel } from '../src/ui/detailPanel.ts';
-import { renderHistoryCharts } from '../src/ui/historyView.ts';
+import {
+  renderHistoryCharts,
+  renderNodeHistoryCharts,
+  splitPortChartTitle
+} from '../src/ui/historyView.ts';
 import { renderStatusBar, renderTopologySvg, showTooltip } from '../src/ui/renderer.ts';
 import { drawPill, drawSignalPill, formatRateCompact } from '../src/ui/rendererPills.ts';
 import { svgEl } from '../src/ui/svgDom.ts';
@@ -35,6 +39,60 @@ describe('ui/historyView', () => {
 
     renderHistoryCharts(container, { router: [] });
     expect(container.innerHTML).toBe('');
+  });
+
+  it('splits port chart titles with real name first and filters cleanly', () => {
+    expect(splitPortChartTitle('SFP1 (OFI-CEVT-001361)')).toEqual({
+      primary: 'OFI-CEVT-001361',
+      secondary: 'SFP1'
+    });
+    expect(splitPortChartTitle('SFP12')).toEqual({ primary: 'SFP12' });
+    expect(splitPortChartTitle('SFP1 ()')).toEqual({ primary: 'SFP1 ()' });
+    expect(splitPortChartTitle('SFP1 (Rack A (PB))')).toEqual({
+      primary: 'Rack A (PB)',
+      secondary: 'SFP1'
+    });
+
+    const container = document.createElement('div');
+    const historyData = {
+      devices: {
+        'SW-Temp-Only': [
+          { ts: 100, temp_c_avg: 42.5, temp_c_max: 44.0 },
+          { ts: 200, temp_c_avg: 43.0, temp_c_max: 45.0 }
+        ],
+        'Host-No-Temp': [
+          { ts: 100, cpu_pct_avg: 12, cpu_pct_max: 24, mem_used_pct_avg: 40, temp_c_avg: 0 }
+        ]
+      },
+      switch_ports: {
+        'SFP1 (OFI-CEVT-001361)': [{ ts: 100, rx_mbps_avg: 50, tx_mbps_avg: 20 }]
+      }
+    };
+    renderHistoryCharts(container, historyData);
+    const headings = [...container.querySelectorAll('h3')].map((h) => h.textContent);
+    expect(headings).toContain('OFI-CEVT-001361 (SFP1)');
+    expect(container.textContent).not.toContain('Switch SFP1');
+    expect(container.textContent).not.toContain('(Mbps)');
+    expect(container.textContent).not.toContain('(CPU/RAM %)');
+    // Switch without CPU/RAM still gets its °C chart; Host-No-Temp with temp_c_avg=0 does not
+    expect(container.querySelectorAll('.sb-chart-card')).toHaveLength(3);
+    expect(container.querySelector('.sb-chart-title-secondary')?.textContent).toBe('(SFP1)');
+
+    renderHistoryCharts(container, historyData, 'ofi-cevt');
+    expect(container.querySelectorAll('.sb-chart-card')).toHaveLength(1);
+
+    renderHistoryCharts(container, historyData, 'zzzz-no-match');
+    expect(container.querySelector('.sb-chart-empty')?.textContent).toBe(
+      'Sin gráficas que coincidan'
+    );
+
+    const panel = document.createElement('div');
+    renderNodeHistoryCharts(
+      panel,
+      { id: 'sw:1', name: 'SW-Temp-Only', type: 'switch', status: 'up' },
+      historyData
+    );
+    expect(panel.querySelectorAll('.sb-detail-charts .sb-chart-card')).toHaveLength(1);
   });
 });
 

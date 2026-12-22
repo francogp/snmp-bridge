@@ -90,7 +90,7 @@ export function parseMeshAps(
     const n = raw as Record<string, unknown>;
     const mac = normalizeMac(asText(n.mac) || asText(n.macaddr));
     aps.push({
-      name: asText(n.name) || asText(n.model) || 'AP',
+      name: asText(n.name) || asText(n.model),
       model: asText(n.model),
       ip: typeof n.ip === 'string' ? n.ip : null,
       mac,

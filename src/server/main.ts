@@ -85,6 +85,15 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     : {};
 }
 
+function makeUniqueKeyAssigner(): (base: string, rawKey: string) => string {
+  const seen = new Map<string, number>();
+  return (base: string, rawKey: string): string => {
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base} (${rawKey})`;
+  };
+}
+
 function formatHistoryJson(state: BridgeState, hours: number): Record<string, unknown> {
   const raw = state.db.getHistory(hours, state.detectedWanIfaces());
   const labels = state.getSwitchPortLabels();
@@ -98,13 +107,39 @@ function formatHistoryJson(state: BridgeState, hours: number): Record<string, un
       switchPorts.set(portKey, samples);
     }
   }
+
+  const nextDevKey = makeUniqueKeyAssigner();
+  const devices = new Map<string, unknown>();
+  for (const [devKey, samples] of raw.devices) {
+    devices.set(nextDevKey(state.getDeviceDisplayName(devKey), devKey), samples);
+  }
+
+  const switchIds = state.getSwitchDeviceIds();
+  const allPortHistory = state.db.getSwitchPortHistoryAll(hours, switchIds);
+  const allPortLabels = state.getAllSwitchPortLabels();
+  const nextSwKey = makeUniqueKeyAssigner();
+  const switchPortsByDevice = new Map<string, Record<string, unknown>>();
+  for (const [swId, portsMap] of allPortHistory) {
+    const swName = nextSwKey(state.getDeviceDisplayName(swId), swId);
+    const swLabels = allPortLabels.get(swId);
+    const outPorts = new Map<string, unknown>();
+    for (const [portKey, samples] of portsMap) {
+      const display = swLabels?.get(portKey) ?? portKey;
+      outPorts.set(display, samples);
+    }
+    if (outPorts.size > 0) {
+      switchPortsByDevice.set(swName, Object.fromEntries(outPorts));
+    }
+  }
+
   return {
     bucket_seconds: raw.bucket_seconds,
     hours: raw.hours,
     router: raw.router,
     wans: Object.fromEntries(raw.wans),
-    devices: Object.fromEntries(raw.devices),
+    devices: Object.fromEntries(devices),
     switch_ports: Object.fromEntries(switchPorts),
+    switch_ports_by_device: Object.fromEntries(switchPortsByDevice),
     switch_name: state.switchLiveName ?? state.s.switchName
   };
 }

@@ -266,6 +266,8 @@ export interface HistoryPoint {
   readonly cpu_pct_avg?: number | null;
   readonly cpu_pct_max?: number | null;
   readonly mem_used_pct_avg?: number | null;
+  readonly temp_c_avg?: number | null;
+  readonly temp_c_max?: number | null;
   readonly rx_mbps_avg?: number | null;
   readonly tx_mbps_avg?: number | null;
 }
@@ -275,6 +277,10 @@ export interface HistoryPayload {
   readonly devices?: Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>;
   readonly wans?: Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>;
   readonly switch_ports?: Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>;
+  readonly switch_ports_by_device?: Readonly<
+    Record<HistorySeriesKey, Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>>
+  >;
+  readonly switch_name?: string;
 }
 
 export interface NodeOverride {

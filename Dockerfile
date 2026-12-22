@@ -10,7 +10,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 WORKDIR /app
 COPY --link package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --allow-git=all
+    npm install -g npm@12.2.3 && npm ci --allow-git=all
 
 COPY --link tsconfig*.json vite*.config.ts index.html ./
 COPY --link src/ ./src/

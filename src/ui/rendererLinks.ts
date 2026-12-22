@@ -248,19 +248,13 @@ function drawLinkLabel(
     );
   } else if (tgtType === 'switch') {
     drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_MD, link, stroke, FONT_LG);
-  } else if (srcType === 'router' && tgtType === 'ap') {
-    drawPill(
-      labelLayer,
-      b.x,
-      b.y - tgtH / DOUBLE - LABEL_OFFSET_SM,
-      'LAN AP',
-      '#22c55e',
-      '#dcfce7',
-      FONT_LG
-    );
+  } else if (srcType === 'router' && (tgtType === 'ap' || tgtType === 'nvr')) {
+    if (link.label) {
+      drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, link, '#22c55e', FONT_LG);
+    }
   } else if (
     srcType === 'switch' &&
-    (tgtType === 'host' || tgtType === 'hub' || tgtType === 'nvr')
+    (tgtType === 'host' || tgtType === 'hub' || tgtType === 'nvr' || tgtType === 'ap')
   ) {
     drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, link, '#7c3aed', FONT_MD);
   } else if (tgtType === 'wifi_client' && tgtNode) {

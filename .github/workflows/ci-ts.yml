@@ -33,6 +33,10 @@ jobs:
         with:
           node-version: '26'
           cache: npm
+      - name: Rewrite git+ssh GitHub URLs to HTTPS
+        run: |
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
       - run: npm install -g npm@12.2.3
       - run: npm ci --allow-git=all
       - run: npm run build:ui

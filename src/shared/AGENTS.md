@@ -13,6 +13,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 
 ## Key Files
 
+- [deviceKinds.ts](deviceKinds.ts) — Canonical `DEVICE_KINDS` union, type guard, and Spanish labels for UI icon overrides.
 - [diskFormat.ts](diskFormat.ts) — Pure disk name, size formatting, and fullest-volume selection helpers.
 - [format.ts](format.ts) — Pure port and uptime display formatting helpers.
 - [mac.ts](mac.ts) — Pure MAC address normalization helper.

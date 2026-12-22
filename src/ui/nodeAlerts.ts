@@ -3,42 +3,84 @@
  */
 import { fullestDisk } from '../shared/diskFormat.ts';
 import type { TopologyNode } from '../shared/types.ts';
+import type { AlertIconKey } from './deviceIcons.ts';
+import {
+  CPU_CRIT_PCT,
+  CPU_WARN_PCT,
+  DISK_CRIT_PCT,
+  DISK_WARN_PCT,
+  evalFanStatus,
+  HDD_CRIT_C,
+  HDD_WARN_C,
+  MEM_CRIT_PCT,
+  MEM_WARN_PCT,
+  TEMP_CRIT_C,
+  TEMP_WARN_C,
+  WIFI_WEAK_RSSI_DBM
+} from './metricThresholds.ts';
 
-const HDD_TEMP_WARN_C = 48;
-const HDD_TEMP_CRIT_C = 55;
-const CPU_WARN_PCT = 75;
-const CPU_CRIT_PCT = 90;
-const MEM_WARN_PCT = 85;
-const MEM_CRIT_PCT = 95;
-const TEMP_WARN_C = 65;
-const TEMP_CRIT_C = 75;
-const DISK_WARN_PCT = 80;
-const DISK_CRIT_PCT = 90;
-const WIFI_WEAK_RSSI_DBM = -80;
+export type AlertCategory = 'offline' | 'temp' | 'disk' | 'cpu' | 'mem' | 'fan' | 'camera' | 'wifi';
+
+export interface AlertCategoryMeta {
+  readonly icon: AlertIconKey;
+  readonly label: string;
+}
+
+export const ALERT_CATEGORY_META: ReadonlyMap<AlertCategory, AlertCategoryMeta> = new Map<
+  AlertCategory,
+  AlertCategoryMeta
+>([
+  ['offline', { icon: 'offline', label: 'Offline' }],
+  ['temp', { icon: 'temp', label: 'Calor' }],
+  ['disk', { icon: 'disk', label: 'Disco' }],
+  ['cpu', { icon: 'cpu', label: 'CPU' }],
+  ['mem', { icon: 'mem', label: 'RAM' }],
+  ['fan', { icon: 'fan', label: 'Ventilador' }],
+  ['camera', { icon: 'camera', label: 'Cámaras' }],
+  ['wifi', { icon: 'wifi', label: 'Wi-Fi' }]
+]);
+
+export type AlertLevel = 'crit' | 'warn';
 
 export interface NodeAlert {
-  readonly emoji: string;
-  readonly level: 'crit' | 'warn';
+  readonly icon: AlertIconKey;
+  readonly level: AlertLevel;
   readonly label: string;
+  readonly category: AlertCategory;
 }
 
 function pushDriveAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
   const hddStatus = node.hdd?.status;
   if (hddStatus && hddStatus !== 'ok' && hddStatus !== 'unknown') {
-    alerts.push({ emoji: '🚨', level: 'crit', label: `HDD ${hddStatus}` });
+    alerts.push({ icon: 'crit', level: 'crit', label: `HDD ${hddStatus}`, category: 'disk' });
   }
   const hddTemp = node.hdd_temp_c ?? node.hdd?.temp_c;
   if (hddTemp !== null && hddTemp !== undefined) {
-    if (hddTemp >= HDD_TEMP_CRIT_C) {
-      alerts.push({ emoji: '🥵', level: 'crit', label: `HDD ${hddTemp}°C critico` });
-    } else if (hddTemp >= HDD_TEMP_WARN_C) {
-      alerts.push({ emoji: '🌡️', level: 'warn', label: `HDD ${hddTemp}°C alto` });
+    if (hddTemp >= HDD_CRIT_C) {
+      alerts.push({
+        icon: 'heat',
+        level: 'crit',
+        label: `HDD ${hddTemp}°C critico`,
+        category: 'temp'
+      });
+    } else if (hddTemp >= HDD_WARN_C) {
+      alerts.push({
+        icon: 'temp',
+        level: 'warn',
+        label: `HDD ${hddTemp}°C alto`,
+        category: 'temp'
+      });
     }
   }
   const drives = node.type === 'nvr' ? (node.details?.drives ?? []) : (node.hdd?.disks ?? []);
   for (const d of drives) {
     if (d.smart_status && d.smart_status !== 'ok' && d.smart_status !== 'functional') {
-      alerts.push({ emoji: '🚨', level: 'crit', label: `HDD ${d.id} SMART ${d.smart_status}` });
+      alerts.push({
+        icon: 'crit',
+        level: 'crit',
+        label: `HDD ${d.id} SMART ${d.smart_status}`,
+        category: 'disk'
+      });
     }
     if (
       d.reallocated_sectors !== null &&
@@ -46,9 +88,10 @@ function pushDriveAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
       d.reallocated_sectors > 0
     ) {
       alerts.push({
-        emoji: '⚠️',
+        icon: 'warn',
         level: 'warn',
-        label: `HDD ${d.id}: ${d.reallocated_sectors} sectores reasignados`
+        label: `HDD ${d.id}: ${d.reallocated_sectors} sectores reasignados`,
+        category: 'disk'
       });
     }
   }
@@ -57,23 +100,43 @@ function pushDriveAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
 function pushResourceAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
   if (node.cpu_pct !== null && node.cpu_pct !== undefined) {
     if (node.cpu_pct >= CPU_CRIT_PCT) {
-      alerts.push({ emoji: '🔥', level: 'crit', label: `CPU ${node.cpu_pct}%` });
+      alerts.push({ icon: 'heat', level: 'crit', label: `CPU ${node.cpu_pct}%`, category: 'cpu' });
     } else if (node.cpu_pct >= CPU_WARN_PCT) {
-      alerts.push({ emoji: '⚠️', level: 'warn', label: `CPU ${node.cpu_pct}%` });
+      alerts.push({ icon: 'cpu', level: 'warn', label: `CPU ${node.cpu_pct}%`, category: 'cpu' });
     }
   }
   if (node.mem_used_pct !== null && node.mem_used_pct !== undefined) {
     if (node.mem_used_pct >= MEM_CRIT_PCT) {
-      alerts.push({ emoji: '🚨', level: 'crit', label: `RAM ${node.mem_used_pct}%` });
+      alerts.push({
+        icon: 'mem',
+        level: 'crit',
+        label: `RAM ${node.mem_used_pct}%`,
+        category: 'mem'
+      });
     } else if (node.mem_used_pct >= MEM_WARN_PCT) {
-      alerts.push({ emoji: '⚠️', level: 'warn', label: `RAM ${node.mem_used_pct}%` });
+      alerts.push({
+        icon: 'warn',
+        level: 'warn',
+        label: `RAM ${node.mem_used_pct}%`,
+        category: 'mem'
+      });
     }
   }
   if (node.temp_c !== null && node.temp_c !== undefined) {
     if (node.temp_c >= TEMP_CRIT_C) {
-      alerts.push({ emoji: '🥵', level: 'crit', label: `Temp ${node.temp_c}°C` });
+      alerts.push({
+        icon: 'heat',
+        level: 'crit',
+        label: `Temp ${node.temp_c}°C`,
+        category: 'temp'
+      });
     } else if (node.temp_c >= TEMP_WARN_C) {
-      alerts.push({ emoji: '🌡️', level: 'warn', label: `Temp ${node.temp_c}°C` });
+      alerts.push({
+        icon: 'temp',
+        level: 'warn',
+        label: `Temp ${node.temp_c}°C`,
+        category: 'temp'
+      });
     }
   }
   if (
@@ -85,47 +148,100 @@ function pushResourceAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
     const suffix = fd?.name ? ` ${fd.name}` : '';
     if (node.storage_used_pct >= DISK_CRIT_PCT) {
       alerts.push({
-        emoji: '💾',
+        icon: 'disk',
         level: 'crit',
-        label: `Disco${suffix} ${node.storage_used_pct}%`
+        label: `Disco${suffix} ${node.storage_used_pct}%`,
+        category: 'disk'
       });
     } else if (node.storage_used_pct >= DISK_WARN_PCT) {
       alerts.push({
-        emoji: '💾',
+        icon: 'disk',
         level: 'warn',
-        label: `Disco${suffix} ${node.storage_used_pct}%`
+        label: `Disco${suffix} ${node.storage_used_pct}%`,
+        category: 'disk'
       });
     }
   }
 }
 
+function pushFanAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
+  const rpm = node.fan_rpm;
+  if (rpm === null || rpm === undefined) return;
+  const status = evalFanStatus(rpm);
+  if (status === null || status === 'ok') return;
+  if (status === 'stopped') {
+    alerts.push({ icon: 'crit', level: 'crit', label: 'FAN detenido (0 RPM)', category: 'fan' });
+    return;
+  }
+  if (status === 'high_crit') {
+    alerts.push({
+      icon: 'crit',
+      level: 'crit',
+      label: `FAN crítico (${String(rpm)} RPM)`,
+      category: 'fan'
+    });
+    return;
+  }
+  alerts.push({
+    icon: status === 'high_warn' ? 'fan' : 'warn',
+    level: 'warn',
+    label:
+      status === 'high_warn' ? `FAN alto (${String(rpm)} RPM)` : `FAN bajo (${String(rpm)} RPM)`,
+    category: 'fan'
+  });
+}
+
 export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
+  if (node.ignore_alerts) return [];
   const alerts: NodeAlert[] = [];
   if (node.type === 'camera') {
-    if (node.dropped) alerts.push({ emoji: '⚠️', level: 'warn', label: 'Camara caida' });
+    if (node.critical && (node.status === 'down' || node.dropped)) {
+      alerts.push({
+        icon: 'offline',
+        level: 'crit',
+        label: 'Offline (Crítico)',
+        category: 'offline'
+      });
+      return alerts;
+    }
+    if (node.dropped) {
+      alerts.push({ icon: 'warn', level: 'warn', label: 'Camara caida', category: 'camera' });
+    }
     return alerts;
   }
   if (node.status === 'down') {
-    alerts.push({ emoji: '🔴', level: 'crit', label: 'Offline' });
+    alerts.push({
+      icon: 'offline',
+      level: 'crit',
+      label: node.critical ? 'Offline (Crítico)' : 'Offline',
+      category: 'offline'
+    });
   } else if (node.status === 'stale') {
-    alerts.push({ emoji: '⏳', level: 'warn', label: 'Sin actualizar' });
+    alerts.push({ icon: 'stale', level: 'warn', label: 'Sin actualizar', category: 'offline' });
   }
   pushDriveAlerts(node, alerts);
   if (node.type === 'nvr' && (node.cameras_dropped_count ?? 0) > 0) {
     alerts.push({
-      emoji: '📷',
+      icon: 'camera',
       level: 'warn',
-      label: `${node.cameras_dropped_count} camara(s) caida(s)`
+      label: `${node.cameras_dropped_count} camara(s) caida(s)`,
+      category: 'camera'
     });
   }
   pushResourceAlerts(node, alerts);
+  pushFanAlerts(node, alerts);
   if (
     node.type === 'wifi_client' &&
     node.rssi !== null &&
     node.rssi !== undefined &&
     node.rssi <= WIFI_WEAK_RSSI_DBM
   ) {
-    alerts.push({ emoji: '📉', level: 'warn', label: `Senal debil (${node.rssi} dBm)` });
+    alerts.push({
+      icon: 'wifi',
+      level: 'warn',
+      label: `Senal debil (${node.rssi} dBm)`,
+      category: 'wifi'
+    });
   }
   return alerts;
 }

@@ -2,7 +2,7 @@
  * Per-client undici HTTP helpers with isolated TLS configuration.
  * Never sets NODE_TLS_REJECT_UNAUTHORIZED=0 globally.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from 'undici';
 
@@ -25,7 +25,7 @@ export function createClientDispatcher(verifyTls: boolean, timeoutMs: number): A
   });
 }
 
-async function readBoundedText(resp: UndiciResponse, maxBytes: number): Promise<string> {
+export async function readBoundedText(resp: UndiciResponse, maxBytes: number): Promise<string> {
   const reader = resp.body?.getReader();
   if (!reader) return '';
   const chunks: Uint8Array[] = [];
@@ -92,6 +92,13 @@ function parseDigestChallenge(header: string): Map<string, string> {
   return out;
 }
 
+function sanitizeDigestParam(value: string, field: string): string {
+  if (/[\r\n]/.test(value)) {
+    throw new Error(`Invalid CR/LF in Digest Auth parameter: ${field}`);
+  }
+  return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+}
+
 function buildDigestAuthHeader(
   challengeHeader: string,
   username: string,
@@ -104,27 +111,28 @@ function buildDigestAuthHeader(
   const nonce = params.get('nonce') ?? '';
   const qop = (params.get('qop') ?? '').split(',')[0]?.trim() ?? '';
   const opaque = params.get('opaque');
+  if (/[\r\n]/.test(qop)) {
+    throw new Error('Invalid CR/LF in Digest Auth parameter: qop');
+  }
   const ha1 = md5Hex(`${username}:${realm}:${password}`);
   const ha2 = md5Hex(`${method}:${uri}`);
   const nc = '00000001';
-  const cnonce = md5Hex(
-    `${username}:${nonce}:${String(Temporal.Now.instant().epochMilliseconds)}`
-  ).slice(0, 16);
+  const cnonce = randomBytes(8).toString('hex');
   const responseHash = qop
     ? md5Hex(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`)
     : md5Hex(`${ha1}:${nonce}:${ha2}`);
   const parts = [
-    `username="${username}"`,
-    `realm="${realm}"`,
-    `nonce="${nonce}"`,
-    `uri="${uri}"`,
+    `username="${sanitizeDigestParam(username, 'username')}"`,
+    `realm="${sanitizeDigestParam(realm, 'realm')}"`,
+    `nonce="${sanitizeDigestParam(nonce, 'nonce')}"`,
+    `uri="${sanitizeDigestParam(uri, 'uri')}"`,
     `response="${responseHash}"`
   ];
   if (qop) {
     parts.push(`qop=${qop}`, `nc=${nc}`, `cnonce="${cnonce}"`);
   }
   if (opaque) {
-    parts.push(`opaque="${opaque}"`);
+    parts.push(`opaque="${sanitizeDigestParam(opaque, 'opaque')}"`);
   }
   return `Digest ${parts.join(', ')}`;
 }

@@ -1,7 +1,7 @@
 /**
  * Multi-MAC access port classifier and dynamic IEEE OUI resolver backed by SQLite cache.
  */
-import type { MetricsDB, NodeOverride } from './db.ts';
+import type { DbNodeOverride, MetricsDB } from './db.ts';
 import { httpGetText } from './httpClient.ts';
 
 const OUI_BASE16_RE = /^([0-9A-Fa-f]{6})\s+\(base 16\)\s+(.+)$/;
@@ -338,7 +338,7 @@ export function classifyMultiMacPort(
   macs: readonly string[],
   ouiResolver: OuiResolver | null = null,
   lldpCapBits: ReadonlySet<number> | null = null,
-  override: NodeOverride | null = null,
+  override: DbNodeOverride | null = null,
   discoveryPending = false
 ): PortClassification {
   const [clusterCount, p40Groups, maxGroup] = clusterMacs(macs);

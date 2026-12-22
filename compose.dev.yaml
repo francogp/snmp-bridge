@@ -1,33 +1,10 @@
 services:
   snmp-bridge:
+    extends:
+      file: compose.yaml
+      service: snmp-bridge
     build: .
-    container_name: snmp-bridge
-    restart: unless-stopped
-    user: '${PUID:-1000}:${PGID:-1000}'
-    network_mode: host
-    env_file:
-      - .env
-    volumes:
-      - snmp-bridge-data:/app/data
-    read_only: true
-    tmpfs:
-      - /tmp:size=${TMPFS_SIZE:-16m},mode=1777
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    mem_limit: ${MEM_LIMIT:-256m}
-    logging:
-      driver: json-file
-      options:
-        max-size: ${LOG_MAX_SIZE:-10m}
-        max-file: '${LOG_MAX_FILE:-3}'
-    healthcheck:
-      test: ['CMD', 'node', 'dist/server/healthcheck.js']
-      interval: ${HEALTHCHECK_INTERVAL:-30s}
-      timeout: 5s
-      retries: 3
-      start_period: 20s
+    pull_policy: build
 
 volumes:
   snmp-bridge-data:

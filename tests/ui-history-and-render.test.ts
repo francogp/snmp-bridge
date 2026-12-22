@@ -195,6 +195,6 @@ describe('ui/renderer & detailTables', () => {
         onFitBounds: () => {}
       }
     );
-    expect(svg.querySelectorAll('path')).toHaveLength(2);
+    expect(svg.querySelectorAll('path[fill="none"]')).toHaveLength(2);
   });
 });

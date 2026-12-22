@@ -1,10 +1,30 @@
-# Keep build context minimal (Dockerfile only mounts requirements.txt + copies app/)
+# Keep build context minimal (Dockerfile only copies package*.json, configs, and src/)
 .git
 .github
 .agents
+.auditor
+.claude
+.fallow
+.fallowrc.json
+.editorconfig
+.htmlvalidate.json
+.markdownlint.json
+.stylelintrc.json
 skills-lock.json
+playwright.config.ts
+app
+e2e
+scripts
 tests
 data
+dist
+node_modules
+scratch
+requirements.txt
+setup-*.sh
+setup-*.ps1
+update-*.sh
+update-*.ps1
 *.md
 LICENSE
 Dockerfile
@@ -21,7 +41,4 @@ compose*.yaml
 venv
 .vscode
 .idea
-
-node_modules
-scratch
 **/.npmrc

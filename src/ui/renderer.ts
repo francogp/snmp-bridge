@@ -10,7 +10,7 @@ import type {
 } from '../shared/types.ts';
 import { buildNodeFields } from './detailFields.ts';
 import { renderNodeHistorySparklines } from './historyView.ts';
-import { computeLayout } from './layout.ts';
+import { computeLayout, type NodePosition } from './layout.ts';
 import { renderTopologyNode, type NodeCardCallbacks } from './rendererCards.ts';
 import { renderTopologyLink } from './rendererLinks.ts';
 import { hEl, svgEl } from './svgDom.ts';
@@ -54,6 +54,8 @@ function collectStatusItems(
   return items;
 }
 
+const SCAN_PCT_MAX = 100;
+
 export function renderStatusBar(container: HTMLElement, collectors?: CollectorsMap): void {
   container.textContent = '';
   if (!collectors) return;
@@ -63,6 +65,30 @@ export function renderStatusBar(container: HTMLElement, collectors?: CollectorsM
     const ageTxt = item.age !== null && item.age !== undefined ? ` (${item.age}s)` : '';
     wrap.appendChild(document.createTextNode(`${item.label}${ageTxt}`));
     container.appendChild(wrap);
+  }
+  const disc = collectors.discovery;
+  if (disc?.active && disc.total > 0 && disc.done < disc.total) {
+    const pct = Math.min(
+      SCAN_PCT_MAX,
+      Math.max(0, Math.round((disc.done / disc.total) * SCAN_PCT_MAX))
+    );
+    const scanWrap = hEl('div', 'sb-scan-progress');
+    scanWrap.setAttribute('role', 'progressbar');
+    scanWrap.setAttribute('aria-label', 'Escaneo de red en curso');
+    scanWrap.setAttribute('aria-valuemin', '0');
+    scanWrap.setAttribute('aria-valuemax', String(disc.total));
+    scanWrap.setAttribute('aria-valuenow', String(disc.done));
+    const track = hEl('div', 'sb-scan-track');
+    const fill = hEl('div', 'sb-scan-fill');
+    fill.style.width = `${String(pct)}%`;
+    track.appendChild(fill);
+    const label = hEl(
+      'span',
+      'sb-scan-label',
+      `Escaneando ${String(disc.done)}/${String(disc.total)}`
+    );
+    scanWrap.append(track, label);
+    container.appendChild(scanWrap);
   }
 }
 
@@ -75,6 +101,16 @@ export interface RenderCallbacks extends NodeCardCallbacks {
   }) => void;
 }
 
+interface TooltipCache {
+  node: TopologyNode;
+  linkInfo: TopologyLink | undefined;
+  historyRef: HistoryPayload | null | undefined;
+  ttW: number;
+  ttH: number;
+}
+
+const tooltipCaches = new WeakMap<HTMLElement, TooltipCache>();
+
 export function showTooltip(
   tooltip: HTMLElement,
   hostContainer: HTMLElement,
@@ -83,39 +119,57 @@ export function showTooltip(
   linkInfo?: TopologyLink,
   history?: HistoryPayload | null
 ): void {
-  tooltip.textContent = '';
-  for (const f of buildNodeFields(node, linkInfo).filter((fld) => fld.critical)) {
-    const line = hEl('div');
-    line.appendChild(hEl('strong', '', `${f.k}: `));
-    line.appendChild(document.createTextNode(f.v));
-    tooltip.appendChild(line);
+  const existing = tooltipCaches.get(tooltip);
+  const needsContent =
+    !existing ||
+    existing.node !== node ||
+    existing.linkInfo !== linkInfo ||
+    existing.historyRef !== history;
+  let activeCache: TooltipCache;
+
+  if (needsContent) {
+    tooltip.textContent = '';
+    for (const f of buildNodeFields(node, linkInfo).filter((fld) => fld.critical)) {
+      const line = hEl('div');
+      line.appendChild(hEl('strong', '', `${f.k}: `));
+      line.appendChild(document.createTextNode(f.v));
+      tooltip.appendChild(line);
+    }
+    renderNodeHistorySparklines(tooltip, node, history);
+    tooltip.style.visibility = 'hidden';
+    tooltip.style.display = 'block';
+    tooltip.style.transform = 'translate3d(0, 0, 0)';
+    activeCache = {
+      node,
+      linkInfo,
+      historyRef: history,
+      ttW: tooltip.offsetWidth,
+      ttH: tooltip.offsetHeight
+    };
+    tooltipCaches.set(tooltip, activeCache);
+  } else {
+    activeCache = existing;
+    tooltip.style.display = 'block';
   }
-  renderNodeHistorySparklines(tooltip, node, history);
+
   const rect = hostContainer.getBoundingClientRect();
   const mouseX = event.clientX - rect.left;
   const mouseY = event.clientY - rect.top;
 
-  // Measure real rendered tooltip dimensions before positioning (offset -> flip -> shift)
-  tooltip.style.visibility = 'hidden';
-  tooltip.style.display = 'block';
-  tooltip.style.left = '0px';
-  tooltip.style.top = '0px';
-  const ttW = tooltip.offsetWidth;
-  const ttH = tooltip.offsetHeight;
-
   let left = mouseX + TOOLTIP_OFFSET;
-  if (left + ttW + TOOLTIP_PAD > rect.width) {
-    left = mouseX - ttW - TOOLTIP_OFFSET;
+  if (left + activeCache.ttW + TOOLTIP_PAD > rect.width) {
+    left = mouseX - activeCache.ttW - TOOLTIP_OFFSET;
   }
   let top = mouseY + TOOLTIP_OFFSET;
-  if (top + ttH + TOOLTIP_PAD > rect.height) {
-    top = mouseY - ttH - TOOLTIP_OFFSET;
+  if (top + activeCache.ttH + TOOLTIP_PAD > rect.height) {
+    top = mouseY - activeCache.ttH - TOOLTIP_OFFSET;
   }
 
-  const maxLeft = Math.max(TOOLTIP_PAD, rect.width - ttW - TOOLTIP_PAD);
-  const maxTop = Math.max(TOOLTIP_PAD, rect.height - ttH - TOOLTIP_PAD);
-  tooltip.style.left = `${Math.max(TOOLTIP_PAD, Math.min(maxLeft, left))}px`;
-  tooltip.style.top = `${Math.max(TOOLTIP_PAD, Math.min(maxTop, top))}px`;
+  const maxLeft = Math.max(TOOLTIP_PAD, rect.width - activeCache.ttW - TOOLTIP_PAD);
+  const maxTop = Math.max(TOOLTIP_PAD, rect.height - activeCache.ttH - TOOLTIP_PAD);
+  const clampedX = Math.round(Math.max(TOOLTIP_PAD, Math.min(maxLeft, left)));
+  const clampedY = Math.round(Math.max(TOOLTIP_PAD, Math.min(maxTop, top)));
+  tooltip.style.transform = `translate3d(${String(clampedX)}px, ${String(clampedY)}px, 0)`;
   tooltip.style.visibility = 'visible';
 }
 
@@ -123,11 +177,15 @@ export function renderTopologySvg(
   svg: SVGSVGElement,
   data: TopologyPayload,
   cb: RenderCallbacks
-): { nodeById: Map<string, TopologyNode>; incomingLink: Map<string, TopologyLink> } {
+): {
+  nodeById: Map<string, TopologyNode>;
+  incomingLink: Map<string, TopologyLink>;
+  positions: Map<string, NodePosition>;
+} {
   svg.textContent = '';
   const nodes = data.nodes ?? [];
   const links = data.links ?? [];
-  const { positions, hiddenHostCounts, bounds } = computeLayout(
+  const { positions, hiddenHostCounts, collapsibleHostCounts, bounds } = computeLayout(
     nodes,
     links,
     cb.expandedParents,
@@ -139,6 +197,7 @@ export function renderTopologySvg(
   const incomingLink = new Map<string, TopologyLink>(links.map((l) => [l.target, l]));
   const positionsMap = new Map(Object.entries(positions));
   const hiddenMap = new Map(Object.entries(hiddenHostCounts));
+  const collapsibleMap = new Map(Object.entries(collapsibleHostCounts));
 
   const linkLayer = svgEl('g');
   const labelLayer = svgEl('g');
@@ -165,8 +224,16 @@ export function renderTopologySvg(
   for (const n of nodes) {
     const p = positionsMap.get(n.id);
     if (p) {
-      renderTopologyNode(nodeLayer, n, p, incomingLink.get(n.id), hiddenMap.get(n.id) ?? 0, cb);
+      renderTopologyNode(
+        nodeLayer,
+        n,
+        p,
+        incomingLink.get(n.id),
+        hiddenMap.get(n.id) ?? 0,
+        collapsibleMap.get(n.id) ?? 0,
+        cb
+      );
     }
   }
-  return { nodeById, incomingLink };
+  return { nodeById, incomingLink, positions: positionsMap };
 }

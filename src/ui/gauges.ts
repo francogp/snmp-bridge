@@ -3,24 +3,31 @@
  */
 import { fullestDisk, shortDiskLabel } from '../shared/diskFormat.ts';
 import type { TopologyNode } from '../shared/types.ts';
+import {
+  COLOR_CRIT,
+  COLOR_OK,
+  COLOR_WARN,
+  CPU_CRIT_PCT,
+  CPU_WARN_PCT,
+  DISK_CRIT_PCT,
+  DISK_WARN_PCT,
+  evalFanLevel,
+  FAN_MAX_RPM,
+  HDD_BASE_C,
+  HDD_CRIT_C,
+  HDD_SPAN_C,
+  HDD_WARN_C,
+  MEM_CRIT_PCT,
+  MEM_WARN_PCT,
+  TEMP_BASE_C,
+  TEMP_CRIT_C,
+  TEMP_SPAN_C,
+  TEMP_WARN_C
+} from './metricThresholds.ts';
 
 const MIN_GAUGE_PCT = 2;
 const MIN_ENV_PCT = 4;
 const MAX_PCT = 100;
-const CPU_WARN_PCT = 75;
-const CPU_CRIT_PCT = 90;
-const MEM_WARN_PCT = 85;
-const MEM_CRIT_PCT = 95;
-const TEMP_BASE_C = 20;
-const TEMP_SPAN_C = 85;
-const TEMP_WARN_C = 65;
-const TEMP_CRIT_C = 75;
-const HDD_SPAN_C = 45;
-const HDD_WARN_C = 48;
-const HDD_CRIT_C = 55;
-const FAN_MAX_RPM = 8000;
-const DISK_WARN_PCT = 80;
-const DISK_CRIT_PCT = 90;
 
 export interface GaugeEntry {
   readonly label: string;
@@ -30,9 +37,16 @@ export interface GaugeEntry {
 }
 
 function gaugeColorPct(val: number, warn: number, crit: number): string {
-  if (val >= crit) return '#ef4444';
-  if (val >= warn) return '#f59e0b';
-  return '#22c55e';
+  if (val >= crit) return COLOR_CRIT;
+  if (val >= warn) return COLOR_WARN;
+  return COLOR_OK;
+}
+
+function fanGaugeColor(rpm: number): string {
+  const level = evalFanLevel(rpm);
+  if (level === 'crit') return COLOR_CRIT;
+  if (level === 'warn') return COLOR_WARN;
+  return COLOR_OK;
 }
 
 export function nodeGauges(node: TopologyNode): GaugeEntry[] {
@@ -70,7 +84,7 @@ export function nodeGauges(node: TopologyNode): GaugeEntry[] {
   if (hddTemp !== null && hddTemp !== undefined) {
     const pct = Math.max(
       MIN_ENV_PCT,
-      Math.min(MAX_PCT, ((hddTemp - TEMP_BASE_C) / HDD_SPAN_C) * MAX_PCT)
+      Math.min(MAX_PCT, ((hddTemp - HDD_BASE_C) / HDD_SPAN_C) * MAX_PCT)
     );
     gauges.push({
       label: 'HDD°',
@@ -85,7 +99,7 @@ export function nodeGauges(node: TopologyNode): GaugeEntry[] {
       label: 'FAN',
       pct,
       text: `${Math.round(node.fan_rpm)} RPM`,
-      color: '#22c55e'
+      color: fanGaugeColor(node.fan_rpm)
     });
   }
   if (

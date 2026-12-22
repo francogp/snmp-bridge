@@ -13,7 +13,8 @@ import {
   snmpPortFor
 } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
-import { computeRate, isPublicIp, negBackoffSec } from '../src/server/poller.ts';
+import { isPublicIp } from '../src/server/ipUtils.ts';
+import { computeRate, msUntilNextCleanupHour, negBackoffSec } from '../src/server/pollerUtils.ts';
 import { OID_HR_STORAGE_FIXED_DISK, OID_HR_STORAGE_RAM } from '../src/server/snmpOids.ts';
 import {
   classifyDeviceCapabilities,
@@ -222,5 +223,93 @@ describe('server/poller helpers', () => {
     expect(parentMap.get('s1')?.[0]).toBe('r1');
     expect(depthMap.get('r1')).toBe(0);
     expect(depthMap.get('s1')).toBe(1);
+  });
+
+  it('parses OFFLINE_RETENTION_HOURS / DB_CLEANUP_HOUR and schedules daily midnight cleanup', () => {
+    const def = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false'
+    });
+    expect(def.offlineRetentionHours).toBe(72);
+    expect(def.dbCleanupHour).toBe(0);
+
+    const custom = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      OFFLINE_RETENTION_HOURS: '48',
+      DB_CLEANUP_HOUR: '3'
+    });
+    expect(custom.offlineRetentionHours).toBe(48);
+    expect(custom.dbCleanupHour).toBe(3);
+
+    const at2330 = new Date(2026, 11, 22, 23, 30, 0, 0).getTime();
+    expect(msUntilNextCleanupHour(at2330, 0)).toBe(30 * 60 * 1000);
+    const at0015 = new Date(2026, 11, 22, 0, 15, 0, 0).getTime();
+    expect(msUntilNextCleanupHour(at0015, 0)).toBe((23 * 60 + 45) * 60 * 1000);
+    const atExact = new Date(2026, 11, 22, 3, 0, 0, 0).getTime();
+    expect(msUntilNextCleanupHour(atExact, 3)).toBe(24 * 60 * 60 * 1000);
+  });
+
+  it('persists offline_nodes only once per disconnect, clears on reconnect, and prunes after retention', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'offline-db-'));
+    tempDirs.push(dir);
+    const db = new MetricsDB(join(dir, 'metrics.db'), 7);
+    db.open();
+
+    db.recordOfflineNode({
+      node_id: 'host:AA:BB:CC:DD:EE:01',
+      name: 'PC-Oficina',
+      node_type: 'host',
+      ip: '192.168.0.50',
+      mac: 'AA:BB:CC:DD:EE:01',
+      vendor: 'Dell',
+      parent_id: 'switch:1',
+      parent_label: 'Port4',
+      last_online_ts: 1000,
+      offline_since_ts: 1000 + 2 * 3600
+    });
+    // Subsequent poll while offline must preserve the original offline_since_ts
+    db.recordOfflineNode({
+      node_id: 'host:AA:BB:CC:DD:EE:01',
+      name: 'PC-Oficina',
+      node_type: 'host',
+      ip: '192.168.0.50',
+      mac: 'AA:BB:CC:DD:EE:01',
+      vendor: 'Dell',
+      parent_id: 'switch:1',
+      parent_label: 'Port4',
+      last_online_ts: 9999,
+      offline_since_ts: 9999
+    });
+    expect(db.getOfflineNodes().get('host:AA:BB:CC:DD:EE:01')?.offline_since_ts).toBe(
+      1000 + 2 * 3600
+    );
+    expect(db.getOfflineNodes().get('host:AA:BB:CC:DD:EE:01')?.last_online_ts).toBe(1000);
+
+    // Prune after 72h keeps recent entry and drops expired one
+    db.recordOfflineNode({
+      node_id: 'host:AA:BB:CC:DD:EE:02',
+      name: 'PC-Vieja',
+      node_type: 'host',
+      ip: '192.168.0.51',
+      mac: 'AA:BB:CC:DD:EE:02',
+      vendor: null,
+      parent_id: 'switch:1',
+      parent_label: 'Port5',
+      last_online_ts: 1000,
+      offline_since_ts: 1000
+    });
+    const now73h = 1000 + 73 * 3600;
+    const pruned = db.pruneExpiredOfflineNodes(72, now73h);
+    expect(pruned).toBe(1);
+    expect(db.getOfflineNodes().has('host:AA:BB:CC:DD:EE:02')).toBe(false);
+    expect(db.getOfflineNodes().has('host:AA:BB:CC:DD:EE:01')).toBe(true);
+
+    // Clear on reconnect
+    db.clearOfflineNodes(['host:AA:BB:CC:DD:EE:01']);
+    expect(db.getOfflineNodes().size).toBe(0);
+    db.close();
   });
 });

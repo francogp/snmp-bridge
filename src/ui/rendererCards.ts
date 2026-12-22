@@ -3,16 +3,19 @@
  */
 import { fmtUptime } from '../shared/format.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import {
+  createFaIconSvg,
+  FA_ALERT_ICONS,
+  FA_DEVICE_ICONS,
+  iconStripeWidth,
+  resolveDeviceKind,
+  stripeGlyphColor
+} from './deviceIcons.ts';
 import { nodeGauges, type GaugeEntry } from './gauges.ts';
 import type { NodePosition } from './layout.ts';
 import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
-import {
-  nodeColor,
-  nodeSize,
-  resolveNodeTitleText,
-  titleLineHeight,
-  wrapNodeTitle
-} from './nodeGeometry.ts';
+import { nodeColor, nodeSize } from './nodeGeometry.ts';
+import { resolveNodeTitleText, titleLineHeight, wrapNodeTitle } from './nodeTitle.ts';
 import { svgEl, type SvgAttrKey } from './svgDom.ts';
 
 const DOUBLE = 2;
@@ -21,7 +24,6 @@ const GAUGE_VAL_FONT_SIZE = 7.8;
 const FONT_WEIGHT_MEDIUM = 500;
 const FONT_WEIGHT_SEMIBOLD = 600;
 const BADGE_BASELINE_OFFSET = 3.5;
-const ALERT_FONT_SIZE = 11;
 const EXPAND_FONT_SIZE = 8.4;
 const CAM_TITLE_Y = -2;
 const STD_TITLE_Y = -4;
@@ -30,8 +32,12 @@ const STD_TITLE_FONT_SIZE = 10.5;
 const CAM_SUB_Y = 10;
 const STD_SUB_Y = 12;
 const CAM_SUB_FONT_SIZE = 7.6;
+const VENDOR_FONT_SIZE = 7.6;
+const VENDOR_LINE_STEP = 11;
 const STD_SUB_FONT_SIZE = 8.6;
 const CARD_RX = 8;
+const AURA_PAD = 5;
+const AURA_RX = 12;
 const CRIT_STROKE_W = 2.6;
 const STD_STROKE_W = 2;
 const MAC_TAIL_LEN = 8;
@@ -48,8 +54,6 @@ const GAUGE_ROW_STEP = 13;
 const GAUGE_MIN_FILL_W = 3;
 const PERCENT_DIVISOR = 100;
 const ALERT_MIN_W = 24;
-const ALERT_CHAR_W = 10;
-const ALERT_PAD_W = 10;
 const ALERT_H = 19;
 const ALERT_RX = 9;
 const ALERT_OFFSET_X = 6;
@@ -69,6 +73,7 @@ const HUB_KIND_LABELS = new Map<string, string>([
 export interface NodeCardCallbacks {
   readonly expandedParents: Set<string>;
   readonly expandAllHosts: boolean;
+  readonly selectedNodeId?: string | null;
   readonly isDragging: () => boolean;
   readonly shouldSelect: (clientX: number, clientY: number) => boolean;
   readonly onSelectNode: (node: TopologyNode, linkInfo?: TopologyLink) => void;
@@ -113,6 +118,18 @@ function formatSwitchCardLine(node: Extract<TopologyNode, { type: 'switch' }>): 
   return parts.join(' · ');
 }
 
+const MAX_VENDOR_LEN = 22;
+
+function shortVendor(vendor: string | null | undefined): string | null {
+  if (!vendor) return null;
+  const cleaned = vendor
+    .trim()
+    .replace(/,?\s+\b(inc|corp|corporation|ltd|limited|llc|co|gmbh|s\.?a\.?|plc)\.?$/i, '')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > MAX_VENDOR_LEN ? `${cleaned.slice(0, MAX_VENDOR_LEN - 1)}…` : cleaned;
+}
+
 function formatWifiClientCardLine(node: TopologyNode): string {
   const parts: string[] = [];
   if (node.ip) parts.push(node.ip);
@@ -144,10 +161,11 @@ function appendWrappedTitle(
   yStart: number,
   fontSize: number,
   fontWeight: number,
-  lineH: number
+  lineH: number,
+  cx: number
 ): void {
   const textEl = svgEl('text', {
-    x: 0,
+    x: cx,
     y: yStart,
     fill: '#f4f4f5',
     'font-size': fontSize,
@@ -155,9 +173,7 @@ function appendWrappedTitle(
     'text-anchor': 'middle'
   });
   lines.forEach((line, idx) => {
-    textEl.appendChild(
-      svgEl('tspan', { x: 0, dy: idx === 0 ? 0 : lineH }, line)
-    );
+    textEl.appendChild(svgEl('tspan', { x: cx, dy: idx === 0 ? 0 : lineH }, line));
   });
   g.appendChild(textEl);
 }
@@ -168,9 +184,11 @@ function renderGaugeBars(
   titleLines: readonly string[],
   gauges: readonly GaugeEntry[],
   w: number,
-  h: number
+  h: number,
+  stripeW: number
 ): void {
   const topY = -h / DOUBLE;
+  const cx = stripeW / DOUBLE;
   const TITLE_OFFSET_Y = 15;
   const TITLE_FONT_SIZE = 10.5;
   const TITLE_FONT_WEIGHT = 600;
@@ -180,12 +198,22 @@ function renderGaugeBars(
   const LABEL_FONT_SIZE = 7.6;
   const lineH = titleLineHeight(false);
   const extraTitleH = Math.max(0, titleLines.length - 1) * lineH;
-  appendWrappedTitle(g, titleLines, topY + TITLE_OFFSET_Y, TITLE_FONT_SIZE, TITLE_FONT_WEIGHT, lineH);
+  appendWrappedTitle(
+    g,
+    titleLines,
+    topY + TITLE_OFFSET_Y,
+    TITLE_FONT_SIZE,
+    TITLE_FONT_WEIGHT,
+    lineH,
+    cx
+  );
+  const vendor = node.type === 'wan' ? null : shortVendor(node.vendor);
+  const vendorOffset = vendor ? VENDOR_LINE_STEP : 0;
   g.appendChild(
     svgEl(
       'text',
       {
-        x: 0,
+        x: cx,
         y: topY + SUBTITLE_OFFSET_Y + extraTitleH,
         fill: '#a1a1aa',
         'font-size': SUBTITLE_FONT_SIZE,
@@ -194,18 +222,37 @@ function renderGaugeBars(
       gaugeSubtitle(node)
     )
   );
-  const valW = gauges.some((gg) => gg.text.length >= WIDE_GAUGE_TEXT_LEN)
-    ? GAUGE_VAL_W_WIDE
-    : GAUGE_VAL_W_STD;
-  const trackX = -w / DOUBLE + GAUGE_PAD_X + GAUGE_LBL_W;
-  const trackW = Math.max(GAUGE_MIN_TRACK_W, w - GAUGE_PAD_X * DOUBLE - GAUGE_LBL_W - valW);
-  gauges.forEach((gg, idx) => {
-    const cy = topY + GAUGE_ROW_START + extraTitleH + idx * GAUGE_ROW_STEP;
+  if (vendor) {
     g.appendChild(
       svgEl(
         'text',
         {
-          x: -w / DOUBLE + GAUGE_PAD_X,
+          x: cx,
+          y: topY + SUBTITLE_OFFSET_Y + extraTitleH + VENDOR_LINE_STEP,
+          fill: '#8b8b96',
+          'font-size': VENDOR_FONT_SIZE,
+          'text-anchor': 'middle'
+        },
+        vendor
+      )
+    );
+  }
+  const valW = gauges.some((gg) => gg.text.length >= WIDE_GAUGE_TEXT_LEN)
+    ? GAUGE_VAL_W_WIDE
+    : GAUGE_VAL_W_STD;
+  const leftX = -w / DOUBLE + stripeW + GAUGE_PAD_X;
+  const trackX = leftX + GAUGE_LBL_W;
+  const trackW = Math.max(
+    GAUGE_MIN_TRACK_W,
+    w - stripeW - GAUGE_PAD_X * DOUBLE - GAUGE_LBL_W - valW
+  );
+  gauges.forEach((gg, idx) => {
+    const cy = topY + GAUGE_ROW_START + extraTitleH + vendorOffset + idx * GAUGE_ROW_STEP;
+    g.appendChild(
+      svgEl(
+        'text',
+        {
+          x: leftX,
           y: cy + LABEL_BASELINE_OFFSET,
           fill: '#a1a1aa',
           'font-size': LABEL_FONT_SIZE,
@@ -252,20 +299,53 @@ function renderGaugeBars(
   });
 }
 
+const PIN_ICON_SIZE = 15;
+const PIN_OFFSET_X = 11;
+const PIN_OFFSET_Y = 9;
+const STRIPE_ICON_STD = 18;
+const STRIPE_ICON_CAM = 14;
+const ALERT_ICON_SIZE = 11;
+const ALERT_ICON_GAP = 3;
+const ALERT_PILL_PAD = 5;
+let clipSeq = 0;
+
+function renderCriticalCrownBadge(g: SVGGElement, w: number, h: number): void {
+  const badge = svgEl('g', { class: 'sb-crown-badge' });
+  badge.appendChild(svgEl('title', {}, 'Equipo crítico'));
+  badge.appendChild(
+    createFaIconSvg(FA_ALERT_ICONS.pin, {
+      size: PIN_ICON_SIZE,
+      fill: '#f59e0b',
+      x: w / DOUBLE - PIN_OFFSET_X,
+      y: -h / DOUBLE - PIN_OFFSET_Y
+    })
+  );
+  g.appendChild(badge);
+}
+
 function renderAlertBadge(
   g: SVGGElement,
   alerts: readonly NodeAlert[],
   w: number,
   h: number,
   hasCrit: boolean,
-  borderStroke: string
+  borderStroke: string,
+  stripeW: number
 ): void {
-  const badgeTxt = [...new Set(alerts.map((a) => a.emoji))].join(' ');
-  const bw = Math.max(ALERT_MIN_W, badgeTxt.length * ALERT_CHAR_W + ALERT_PAD_W);
-  g.appendChild(
+  const iconKeys = [...new Set(alerts.map((a) => a.icon))];
+  const bw = Math.max(
+    ALERT_MIN_W,
+    iconKeys.length * ALERT_ICON_SIZE +
+      (iconKeys.length - 1) * ALERT_ICON_GAP +
+      ALERT_PILL_PAD * DOUBLE
+  );
+  const bx = -w / DOUBLE + stripeW / DOUBLE - ALERT_OFFSET_X;
+  const by = -h / DOUBLE - ALERT_OFFSET_Y;
+  const badge = svgEl('g', { class: 'sb-alert-badge' });
+  badge.appendChild(
     svgEl('rect', {
-      x: w / DOUBLE - bw + ALERT_OFFSET_X,
-      y: -h / DOUBLE - ALERT_OFFSET_Y,
+      x: bx,
+      y: by,
       width: bw,
       height: ALERT_H,
       rx: ALERT_RX,
@@ -274,18 +354,18 @@ function renderAlertBadge(
       'stroke-width': 1
     })
   );
-  g.appendChild(
-    svgEl(
-      'text',
-      {
-        x: w / DOUBLE - bw / DOUBLE + ALERT_OFFSET_X,
-        y: -h / DOUBLE + BADGE_BASELINE_OFFSET,
-        'font-size': ALERT_FONT_SIZE,
-        'text-anchor': 'middle'
-      },
-      badgeTxt
-    )
-  );
+  const iconY = by + (ALERT_H - ALERT_ICON_SIZE) / DOUBLE;
+  iconKeys.forEach((key, idx) => {
+    badge.appendChild(
+      createFaIconSvg(FA_ALERT_ICONS[key], {
+        size: ALERT_ICON_SIZE,
+        fill: '#ffffff',
+        x: bx + ALERT_PILL_PAD + idx * (ALERT_ICON_SIZE + ALERT_ICON_GAP),
+        y: iconY
+      })
+    );
+  });
+  g.appendChild(badge);
 }
 
 function renderExpandPill(
@@ -376,24 +456,30 @@ function renderCardText(
   g: SVGGElement,
   n: TopologyNode,
   titleLines: readonly string[],
-  isCam: boolean
+  isCam: boolean,
+  stripeW: number
 ): void {
+  const cx = stripeW / DOUBLE;
   const lineH = titleLineHeight(isCam);
   const extraTitleH = Math.max(0, titleLines.length - 1) * lineH;
+  const vendor = n.type === 'wan' || (isCam && n.status !== 'up') ? null : shortVendor(n.vendor);
+  const vendorShift = vendor ? VENDOR_LINE_STEP / DOUBLE : 0;
   appendWrappedTitle(
     g,
     titleLines,
-    (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE,
+    (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE - vendorShift,
     isCam ? CAM_TITLE_FONT_SIZE : STD_TITLE_FONT_SIZE,
     FONT_WEIGHT_SEMIBOLD,
-    lineH
+    lineH,
+    cx
   );
+  const subY = (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE - vendorShift;
   g.appendChild(
     svgEl(
       'text',
       {
-        x: 0,
-        y: (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE,
+        x: cx,
+        y: subY,
         fill: '#a1a1aa',
         'font-size': isCam ? CAM_SUB_FONT_SIZE : STD_SUB_FONT_SIZE,
         'text-anchor': 'middle'
@@ -401,6 +487,132 @@ function renderCardText(
       cardLine(n)
     )
   );
+  if (vendor) {
+    g.appendChild(
+      svgEl(
+        'text',
+        {
+          x: cx,
+          y: subY + VENDOR_LINE_STEP,
+          fill: '#8b8b96',
+          'font-size': VENDOR_FONT_SIZE,
+          'text-anchor': 'middle'
+        },
+        vendor
+      )
+    );
+  }
+}
+
+const CARD_PAD_X = 12;
+const CARD_PAD_TOP = 18;
+const CARD_PAD_BOT = 4;
+
+function appendDeviceStripe(
+  g: SVGGElement,
+  node: TopologyNode,
+  w: number,
+  h: number,
+  stripeW: number,
+  borderStroke: string
+): void {
+  clipSeq += 1;
+  const clipId = `sb-card-clip-${String(clipSeq)}`;
+  // Clip to the full outer card bounds (inset 0) so the stripe tucks completely under the
+  // stroke border rendered after it — eliminating any 0.5px anti-aliasing hairline seam.
+  const clipPath = svgEl('clipPath', { id: clipId });
+  clipPath.appendChild(
+    svgEl('rect', {
+      x: -w / DOUBLE,
+      y: -h / DOUBLE,
+      width: w,
+      height: h,
+      rx: CARD_RX
+    })
+  );
+  const defs = svgEl('defs');
+  defs.appendChild(clipPath);
+  g.appendChild(defs);
+
+  const stripeWrap = svgEl('g', { 'clip-path': `url(#${clipId})` });
+  stripeWrap.appendChild(
+    svgEl('rect', {
+      class: 'sb-card-stripe',
+      x: -w / DOUBLE,
+      y: -h / DOUBLE,
+      width: stripeW,
+      height: h,
+      fill: borderStroke
+    })
+  );
+  g.appendChild(stripeWrap);
+
+  const isCam = node.type === 'camera';
+  const iconSize = isCam ? STRIPE_ICON_CAM : STRIPE_ICON_STD;
+  const kind = resolveDeviceKind(node);
+  g.appendChild(
+    createFaIconSvg(FA_DEVICE_ICONS[kind], {
+      size: iconSize,
+      fill: stripeGlyphColor(borderStroke),
+      x: -w / DOUBLE + (stripeW - iconSize) / DOUBLE,
+      y: -iconSize / DOUBLE
+    })
+  );
+}
+
+function renderNodeCardGraphic(n: TopologyNode): {
+  readonly group: SVGGElement;
+  readonly width: number;
+  readonly height: number;
+} {
+  const { w, h } = nodeSize(n);
+  const stripeW = iconStripeWidth(n);
+  const alerts = getNodeAlerts(n);
+  const hasCrit = alerts.some((a) => a.level === 'crit');
+  const hasWarn = alerts.some((a) => a.level === 'warn');
+  const borderStroke = hasCrit ? '#ef4444' : hasWarn ? '#f59e0b' : nodeColor(n);
+  const isInactive =
+    (n.type === 'camera' && n.status !== 'up' && !n.dropped) || (n.status === 'down' && !hasCrit);
+  const g = svgEl('g');
+  if (isInactive) g.setAttribute('opacity', '0.62');
+  const rectAttrs = buildCardRectAttrs({
+    node: n,
+    w,
+    h,
+    hasCrit,
+    hasWarn,
+    isInactive,
+    borderStroke
+  });
+  // Layer 1: card background fill only
+  g.appendChild(svgEl('rect', { ...rectAttrs, stroke: 'none', 'stroke-width': 0 }));
+  // Layer 2: full-bleed left stripe + icon clipped to outer rect
+  appendDeviceStripe(g, n, w, h, stripeW, borderStroke);
+  // Layer 3: outer stroke border drawn on top (zero seam, preserves stroke-dasharray)
+  g.appendChild(svgEl('rect', { ...rectAttrs, fill: 'none' }));
+
+  const isCam = n.type === 'camera';
+  const titleLines = wrapNodeTitle(resolveNodeTitleText(n), isCam);
+  const gauges = nodeGauges(n);
+  if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h, stripeW);
+  else renderCardText(g, n, titleLines, isCam, stripeW);
+
+  if (n.critical) renderCriticalCrownBadge(g, w, h);
+  if (alerts.length) renderAlertBadge(g, alerts, w, h, hasCrit, borderStroke, stripeW);
+  return { group: g, width: w, height: h };
+}
+
+export function renderStandaloneNodeCardSvg(n: TopologyNode): SVGSVGElement {
+  const { group, width, height } = renderNodeCardGraphic(n);
+  const vbW = width + CARD_PAD_X * DOUBLE;
+  const vbH = height + CARD_PAD_TOP + CARD_PAD_BOT;
+  const svg = svgEl('svg', {
+    class: 'sb-alert-card-svg',
+    viewBox: `${-width / DOUBLE - CARD_PAD_X} ${-height / DOUBLE - CARD_PAD_TOP} ${vbW} ${vbH}`
+  });
+  svg.setAttribute('aria-hidden', 'true');
+  svg.appendChild(group);
+  return svg;
 }
 
 export function renderTopologyNode(
@@ -409,30 +621,33 @@ export function renderTopologyNode(
   p: NodePosition,
   inc: TopologyLink | undefined,
   hiddenCount: number,
+  collapsibleCount: number,
   cb: NodeCardCallbacks
 ): void {
-  const { w, h } = nodeSize(n);
-  const alerts = getNodeAlerts(n);
-  const hasCrit = alerts.some((a) => a.level === 'crit');
-  const hasWarn = alerts.some((a) => a.level === 'warn');
-  const borderStroke = hasCrit ? '#ef4444' : hasWarn ? '#f59e0b' : nodeColor(n);
-  const isInactive =
-    (n.type === 'camera' && n.status !== 'up' && !n.dropped) || (n.status === 'down' && !hasCrit);
-  const g = svgEl('g', { transform: `translate(${p.x},${p.y})` });
+  const { group: g, width: w, height: h } = renderNodeCardGraphic(n);
+  g.setAttribute('transform', `translate(${p.x},${p.y})`);
   g.style.cursor = 'pointer';
-  if (isInactive) g.setAttribute('opacity', '0.62');
-  g.appendChild(
-    svgEl('rect', buildCardRectAttrs({ node: n, w, h, hasCrit, hasWarn, isInactive, borderStroke }))
-  );
+  if (cb.selectedNodeId === n.id) {
+    g.classList.add('sb-node-selected');
+    const aura = svgEl('rect', {
+      class: 'sb-selection-aura',
+      x: -w / DOUBLE - AURA_PAD,
+      y: -h / DOUBLE - AURA_PAD,
+      width: w + AURA_PAD * DOUBLE,
+      height: h + AURA_PAD * DOUBLE,
+      rx: AURA_RX,
+      fill: 'none',
+      stroke: '#60a5fa',
+      'stroke-width': 2,
+      'stroke-dasharray': '8 6'
+    });
+    g.insertBefore(aura, g.firstChild);
+  }
 
-  const isCam = n.type === 'camera';
-  const titleLines = wrapNodeTitle(resolveNodeTitleText(n), isCam);
-  const gauges = nodeGauges(n);
-  if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h);
-  else renderCardText(g, n, titleLines, isCam);
-
-  if (alerts.length) renderAlertBadge(g, alerts, w, h, hasCrit, borderStroke);
-  if (!cb.expandAllHosts && (hiddenCount > 0 || cb.expandedParents.has(n.id))) {
+  if (
+    !cb.expandAllHosts &&
+    (hiddenCount > 0 || (cb.expandedParents.has(n.id) && collapsibleCount > 0))
+  ) {
     renderExpandPill(g, n.id, hiddenCount, h, cb);
   }
 
@@ -441,6 +656,7 @@ export function renderTopologyNode(
   };
   const onLeave = (): void => cb.onLeaveNode();
   const onUp = (e: MouseEvent): void => {
+    e.stopPropagation();
     if (cb.shouldSelect(e.clientX, e.clientY)) {
       cb.onLeaveNode();
       cb.onSelectNode(n, inc);

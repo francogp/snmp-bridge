@@ -251,6 +251,15 @@ export class SnmpClient {
     );
     const hasV2 = Boolean(this.s.switchSnmpCommunity);
     if (hasV3) {
+      for (const [k, v] of [
+        ['ROUTER_SNMP_USER', this.s.routerSnmpUser],
+        ['ROUTER_SNMP_AUTH_PROTO', this.s.routerSnmpAuthProto],
+        ['ROUTER_SNMP_AUTH_PASS', this.s.routerSnmpAuthPass],
+        ['ROUTER_SNMP_PRIV_PROTO', this.s.routerSnmpPrivProto],
+        ['ROUTER_SNMP_PRIV_PASS', this.s.routerSnmpPrivPass]
+      ] as const) {
+        if (/[\r\n]/.test(v)) throw new Error(`Invalid newline in SNMP config: ${k}`);
+      }
       const dir = mkdtempSync(join(tmpdir(), 'snmpv3_'));
       chmodSync(dir, DIR_MODE_OWNER_ONLY);
       writeFileSync(
@@ -270,6 +279,9 @@ export class SnmpClient {
       this.v3Dir = dir;
     }
     if (hasV2) {
+      if (/[\r\n]/.test(this.s.switchSnmpCommunity)) {
+        throw new Error('Invalid newline in SNMP config: SWITCH_SNMP_COMMUNITY');
+      }
       const dir = mkdtempSync(join(tmpdir(), 'snmpv2_'));
       chmodSync(dir, DIR_MODE_OWNER_ONLY);
       writeFileSync(
@@ -290,12 +302,16 @@ export class SnmpClient {
   }
 
   private targetSpec(host: string): string {
-    const port = snmpPortFor(this.s, host);
-    if (port === DEFAULT_SNMP_PORT) return host;
-    if (host.includes(':') && !host.startsWith('[')) {
-      return `[${host}]:${String(port)}`;
+    const trimmed = host.trim();
+    if (!trimmed || trimmed.startsWith('-') || /\s/.test(trimmed)) {
+      throw new Error(`Invalid SNMP target host: ${host}`);
     }
-    return `${host}:${String(port)}`;
+    const port = snmpPortFor(this.s, trimmed);
+    if (port === DEFAULT_SNMP_PORT) return trimmed;
+    if (trimmed.includes(':') && !trimmed.startsWith('[')) {
+      return `[${trimmed}]:${String(port)}`;
+    }
+    return `${trimmed}:${String(port)}`;
   }
 
   private async runCmd(

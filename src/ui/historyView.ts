@@ -33,6 +33,10 @@ const CHART_EMPTY_X = 200;
 const CHART_EMPTY_Y = 65;
 const CHART_EMPTY_FONT = 11;
 const CHART_LABEL_X = 6;
+const CHART_STROKE_W = 1.8;
+const CHART_DOT_R = 3;
+const SPARK_STROKE_W = 1.5;
+const SPARK_DOT_R = 2.5;
 const CHART_LABEL_Y = 12;
 const CHART_LABEL_FONT = 9;
 const CHART_PLOT_W = 380;
@@ -139,7 +143,9 @@ function appendSeriesGraphic(
   if (!coords.length) return;
   if (coords.length === 1) {
     const [cx, cy] = coords[0] ?? [0, 0];
-    svg.appendChild(svgEl('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: dotRadius, fill: color }));
+    svg.appendChild(
+      svgEl('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: dotRadius, fill: color })
+    );
     return;
   }
   svg.appendChild(
@@ -156,64 +162,63 @@ function hasPositiveTemp(points: readonly HistoryPoint[]): boolean {
   return points.some((p) => typeof p.temp_c_avg === 'number' && p.temp_c_avg > 0);
 }
 
-function collectHistorySpecs(data: HistoryPayload): ChartSpec[] {
-  const specs: ChartSpec[] = [];
+function pushDeviceHistorySpecs(specs: ChartSpec[], data: HistoryPayload): boolean {
   const devices = Object.entries(data.devices ?? {});
-  if (devices.length) {
-    for (const [name, pts] of devices) {
-      const hasCpu = pts.some((p) => p.cpu_pct_avg !== null && p.cpu_pct_avg !== undefined);
-      const hasMem = pts.some(
-        (p) => p.mem_used_pct_avg !== null && p.mem_used_pct_avg !== undefined
-      );
-      const series: ChartSeries[] = [];
-      if (hasCpu) series.push({ key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' });
-      if (hasCpu) series.push({ key: 'cpu_pct_max', label: 'CPU max', color: '#a855f7' });
-      if (hasMem) series.push({ key: 'mem_used_pct_avg', label: 'RAM avg', color: '#f59e0b' });
-      if (series.length) {
-        specs.push({ rawKey: name, category: 'device', title: { primary: name }, points: pts, series, unit: '%' });
-      }
-      if (hasPositiveTemp(pts)) {
-        specs.push({
-          rawKey: name,
-          category: 'device',
-          title: { primary: name },
-          points: pts,
-          series: TEMP_SERIES,
-          unit: '°C'
-        });
-      }
-    }
-  } else if (data.router?.length) {
-    specs.push({
-      rawKey: 'router',
-      category: 'router',
-      title: { primary: 'Router' },
-      points: data.router,
-      series: ROUTER_CPU_SERIES,
-      unit: '%'
-    });
-    if (hasPositiveTemp(data.router)) {
+  if (!devices.length) return false;
+  for (const [name, pts] of devices) {
+    const hasCpu = pts.some((p) => p.cpu_pct_avg !== null && p.cpu_pct_avg !== undefined);
+    const hasMem = pts.some((p) => p.mem_used_pct_avg !== null && p.mem_used_pct_avg !== undefined);
+    const series: ChartSeries[] = [];
+    if (hasCpu) series.push({ key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' });
+    if (hasCpu) series.push({ key: 'cpu_pct_max', label: 'CPU max', color: '#a855f7' });
+    if (hasMem) series.push({ key: 'mem_used_pct_avg', label: 'RAM avg', color: '#f59e0b' });
+    if (series.length) {
       specs.push({
-        rawKey: 'router',
-        category: 'router',
-        title: { primary: 'Router' },
-        points: data.router,
+        rawKey: name,
+        category: 'device',
+        title: { primary: name },
+        points: pts,
+        series,
+        unit: '%'
+      });
+    }
+    if (hasPositiveTemp(pts)) {
+      specs.push({
+        rawKey: name,
+        category: 'device',
+        title: { primary: name },
+        points: pts,
         series: TEMP_SERIES,
         unit: '°C'
       });
     }
   }
-  for (const [ifName, pts] of Object.entries(data.wans ?? {})) {
+  return true;
+}
+
+function pushRouterHistorySpecs(specs: ChartSpec[], data: HistoryPayload): void {
+  if (!data.router?.length) return;
+  specs.push({
+    rawKey: 'router',
+    category: 'router',
+    title: { primary: 'Router' },
+    points: data.router,
+    series: ROUTER_CPU_SERIES,
+    unit: '%'
+  });
+  if (hasPositiveTemp(data.router)) {
     specs.push({
-      rawKey: ifName,
-      category: 'wan',
-      title: { primary: ifName },
-      points: pts,
-      series: WAN_SERIES,
-      unit: 'Mbps'
+      rawKey: 'router',
+      category: 'router',
+      title: { primary: 'Router' },
+      points: data.router,
+      series: TEMP_SERIES,
+      unit: '°C'
     });
   }
+}
 
+function pushSwitchPortHistorySpecs(specs: ChartSpec[], data: HistoryPayload): void {
   const byDevice = data.switch_ports_by_device;
   if (byDevice && Object.keys(byDevice).length > 0) {
     for (const [swName, ports] of Object.entries(byDevice)) {
@@ -229,20 +234,36 @@ function collectHistorySpecs(data: HistoryPayload): ChartSpec[] {
         });
       }
     }
-  } else {
-    const owner = data.switch_name?.trim();
-    for (const [portName, pts] of Object.entries(data.switch_ports ?? {})) {
-      specs.push({
-        rawKey: portName,
-        category: 'switch_port',
-        sourceSwitch: owner,
-        title: owner ? { primary: owner, subtitle: portName } : splitPortChartTitle(portName),
-        points: pts,
-        series: SWITCH_PORT_SERIES,
-        unit: 'Mbps'
-      });
-    }
+    return;
   }
+  const owner = data.switch_name?.trim();
+  for (const [portName, pts] of Object.entries(data.switch_ports ?? {})) {
+    specs.push({
+      rawKey: portName,
+      category: 'switch_port',
+      sourceSwitch: owner,
+      title: owner ? { primary: owner, subtitle: portName } : splitPortChartTitle(portName),
+      points: pts,
+      series: SWITCH_PORT_SERIES,
+      unit: 'Mbps'
+    });
+  }
+}
+
+function collectHistorySpecs(data: HistoryPayload): ChartSpec[] {
+  const specs: ChartSpec[] = [];
+  if (!pushDeviceHistorySpecs(specs, data)) pushRouterHistorySpecs(specs, data);
+  for (const [ifName, pts] of Object.entries(data.wans ?? {})) {
+    specs.push({
+      rawKey: ifName,
+      category: 'wan',
+      title: { primary: ifName },
+      points: pts,
+      series: WAN_SERIES,
+      unit: 'Mbps'
+    });
+  }
+  pushSwitchPortHistorySpecs(specs, data);
   return specs;
 }
 
@@ -286,7 +307,7 @@ function renderChartCard(spec: ChartSpec): HTMLElement {
       CHART_PLOT_BOTTOM_Y,
       CHART_PLOT_H
     );
-    appendSeriesGraphic(svg, coords, s.color, 1.8, 3);
+    appendSeriesGraphic(svg, coords, s.color, CHART_STROKE_W, CHART_DOT_R);
   }
   card.appendChild(svg);
 
@@ -328,7 +349,7 @@ function renderSparklineCard(spec: ChartSpec): HTMLElement {
       SPARK_H - SPARK_PAD,
       SPARK_H - SPARK_PAD * 2
     );
-    appendSeriesGraphic(svg, coords, s.color, 1.5, 2.5);
+    appendSeriesGraphic(svg, coords, s.color, SPARK_STROKE_W, SPARK_DOT_R);
   }
 
   const miniLegend = hEl('div', 'sb-tooltip-sparkline-legend');

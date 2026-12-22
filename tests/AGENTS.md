@@ -10,6 +10,10 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 
 - Import test helpers strictly from `vite-plus/test`.
 - Keep legacy Python reference tests (`tests/test_*.py`) untouched until live parity verification is complete.
+- Import `fast-check` using namespace syntax (`import * as fc from 'fast-check'`), not a default export.
+- Always build `Settings` fixtures via `loadSettings({...})` (never hand-roll objects with `as Settings`: string `lanCidrs` instead of `ParsedCidr[]` silently drop every ARP row in `isIpInCidr`).
+- Track opened `MetricsDB` instances in a module array and close them in `afterEach` so assertion failures never leak SQLite handles.
+- Isolate `BridgeState` tests from ambient host `/proc/net/arp` using `state.setLocalArpReader(() => [])` and prefer public seams (`reloadPersistedState()`, `runDailyCleanup(nowSec)`, `rebuildTopology(nowTs, [])`) over private `as unknown as` casts.
 
 ## Key Files
 
@@ -23,20 +27,29 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [server-topology-and-main.test.ts](server-topology-and-main.test.ts) — Integration tests for topology assembly and all HTTP API/topology routes.
 - [server-tplink.test.ts](server-tplink.test.ts) — Unit tests for TP-Link protocol framing and client deduplication.
 - [shared-format.test.ts](shared-format.test.ts) — Unit tests for shared formatting and MAC normalization utilities.
+- [topology-matrix.test.ts](topology-matrix.test.ts) — Layer 1 deterministic 3-way and 2-way covering arrays for tree inference and payload assembly.
+- [topology-metamorphic.test.ts](topology-metamorphic.test.ts) — Layer 4a metamorphic tests (MR1-MR4: permutation, MAC renaming, multi-MAC noise, leaf aging).
+- [topology-pbt.test.ts](topology-pbt.test.ts) — Layer 2 `fast-check` property-based tests validating structural invariants (I1-I5).
+- [topology-stateful.test.ts](topology-stateful.test.ts) — Layer 3 `fast-check` stateful model-based tests (`fc.commands` / `fc.modelRun`) for offline retention, anti-cascade, cleanup, and restart.
 - [ui-history-and-render.test.ts](ui-history-and-render.test.ts) — JSDOM tests for history charts, status bar, tooltip, pills, and detail tables.
+- [ui-layout-pbt.test.ts](ui-layout-pbt.test.ts) — Layer 4b `fast-check` geometric invariants (G1-G3) on `computeLayout()` and `buildLinkPath()`.
 - [ui-plugin-interactions.test.ts](ui-plugin-interactions.test.ts) — JSDOM tests for widget pan/zoom, tab switching, refresh cooldown, prefs toggle, and `index.ts` bootstrap.
 - [ui-topology.test.ts](ui-topology.test.ts) — JSDOM tests for topology layout, gauges, detail panel, and renderer.
+- [helpers/topologyArbitraries.ts](helpers/topologyArbitraries.ts) — Shared `fast-check` graph generators (`treeGraphArb`, `dagGraphArb`, `cyclicGraphArb`) and `PBT_RUNS` / `PBT_SEED` config resolver.
+- [helpers/topologyInvariants.ts](helpers/topologyInvariants.ts) — Shared pure invariant validators for topology graphs and payload uniqueness.
 
 ## Work Guidance
 
 - Target at least 85% V8 statement coverage across `src/`.
 - Mock external network calls and `net-snmp` executions deterministically.
+- Control property-based test depth and replay via `PBT_RUNS` (default `100`) and `PBT_SEED`.
 
 ## Verification
 
 - `npm test` — Run all Vitest test suites.
 - `npm run test:coverage` — Run tests with V8 coverage reporting.
+- `npm run test:matrix:deep` — Run extended (`PBT_RUNS=500`) topology PBT, MBT, metamorphic, and layout suites.
 
 ## Child DOX Index
 
-This is a leaf directory containing test suites directly; no nested child `AGENTS.md` files exist.
+- [helpers/AGENTS.md](helpers/AGENTS.md) — Shared `fast-check` graph arbitraries, fixture builders, and pure invariant validators.

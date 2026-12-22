@@ -1,0 +1,375 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import * as fc from 'fast-check';
+import { afterEach, describe, expect, it } from 'vite-plus/test';
+
+import { loadSettings, type Settings } from '../src/server/config.ts';
+import { MetricsDB } from '../src/server/db.ts';
+import { BridgeState } from '../src/server/poller.ts';
+import type { TplinkClientLike } from '../src/server/pollerUtils.ts';
+import type { SnmpClient } from '../src/server/snmpClient.ts';
+import { makeMac, makeManagedDevice, resolvePbtConfig } from './helpers/topologyArbitraries.ts';
+
+const tempDirs: string[] = [];
+const openDbs: MetricsDB[] = [];
+
+afterEach(() => {
+  while (openDbs.length > 0) openDbs.pop()?.close();
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop();
+    if (d) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+const BASE_TS = 1_700_000_000;
+const RETENTION_SEC = 72 * 3600;
+const ROUTER_MAC = makeMac(1);
+const SW1_MAC = makeMac(2);
+const SW2_MAC = makeMac(3);
+const HOST_A_MAC = makeMac(50);
+const HOST_A_ID = `host:${HOST_A_MAC}`;
+
+type ParentChoice = 'sw1' | 'sw2';
+type StatusChoice = 'up' | 'stale';
+
+interface MbtModel {
+  clock: number;
+  sw1Present: boolean;
+  sw1Status: StatusChoice;
+  sw2Present: boolean;
+  sw2Status: StatusChoice;
+  hostPresent: boolean;
+  hostParent: ParentChoice;
+  hostCritical: boolean;
+  hostIgnoreAlerts: boolean;
+  offlineSince: Map<string, number>;
+  lastKnownParent: Map<string, string>;
+}
+
+interface MbtReal {
+  settings: Settings;
+  db: MetricsDB;
+  state: BridgeState;
+  fakeSnmp: SnmpClient;
+  fakeTplink: TplinkClientLike;
+}
+
+function syncDevices(model: MbtModel, real: MbtReal): void {
+  const arp: Array<{ if_index: number; ip: string; mac: string }> = [];
+  if (model.sw1Present) arp.push({ if_index: 1, ip: '192.168.88.2', mac: SW1_MAC });
+  if (model.sw2Present) arp.push({ if_index: 1, ip: '192.168.88.3', mac: SW2_MAC });
+  if (model.hostPresent) arp.push({ if_index: 1, ip: '192.168.88.50', mac: HOST_A_MAC });
+  real.state.devices.set(
+    'router',
+    makeManagedDevice('router', 'router', '192.168.88.1', ROUTER_MAC, { arp })
+  );
+  if (model.sw1Present) {
+    real.state.devices.set(
+      'sw1',
+      makeManagedDevice('sw1', 'switch', '192.168.88.2', SW1_MAC, {
+        missCount: model.sw1Status === 'stale' ? 5 : 0,
+        fdb: [
+          { mac: ROUTER_MAC, bridge_port: 1, if_index: 1, status: 3 },
+          ...(model.hostPresent && model.hostParent === 'sw1'
+            ? [{ mac: HOST_A_MAC, bridge_port: 2, if_index: 2, status: 3 }]
+            : [])
+        ]
+      })
+    );
+  } else {
+    real.state.devices.delete('sw1');
+  }
+  if (model.sw2Present) {
+    real.state.devices.set(
+      'sw2',
+      makeManagedDevice('sw2', 'switch', '192.168.88.3', SW2_MAC, {
+        missCount: model.sw2Status === 'stale' ? 5 : 0,
+        fdb: [
+          { mac: ROUTER_MAC, bridge_port: 1, if_index: 1, status: 3 },
+          ...(model.hostPresent && model.hostParent === 'sw2'
+            ? [{ mac: HOST_A_MAC, bridge_port: 2, if_index: 2, status: 3 }]
+            : [])
+        ]
+      })
+    );
+  } else {
+    real.state.devices.delete('sw2');
+  }
+}
+
+function stepAndAssert(model: MbtModel, real: MbtReal): void {
+  syncDevices(model, real);
+  real.state.rebuildTopology(model.clock, []);
+
+  const actualLiveIds = new Set<string>();
+  for (const n of real.state.topologyPayload.nodes) {
+    if (n.source === 'critical_retained' || n.source === 'offline_retained') continue;
+    if (n.status === 'down' || n.status === 'stale') continue;
+    actualLiveIds.add(n.id);
+  }
+  if (model.hostPresent && actualLiveIds.has(HOST_A_ID)) {
+    const parentActive =
+      (model.hostParent === 'sw1' && model.sw1Present) ||
+      (model.hostParent === 'sw2' && model.sw2Present);
+    model.lastKnownParent.set(HOST_A_ID, parentActive ? model.hostParent : 'router');
+  }
+  const dbOff = real.db.getOfflineNodes();
+
+  // 1. Critical host must never enter offline_nodes.
+  if (model.hostCritical) {
+    expect(dbOff.has(HOST_A_ID)).toBe(false);
+  }
+  // 2. Live-connected nodes must never remain in offline_nodes.
+  for (const id of actualLiveIds) {
+    expect(dbOff.has(id), `Live node '${id}' must not be in offline_nodes`).toBe(false);
+    model.offlineSince.delete(id);
+  }
+  // 3. Preserved offline_since_ts must never be overwritten while node stays offline (INSERT OR IGNORE).
+  for (const [id, entry] of dbOff) {
+    const prevTs = model.offlineSince.get(id);
+    if (prevTs !== undefined) {
+      expect(entry.offline_since_ts, `offline_since_ts drifted for '${id}'`).toBe(prevTs);
+    } else {
+      model.offlineSince.set(id, entry.offline_since_ts);
+    }
+  }
+  for (const id of model.offlineSince.keys()) {
+    if (!dbOff.has(id)) model.offlineSince.delete(id);
+  }
+  // 4. Anti-cascade: host disappearing while parent is stale/absent must not enter offline_nodes.
+  if (!model.hostPresent && !model.hostCritical) {
+    const actualParent = model.lastKnownParent.get(HOST_A_ID);
+    if (actualParent && !actualLiveIds.has(actualParent) && !model.offlineSince.has(HOST_A_ID)) {
+      expect(dbOff.has(HOST_A_ID)).toBe(false);
+    }
+  }
+}
+
+class ToggleHostCmd implements fc.Command<MbtModel, MbtReal> {
+  public constructor(readonly present: boolean) {}
+  public check(): boolean {
+    return true;
+  }
+  public run(model: MbtModel, real: MbtReal): void {
+    model.clock += 60;
+    model.hostPresent = this.present;
+    stepAndAssert(model, real);
+  }
+  public toString(): string {
+    return `ToggleHost(${String(this.present)})`;
+  }
+}
+
+class SetSwitchStateCmd implements fc.Command<MbtModel, MbtReal> {
+  public constructor(
+    readonly sw: ParentChoice,
+    readonly present: boolean,
+    readonly status: StatusChoice
+  ) {}
+  public check(): boolean {
+    return true;
+  }
+  public run(model: MbtModel, real: MbtReal): void {
+    model.clock += 60;
+    if (this.sw === 'sw1') {
+      model.sw1Present = this.present;
+      model.sw1Status = this.status;
+    } else {
+      model.sw2Present = this.present;
+      model.sw2Status = this.status;
+    }
+    stepAndAssert(model, real);
+  }
+  public toString(): string {
+    return `SetSwitch(${this.sw}, present=${String(this.present)}, status=${this.status})`;
+  }
+}
+
+class MoveHostParentCmd implements fc.Command<MbtModel, MbtReal> {
+  public constructor(readonly parent: ParentChoice) {}
+  public check(model: Readonly<MbtModel>): boolean {
+    return model.hostParent !== this.parent;
+  }
+  public run(model: MbtModel, real: MbtReal): void {
+    model.clock += 60;
+    model.hostParent = this.parent;
+    stepAndAssert(model, real);
+  }
+  public toString(): string {
+    return `MoveHostParent(${this.parent})`;
+  }
+}
+
+class SetCriticalCmd implements fc.Command<MbtModel, MbtReal> {
+  public constructor(readonly critical: boolean) {}
+  public check(model: Readonly<MbtModel>): boolean {
+    return model.hostPresent || model.hostCritical !== this.critical;
+  }
+  public run(model: MbtModel, real: MbtReal): void {
+    model.clock += 60;
+    const isPresent = real.state.topologyPayload.nodes.some((n) => n.id === HOST_A_ID);
+    const hasName = isPresent || real.state.nodeOverrides.get(HOST_A_ID)?.last_name;
+    if (!hasName) return;
+    if (this.critical && !isPresent) return;
+    model.hostCritical = this.critical;
+    if (this.critical) model.hostIgnoreAlerts = false;
+    real.state.setNodeCritical(HOST_A_ID, this.critical);
+    if (this.critical) {
+      real.db.clearOfflineNodes([HOST_A_ID]);
+      model.offlineSince.delete(HOST_A_ID);
+      real.state.reloadPersistedState();
+    }
+    stepAndAssert(model, real);
+  }
+  public toString(): string {
+    return `SetCritical(${String(this.critical)})`;
+  }
+}
+
+class SetIgnoreAlertsCmd implements fc.Command<MbtModel, MbtReal> {
+  public constructor(readonly ignoreAlerts: boolean) {}
+  public check(model: Readonly<MbtModel>): boolean {
+    return model.hostPresent && model.hostIgnoreAlerts !== this.ignoreAlerts;
+  }
+  public run(model: MbtModel, real: MbtReal): void {
+    model.clock += 60;
+    const isPresent = real.state.topologyPayload.nodes.some((n) => n.id === HOST_A_ID);
+    if (!isPresent) return;
+    model.hostIgnoreAlerts = this.ignoreAlerts;
+    if (this.ignoreAlerts) model.hostCritical = false;
+    real.state.setNodeIgnoreAlerts(HOST_A_ID, this.ignoreAlerts);
+    stepAndAssert(model, real);
+  }
+  public toString(): string {
+    return `SetIgnoreAlerts(${String(this.ignoreAlerts)})`;
+  }
+}
+
+class AdvanceTimeCmd implements fc.Command<MbtModel, MbtReal> {
+  public constructor(readonly deltaSec: number) {}
+  public check(): boolean {
+    return true;
+  }
+  public run(model: MbtModel, real: MbtReal): void {
+    model.clock += this.deltaSec;
+    stepAndAssert(model, real);
+  }
+  public toString(): string {
+    return `AdvanceTime(${String(this.deltaSec)})`;
+  }
+}
+
+class RunDailyCleanupCmd implements fc.Command<MbtModel, MbtReal> {
+  public check(): boolean {
+    return true;
+  }
+  public run(model: MbtModel, real: MbtReal): void {
+    real.state.runDailyCleanup(model.clock);
+    const cutoff = model.clock - RETENTION_SEC;
+    for (const [id, entry] of real.db.getOfflineNodes()) {
+      if (entry.offline_since_ts < cutoff) {
+        throw new Error(`Expired offline entry '${id}' survived daily cleanup`);
+      }
+    }
+    stepAndAssert(model, real);
+  }
+  public toString(): string {
+    return 'RunDailyCleanup()';
+  }
+}
+
+class SimulateRestartCmd implements fc.Command<MbtModel, MbtReal> {
+  public check(): boolean {
+    return true;
+  }
+  public run(model: MbtModel, real: MbtReal): void {
+    model.clock += 60;
+    real.state = new BridgeState(real.settings, real.db, real.fakeSnmp, real.fakeTplink);
+    real.state.setLocalArpReader(() => []);
+    real.state.reloadPersistedState();
+    stepAndAssert(model, real);
+  }
+  public toString(): string {
+    return 'SimulateRestart()';
+  }
+}
+
+describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => {
+  it('maintains offline, anti-cascade, critical, ignore_alerts, cleanup, and restart invariants', () => {
+    const pbtCfg = resolvePbtConfig(100);
+    const allCommands = [
+      fc.boolean().map((p) => new ToggleHostCmd(p)),
+      fc
+        .tuple(
+          fc.constantFrom<ParentChoice>('sw1', 'sw2'),
+          fc.boolean(),
+          fc.constantFrom<StatusChoice>('up', 'stale')
+        )
+        .map(([sw, p, st]) => new SetSwitchStateCmd(sw, p, st)),
+      fc.constantFrom<ParentChoice>('sw1', 'sw2').map((p) => new MoveHostParentCmd(p)),
+      fc.boolean().map((c) => new SetCriticalCmd(c)),
+      fc.boolean().map((ig) => new SetIgnoreAlertsCmd(ig)),
+      fc.constantFrom(60, 3600, 36 * 3600, 73 * 3600).map((d) => new AdvanceTimeCmd(d)),
+      fc.constant(new RunDailyCleanupCmd()),
+      fc.constant(new SimulateRestartCmd())
+    ];
+
+    fc.assert(
+      fc.property(fc.commands(allCommands, { maxCommands: 20 }), (cmds) => {
+        const dir = mkdtempSync(join(tmpdir(), 'topo-mbt-'));
+        tempDirs.push(dir);
+        const dbPath = join(dir, 'metrics.db');
+        const db = new MetricsDB(dbPath, 7);
+        db.open();
+        openDbs.push(db);
+        const settings = loadSettings({
+          BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+          BRIDGE_DB_PATH: dbPath,
+          ROUTER_ENABLED: 'true',
+          ROUTER_HOST: '192.168.88.1',
+          ROUTER_SNMP_USER: 'mon',
+          ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+          ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+          SWITCH_ENABLED: 'true',
+          SWITCH_HOST: '192.168.88.2',
+          SWITCH_SNMP_COMMUNITY: 'pub',
+          OFFLINE_RETENTION_HOURS: '72',
+          SNMP_DISCOVERY_ENABLED: 'false',
+          OUI_LOOKUP_ENABLED: 'false'
+        });
+        const fakeSnmp = {} as SnmpClient;
+        const fakeTplink: TplinkClientLike = {
+          poll: async () => ({
+            aps: [],
+            clients: [],
+            stale: false,
+            error: null,
+            last_ok_ts: null
+          }),
+          shutdown: async () => {}
+        };
+        const state = new BridgeState(settings, db, fakeSnmp, fakeTplink);
+        state.setLocalArpReader(() => []);
+        const model: MbtModel = {
+          clock: BASE_TS,
+          sw1Present: true,
+          sw1Status: 'up',
+          sw2Present: true,
+          sw2Status: 'up',
+          hostPresent: true,
+          hostParent: 'sw1',
+          hostCritical: false,
+          hostIgnoreAlerts: false,
+          offlineSince: new Map(),
+          lastKnownParent: new Map()
+        };
+        const real: MbtReal = { settings, db, state, fakeSnmp, fakeTplink };
+        stepAndAssert(model, real);
+        fc.modelRun(() => ({ model, real }), cmds);
+      }),
+      pbtCfg
+    );
+  });
+});

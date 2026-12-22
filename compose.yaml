@@ -1,10 +1,12 @@
 services:
   snmp-bridge:
-    image: ghcr.io/${GHCR_IMAGE:-francogp/snmp-bridge:latest}
+    image: ghcr.io/${GHCR_IMAGE:-francogp/snmp-bridge}:${GHCR_TAG:-latest}
     pull_policy: always
     container_name: snmp-bridge
     restart: unless-stopped
+    init: true
     user: '${PUID:-1000}:${PGID:-1000}'
+    # Host networking is intentional for direct LAN SNMP/ARP discovery without NAT.
     network_mode: host
     env_file:
       - .env
@@ -18,6 +20,8 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: ${MEM_LIMIT:-256m}
+    pids_limit: ${PIDS_LIMIT:-64}
+    cpus: ${CPUS_LIMIT:-1.0}
     logging:
       driver: json-file
       options:

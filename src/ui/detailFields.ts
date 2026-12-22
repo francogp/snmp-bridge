@@ -65,7 +65,7 @@ function pushIdentityFields(node: TopologyNode, push: FieldPusher): void {
       push('Otras IPs', node.all_ips.filter((x) => x !== node.ip).join(', '));
     }
     push('MAC', node.mac);
-    if (node.vendor) push('Fabricante', node.vendor);
+    if (node.vendor) push('Fabricante', node.vendor, true);
   }
   push('Fuente', node.source);
   if (node.model) push('Modelo', node.model);
@@ -213,6 +213,6 @@ export function buildNodeFields(node: TopologyNode, linkInfo?: TopologyLink): No
   pushLinkAndWifiFields(node, linkInfo, push);
   pushMetricFields(node, push);
   const alerts = getNodeAlerts(node);
-  if (alerts.length) push('Alertas', alerts.map((a) => `${a.emoji} ${a.label}`).join(' · '), true);
+  if (alerts.length) push('Alertas', alerts.map((a) => a.label).join(' · '), true);
   return fields;
 }

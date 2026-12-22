@@ -2,6 +2,7 @@
  * Unified orthogonal shared-trunk bus layout for all topology sizes.
  */
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import { placePublicHosts, placeWanNodes } from './layoutAnchors.ts';
 import { nodeSize } from './nodeGeometry.ts';
 
 export interface NodePosition {
@@ -22,6 +23,7 @@ export interface LayoutResult {
     readonly maxY: number;
   };
   readonly hiddenHostCounts: Record<LayoutNodeId, number>;
+  readonly collapsibleHostCounts: Record<LayoutNodeId, number>;
 }
 
 export const TRUNK_OFFSET_Y = 28;
@@ -42,13 +44,9 @@ const MIN_HOST_COL_W = 132;
 const MIN_HOST_ROW_H = 46;
 const LEVEL_GAP_Y = 92;
 const PUB_OFFSET_X = 76;
-const PUB_GAP_Y = 30;
 const PUB_MIN_W = 156;
-const PUB_MIN_Y = 24;
 const ROOT_TOP_WITH_WAN = 165;
 const ROOT_TOP_NO_WAN = 64;
-const WAN_GAP_X = 36;
-const WAN_Y = 60;
 const BOUNDS_PAD_X = 60;
 const BOUNDS_PAD_TOP = 40;
 const BOUNDS_PAD_BOTTOM = 60;
@@ -70,6 +68,7 @@ interface PartitionedGraph {
   readonly childrenByParent: Map<string, TopologyNode[]>;
   readonly hasParent: Set<string>;
   readonly hiddenHostCounts: Map<string, number>;
+  readonly collapsibleHostCounts: Map<string, number>;
 }
 
 function appendToMapList<K, V>(map: Map<K, V[]>, key: K, item: V): void {
@@ -89,6 +88,7 @@ function partitionTopologyLinks(
   const childrenByParent = new Map<string, TopologyNode[]>();
   const hasParent = new Set<string>();
   const hiddenHostCounts = new Map<string, number>();
+  const collapsibleHostCounts = new Map<string, number>();
 
   for (const link of links) {
     const src = nodeById.get(link.source);
@@ -100,14 +100,24 @@ function partitionTopologyLinks(
       hasParent.add(tgt.id);
       continue;
     }
-    if (tgt.type === 'host' && !expandAllHosts && !expandedParents.has(src.id)) {
-      hiddenHostCounts.set(src.id, (hiddenHostCounts.get(src.id) ?? 0) + 1);
-      continue;
+    if (tgt.type === 'host' && !tgt.critical) {
+      collapsibleHostCounts.set(src.id, (collapsibleHostCounts.get(src.id) ?? 0) + 1);
+      if (!expandAllHosts && !expandedParents.has(src.id)) {
+        hiddenHostCounts.set(src.id, (hiddenHostCounts.get(src.id) ?? 0) + 1);
+        continue;
+      }
     }
     appendToMapList(childrenByParent, src.id, tgt);
     hasParent.add(tgt.id);
   }
-  return { nodeById, publicHostsByParent, childrenByParent, hasParent, hiddenHostCounts };
+  return {
+    nodeById,
+    publicHostsByParent,
+    childrenByParent,
+    hasParent,
+    hiddenHostCounts,
+    collapsibleHostCounts
+  };
 }
 
 function splitChildren(
@@ -140,59 +150,6 @@ function computeHostGridMetrics(hosts: readonly TopologyNode[]): HostGridMetrics
   const w = cols * (HOST_RAIL_W + colW) + Math.max(0, cols - 1) * (HOST_GAP_X - HOST_RAIL_W);
   const h = rowHs.reduce((a, b) => a + b, 0) + Math.max(0, rowHs.length - 1) * HOST_GAP_Y;
   return { w, h, cols, colW, rowHs };
-}
-
-function placeWanNodes(
-  wans: readonly TopologyNode[],
-  routers: readonly TopologyNode[],
-  links: readonly TopologyLink[],
-  nodeById: ReadonlyMap<string, TopologyNode>,
-  positions: Map<string, NodePosition>
-): void {
-  const wanTarget = new Map<string, string>();
-  for (const l of links) {
-    if (nodeById.get(l.source)?.type === 'wan') wanTarget.set(l.source, l.target);
-  }
-  const wansByRouter = new Map<string, TopologyNode[]>();
-  for (const w of wans) {
-    const rid = wanTarget.get(w.id) ?? routers[0]?.id;
-    if (rid) appendToMapList(wansByRouter, rid, w);
-  }
-  for (const [rid, wlist] of wansByRouter) {
-    const rp = positions.get(rid);
-    if (!rp) continue;
-    const total = wlist.reduce((s, w) => s + nodeSize(w).w, 0) + (wlist.length - 1) * WAN_GAP_X;
-    let wx = rp.x - total / DOUBLE;
-    for (const w of wlist) {
-      const ww = nodeSize(w).w;
-      positions.set(w.id, { x: wx + ww / DOUBLE, y: WAN_Y });
-      wx += ww + WAN_GAP_X;
-    }
-  }
-}
-
-function placePublicHosts(
-  publicHostsByParent: ReadonlyMap<string, TopologyNode[]>,
-  nodeById: ReadonlyMap<string, TopologyNode>,
-  positions: Map<string, NodePosition>
-): void {
-  for (const [pid, pubList] of publicHostsByParent) {
-    const pp = positions.get(pid);
-    const parentNode = nodeById.get(pid);
-    if (!pp || !parentNode || !pubList.length) continue;
-    pubList.sort((a, b) => a.name.localeCompare(b.name));
-    const pSize = nodeSize(parentNode);
-    const maxPubW = Math.max(...pubList.map((h) => nodeSize(h).w), PUB_MIN_W);
-    const totalH =
-      pubList.reduce((s, h) => s + nodeSize(h).h, 0) + (pubList.length - 1) * PUB_GAP_Y;
-    let py = Math.max(PUB_MIN_Y, pp.y - totalH / DOUBLE);
-    const px = pp.x + pSize.w / DOUBLE + PUB_OFFSET_X + maxPubW / DOUBLE;
-    for (const h of pubList) {
-      const hh = nodeSize(h).h;
-      positions.set(h.id, { x: px, y: py + hh / DOUBLE, lateralPublic: true });
-      py += hh + PUB_GAP_Y;
-    }
-  }
 }
 
 function computeBounds(
@@ -267,6 +224,14 @@ export function computeLayout(
 
   const spanW = new Map<string, number>();
   const visitedSpan = new Set<string>();
+  const canFitBesideSingleInfra = (
+    singleInfra: TopologyNode | undefined,
+    hgHeight: number
+  ): boolean =>
+    singleInfra !== undefined &&
+    hgHeight > 0 &&
+    hgHeight <= nodeSize(singleInfra).h + LEVEL_GAP_Y - HOST_GAP_Y;
+
   const computeSpan = (node: TopologyNode): number => {
     if (visitedSpan.has(node.id)) return nodeSize(node).w;
     visitedSpan.add(node.id);
@@ -276,9 +241,13 @@ export function computeLayout(
       ? infra.reduce((sum, c) => sum + computeSpan(c), 0) + (infra.length - 1) * SUBTREE_GAP
       : 0;
     const hg = computeHostGridMetrics(hosts);
+    const singleInfra = infra.length === 1 ? infra[0] : undefined;
+    const fitsBesideSingleInfra = canFitBesideSingleInfra(singleInfra, hg.h);
     const total =
       infraW > 0 && hg.w > 0
-        ? Math.max(ownW, infraW + SUBTREE_GAP + hg.w)
+        ? fitsBesideSingleInfra && singleInfra
+          ? Math.max(ownW, infraW, nodeSize(singleInfra).w + (SUBTREE_GAP + hg.w) * DOUBLE)
+          : Math.max(ownW, infraW + SUBTREE_GAP + hg.w)
         : Math.max(ownW, infraW, hg.w);
     spanW.set(node.id, total);
     return total;
@@ -296,7 +265,12 @@ export function computeLayout(
       ? infra.reduce((sum, c) => sum + (spanW.get(c.id) ?? nodeSize(c).w), 0) +
         (infra.length - 1) * SUBTREE_GAP
       : 0;
-    const childrenTotalW = infraW > 0 && hg.w > 0 ? infraW + SUBTREE_GAP + hg.w : infraW + hg.w;
+    const singleInfra = infra.length === 1 ? infra[0] : undefined;
+    const fitsBesideSingleInfra = canFitBesideSingleInfra(singleInfra, hg.h);
+    const childrenTotalW =
+      infraW > 0 && hg.w > 0 && !fitsBesideSingleInfra
+        ? infraW + SUBTREE_GAP + hg.w
+        : infraW + (fitsBesideSingleInfra ? 0 : hg.w);
     positionsMap.set(node.id, { x: leftX + mySpan / DOUBLE, y: topY + sz.h / DOUBLE });
 
     const childTopY = topY + sz.h + LEVEL_GAP_Y;
@@ -306,7 +280,18 @@ export function computeLayout(
       placeSubtree(c, cursorX, childTopY);
       cursorX += cw + SUBTREE_GAP;
     }
-    if (hosts.length) placeHostGrid(hosts, hg, cursorX, childTopY, positionsMap);
+    if (hosts.length) {
+      if (fitsBesideSingleInfra && singleInfra) {
+        const infraPos = positionsMap.get(singleInfra.id);
+        const hostStartX = infraPos
+          ? infraPos.x + nodeSize(singleInfra).w / DOUBLE + SUBTREE_GAP
+          : cursorX;
+        const hostTopY = Math.min(childTopY, childTopY + nodeSize(singleInfra).h - hg.h);
+        placeHostGrid(hosts, hg, hostStartX, hostTopY, positionsMap);
+      } else {
+        placeHostGrid(hosts, hg, cursorX, childTopY, positionsMap);
+      }
+    }
   };
 
   const roots = sortRoots(nodes, graph.hasParent);
@@ -325,11 +310,21 @@ export function computeLayout(
   }
 
   placeWanNodes(wans, routers, links, graph.nodeById, positionsMap);
-  placePublicHosts(graph.publicHostsByParent, graph.nodeById, positionsMap);
+  placePublicHosts(graph.publicHostsByParent, graph.nodeById, links, positionsMap);
+
+  // Safety net: promote any unplaced infra node from a cyclic subgraph so no island disappears
+  for (const n of nodes) {
+    if (placed.has(n.id) || positionsMap.has(n.id) || n.type === 'wan') continue;
+    if (!INFRA_TYPES.has(n.type)) continue;
+    const rw = computeSpan(n);
+    placeSubtree(n, rx, rootTopY);
+    rx += rw + SUBTREE_GAP * DOUBLE;
+  }
 
   return {
     positions: Object.fromEntries(positionsMap),
     hiddenHostCounts: Object.fromEntries(graph.hiddenHostCounts),
+    collapsibleHostCounts: Object.fromEntries(graph.collapsibleHostCounts),
     bounds: computeBounds(nodes, positionsMap)
   };
 }

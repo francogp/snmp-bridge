@@ -3,7 +3,7 @@
  */
 import type { MeshAp, MeshClient } from '../shared/types.ts';
 import type { Settings } from './config.ts';
-import type { TplinkClientLike } from './poller.ts';
+import type { TplinkClientLike } from './pollerUtils.ts';
 import { filterGhostDuplicates, parseMeshAps, parseMeshClients } from './tplinkParsers.ts';
 import { TplinkRouterSGClient } from './tplinkProtocol.ts';
 

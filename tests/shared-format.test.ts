@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 
+import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, isDeviceKind } from '../src/shared/deviceKinds.ts';
 import { cleanDiskName, fmtGb, shortDiskLabel } from '../src/shared/diskFormat.ts';
 import { fmtUptime, shortPortLabel } from '../src/shared/format.ts';
 import { normalizeMac } from '../src/shared/mac.ts';
@@ -63,5 +64,29 @@ describe('shared/format', () => {
     expect(fmtGb(undefined)).toBe('-');
 
     expect(normName('  Franco-PC ')).toBe('franco-pc');
+  });
+
+  it('validates canonical DeviceKind values and provides Spanish labels', () => {
+    expect(DEVICE_KINDS).toContain('router');
+    expect(DEVICE_KINDS).toContain('printer');
+    expect(DEVICE_KINDS).toContain('ac');
+    expect(DEVICE_KINDS).toContain('light');
+    expect(DEVICE_KINDS).toContain('plug');
+    expect(DEVICE_KINDS).toContain('tablet');
+    expect(DEVICE_KINDS).toContain('tv');
+    expect(DEVICE_KINDS).toContain('speaker');
+    expect(DEVICE_KINDS).toContain('gamepad');
+    expect(DEVICE_KINDS).toContain('iot');
+    expect(DEVICE_KINDS).toContain('ups');
+    expect(DEVICE_KINDS).toContain('generic');
+    for (const kind of DEVICE_KINDS) {
+      expect(isDeviceKind(kind)).toBe(true);
+      expect(DEVICE_KIND_LABELS_ES[kind].length).toBeGreaterThan(0);
+    }
+    expect(isDeviceKind('invalid')).toBe(false);
+    expect(isDeviceKind('')).toBe(false);
+    expect(isDeviceKind(null)).toBe(false);
+    expect(isDeviceKind(undefined)).toBe(false);
+    expect(isDeviceKind(123)).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
  * Native Node.js HTTP server exposing all 15 SNMP Bridge endpoints and dist/ui assets.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import {
   createServer,
   type IncomingMessage,
@@ -12,8 +12,9 @@ import {
 } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 
+import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
-import { MetricsDB } from './db.ts';
+import { assertValidNodeId, MetricsDB, normalizeNodeAlias } from './db.ts';
 import { BridgeState } from './poller.ts';
 import { SnmpClient } from './snmpClient.ts';
 import { TplinkClient } from './tplinkClient.ts';
@@ -22,6 +23,7 @@ const MAX_BODY_BYTES = 65_536;
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
 const HTTP_OK = 200;
 const HTTP_NOT_MODIFIED = 304;
+const HTTP_BAD_REQUEST = 400;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
@@ -38,9 +40,32 @@ const MIME_BY_EXT = new Map<string, string>([
   ['.json', 'application/json; charset=utf-8'],
   ['.svg', 'image/svg+xml'],
   ['.png', 'image/png'],
-  ['.ico', 'image/x-icon'],
-  ['.map', 'application/json; charset=utf-8']
+  ['.ico', 'image/x-icon']
 ]);
+
+function sanitizeFrameAncestors(raw: string): string {
+  const tokens = raw
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && !/[;\r\n]/.test(t));
+  return tokens.join(' ');
+}
+
+function isOriginAllowed(req: IncomingMessage, settings: Settings): boolean {
+  const originHeader = req.headers.origin;
+  if (!originHeader) return true;
+  if (Array.isArray(originHeader)) return false;
+  let originUrl: URL;
+  try {
+    originUrl = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  const host = req.headers.host ?? '';
+  if (originUrl.host === host) return true;
+  const allowed = sanitizeFrameAncestors(settings.frameAncestors).split(/\s+/).filter(Boolean);
+  return allowed.includes(originUrl.origin);
+}
 
 function sha256Digest(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest();
@@ -165,10 +190,11 @@ function serveStaticAsset(reqPath: string, res: ServerResponse): boolean {
   const rel = reqPath.replace(/^\/+/, '');
   if (!rel || rel.includes('..') || rel.includes('\\')) return false;
   const full = resolve(DIST_UI_DIR, rel);
-  if ((full !== DIST_UI_DIR && !full.startsWith(DIST_UI_DIR + sep)) || !existsSync(full)) {
-    return false;
-  }
-  const mime = MIME_BY_EXT.get(extname(full).toLowerCase()) ?? 'application/octet-stream';
+  if (full !== DIST_UI_DIR && !full.startsWith(DIST_UI_DIR + sep)) return false;
+  if (!statSync(full, { throwIfNoEntry: false })?.isFile()) return false;
+  const ext = extname(full).toLowerCase();
+  if (ext === '.map') return false;
+  const mime = MIME_BY_EXT.get(ext) ?? 'application/octet-stream';
   res.writeHead(HTTP_OK, { 'content-type': mime });
   res.end(readFileSync(full));
   return true;
@@ -278,11 +304,141 @@ async function handleTopologyRequest(
     sendJson(res, HTTP_OK, { expand_all_hosts: enabled });
     return;
   }
+  if (pathname === '/topology/node-critical' && method === 'PUT') {
+    await handleSetNodeCritical(req, res, state);
+    return;
+  }
+  if (pathname === '/topology/node-alias' && method === 'PUT') {
+    await handleSetNodeAlias(req, res, state);
+    return;
+  }
+  if (pathname === '/topology/node-ignore-alerts' && method === 'PUT') {
+    await handleSetNodeIgnoreAlerts(req, res, state);
+    return;
+  }
+  if (pathname === '/topology/icon-kind' && method === 'PUT') {
+    await handleSetNodeIconKind(req, res, state);
+    return;
+  }
   if (pathname === '/topology/history' && method === 'GET') {
     sendJson(res, HTTP_OK, formatHistoryJson(state, clampHours(url, settings.retentionDays)));
     return;
   }
   sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
+}
+
+async function readValidatedNodeBody(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<{ validId: string; body: Record<string, unknown> } | null> {
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonBody(req);
+  } catch {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Invalid JSON body' });
+    return null;
+  }
+  if (typeof body.id !== 'string') {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Expected { id: string, ... }' });
+    return null;
+  }
+  try {
+    return { validId: assertValidNodeId(body.id), body };
+  } catch {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Invalid node id' });
+    return null;
+  }
+}
+
+function sendNodeMutationResult(
+  res: ServerResponse,
+  run: () => { topology: unknown; etag: string }
+): void {
+  try {
+    const result = run();
+    sendJson(res, HTTP_OK, result, { ETag: result.etag });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Node not found';
+    if (msg.includes('not found')) {
+      sendJson(res, HTTP_NOT_FOUND, { detail: msg });
+      return;
+    }
+    throw err;
+  }
+}
+
+async function handleSetNodeCritical(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  if (typeof parsed.body.critical !== 'boolean') {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Expected { id: string, critical: boolean }' });
+    return;
+  }
+  const critical = parsed.body.critical;
+  sendNodeMutationResult(res, () => state.setNodeCritical(parsed.validId, critical));
+}
+
+async function handleSetNodeIgnoreAlerts(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  if (typeof parsed.body.ignore_alerts !== 'boolean') {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected { id: string, ignore_alerts: boolean }'
+    });
+    return;
+  }
+  const ignoreAlerts = parsed.body.ignore_alerts;
+  sendNodeMutationResult(res, () => state.setNodeIgnoreAlerts(parsed.validId, ignoreAlerts));
+}
+
+async function handleSetNodeIconKind(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  const rawKind = parsed.body.icon_kind;
+  if (rawKind !== null && !isDeviceKind(rawKind)) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected { id: string, icon_kind: DeviceKind | null }'
+    });
+    return;
+  }
+  const iconKind = rawKind === null ? null : rawKind;
+  sendNodeMutationResult(res, () => state.setNodeIconKind(parsed.validId, iconKind));
+}
+
+async function handleSetNodeAlias(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  const rawAlias = parsed.body.alias;
+  if (rawAlias !== null && typeof rawAlias !== 'string') {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Expected { id: string, alias: string | null }' });
+    return;
+  }
+  let normalizedAlias: string | null;
+  try {
+    normalizedAlias = normalizeNodeAlias(rawAlias);
+  } catch (err) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: err instanceof Error ? err.message : 'Invalid node alias'
+    });
+    return;
+  }
+  sendNodeMutationResult(res, () => state.setNodeAlias(parsed.validId, normalizedAlias));
 }
 
 async function dispatchRequest(
@@ -295,8 +451,21 @@ async function dispatchRequest(
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
   const { pathname } = url;
 
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   if (pathname.startsWith('/topology')) {
-    res.setHeader('Content-Security-Policy', `frame-ancestors 'self' ${settings.frameAncestors}`);
+    const ancestors = sanitizeFrameAncestors(settings.frameAncestors);
+    const frameDirective = ancestors
+      ? `frame-ancestors 'self' ${ancestors}`
+      : "frame-ancestors 'self'";
+    res.setHeader(
+      'Content-Security-Policy',
+      `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; ${frameDirective}`
+    );
+    if ((method === 'POST' || method === 'PUT') && !isOriginAllowed(req, settings)) {
+      sendJson(res, HTTP_FORBIDDEN, { detail: 'Forbidden origin' });
+      return;
+    }
   }
   if (pathname === '/health' && method === 'GET') {
     sendJson(res, HTTP_OK, state.getHealth());
@@ -319,10 +488,9 @@ async function dispatchRequest(
 export function createAppServer(settings: Settings, state: BridgeState): Server {
   return createServer((req, res) => {
     void dispatchRequest(req, res, settings, state).catch((err: unknown) => {
+      console.error('[http] Unhandled request error:', err);
       if (!res.headersSent) {
-        sendJson(res, HTTP_INTERNAL_ERROR, {
-          detail: err instanceof Error ? err.message : 'Internal error'
-        });
+        sendJson(res, HTTP_INTERNAL_ERROR, { detail: 'Internal error' });
       }
     });
   });

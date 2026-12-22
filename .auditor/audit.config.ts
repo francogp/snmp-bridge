@@ -2,15 +2,15 @@ import { defineAuditConfig } from '@francogp/auditor';
 
 export default defineAuditConfig({
   name: 'snmp-bridge',
-  auditorVersion: '10.24.11-build.20261221-183421',
+  auditorVersion: '10.24.14-build.20261222-112637',
   paths: {
     enabled: true,
     srcRoots: ['src'],
     testRoots: ['tests'],
     e2eRoots: ['e2e'],
     integrationRoots: [],
-    scriptsRoots: [],
-    codeRoots: ['src'],
+    scriptsRoots: ['scripts'],
+    codeRoots: ['src', 'scripts'],
     cliRoots: [],
     dataRoots: [],
     demoRoots: [],
@@ -94,7 +94,10 @@ export default defineAuditConfig({
       }
     },
     enforceScss: true,
-    exemptCssFiles: []
+    exemptCssFiles: [],
+    noEmoji: {
+      enabled: true
+    }
   },
   stylelint: {
     enabled: true,
@@ -371,7 +374,13 @@ export default defineAuditConfig({
         reason: 'Legacy Python reference test package marker retained during migration'
       }
     ],
-    acknowledgedDegradations: []
+    acknowledgedDegradations: [
+      {
+        glob: 'scripts/**',
+        policy: 'scripts',
+        reason: 'Host auditor extensions under scripts/auditors/ run under the default scripts policy.'
+      }
+    ]
   },
   webPerformance: {
     enabled: true,
@@ -457,6 +466,7 @@ export default defineAuditConfig({
     exemptFiles: [],
     maxFiles: 5000
   },
+  extensions: ['./scripts/auditors/validate_no_emoji.ts'],
   runner: {
     enabled: true,
     timeoutMs: 0,

@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vite-plus/test';
 
+import { DEVICE_KINDS } from '../src/shared/deviceKinds.ts';
 import { fullestDisk } from '../src/shared/diskFormat.ts';
 import type { TopologyLink, TopologyNode, TopologyPayload } from '../src/shared/types.ts';
+import { createAlertsPanel } from '../src/ui/alertsPanel.ts';
 import { renderDetailPanel } from '../src/ui/detailPanel.ts';
+import {
+  createFaIconSvg,
+  FA_ALERT_ICONS,
+  FA_DEVICE_ICONS,
+  resolveDeviceKind,
+  stripeGlyphColor
+} from '../src/ui/deviceIcons.ts';
 import { nodeGauges } from '../src/ui/gauges.ts';
 import { computeLayout, TRUNK_OFFSET_Y } from '../src/ui/layout.ts';
 import { getNodeAlerts } from '../src/ui/nodeAlerts.ts';
@@ -328,5 +337,688 @@ describe('ui/plugin', () => {
 
   it('exports mountTopologyWidget from plugin entrypoint', () => {
     expect(typeof mountTopologyWidget).toBe('function');
+  });
+
+  it('keeps alertsPanel separate from detailPanel and persists filter/collapse state', () => {
+    localStorage.clear();
+    const hotWarn: TopologyNode = {
+      id: 'sw-hot',
+      name: 'SUBS-AER-000743',
+      type: 'switch',
+      ip: '192.168.1.169',
+      status: 'up',
+      temp_c: 65
+    };
+    const downCrit: TopologyNode = {
+      id: 'wan-down',
+      name: 'ETHER-1-WAN-BACKUP',
+      type: 'wan',
+      status: 'down'
+    };
+    const diskWarn: TopologyNode = {
+      id: 'srv-disk',
+      name: 'SRV-DISK',
+      type: 'host',
+      ip: '192.168.1.50',
+      status: 'up',
+      storage_used_pct: 85,
+      storage: [{ name: '/', used_pct: 85, free_gb: 15, total_gb: 100 }]
+    };
+
+    expect(getNodeAlerts(hotWarn).map((a) => a.category)).toContain('temp');
+    expect(getNodeAlerts(downCrit).map((a) => a.category)).toContain('offline');
+    expect(getNodeAlerts(diskWarn).map((a) => a.category)).toContain('disk');
+    expect(
+      getNodeAlerts({ id: 'c1', name: 'CPU', type: 'host', status: 'up', cpu_pct: 92 }).map(
+        (a) => a.category
+      )
+    ).toContain('cpu');
+    expect(
+      getNodeAlerts({ id: 'm1', name: 'MEM', type: 'host', status: 'up', mem_used_pct: 96 }).map(
+        (a) => a.category
+      )
+    ).toContain('mem');
+    expect(
+      getNodeAlerts({ id: 'cam1', name: 'CAM', type: 'camera', status: 'up', dropped: true }).map(
+        (a) => a.category
+      )
+    ).toContain('camera');
+    expect(
+      getNodeAlerts({ id: 'w1', name: 'WIFI', type: 'wifi_client', status: 'up', rssi: -85 }).map(
+        (a) => a.category
+      )
+    ).toContain('wifi');
+
+    const onSelect = vi.fn();
+    const onCollapseChange = vi.fn();
+    const panel = createAlertsPanel('http://test.local', {
+      onSelectNode: onSelect,
+      onCollapseChange
+    });
+    panel.update([hotWarn, downCrit, diskWarn]);
+
+    const items = [...panel.element.querySelectorAll('.sb-alert-item')];
+    expect(items).toHaveLength(3);
+    // Reuses real SVG node cards with gauge bars
+    expect(items[0]?.querySelector('svg.sb-alert-card-svg')).not.toBeNull();
+    // Critical node sorted first
+    expect(items[0]?.textContent).toContain('ETHER-1-WAN-BACKUP');
+
+    // Click triggers onSelectNode without collapsing alerts panel
+    (items[0] as HTMLButtonElement).click();
+    expect(onSelect).toHaveBeenCalledWith(downCrit);
+    expect(panel.isCollapsed()).toBe(false);
+
+    // Expand collapsible filter bar before interacting with checkboxes
+    document.body.appendChild(panel.element);
+    const filtersToggle = panel.element.querySelector(
+      '.sb-alerts-filters-toggle'
+    ) as HTMLButtonElement;
+    expect(filtersToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(
+      panel.element.querySelector('.sb-alerts-filters-body')?.classList.contains('sb-hidden')
+    ).toBe(true);
+    filtersToggle.click();
+    expect(filtersToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Filter out temp category and verify keyboard focus is preserved
+    const tempChk = panel.element.querySelector(
+      'input[data-filter-key="cat:temp"]'
+    ) as HTMLInputElement;
+    tempChk.focus();
+    tempChk.checked = false;
+    tempChk.dispatchEvent(new Event('change'));
+    expect(panel.element.querySelectorAll('.sb-alert-item')).toHaveLength(2);
+    expect((document.activeElement as HTMLInputElement | null)?.dataset.filterKey).toBe('cat:temp');
+    expect(panel.element.querySelector('.sb-alerts-filters-meta')?.textContent).toBe(
+      '2/3 visibles'
+    );
+
+    // Filter out disk category
+    const diskChk = panel.element.querySelector(
+      'input[data-filter-key="cat:disk"]'
+    ) as HTMLInputElement;
+    diskChk.checked = false;
+    diskChk.dispatchEvent(new Event('change'));
+    expect(panel.element.querySelectorAll('.sb-alert-item')).toHaveLength(1);
+
+    // Filter out crit severity
+    const critChk = panel.element.querySelector(
+      'input[data-filter-key="sev:crit"]'
+    ) as HTMLInputElement;
+    critChk.checked = false;
+    critChk.dispatchEvent(new Event('change'));
+    expect(panel.element.querySelectorAll('.sb-alert-item')).toHaveLength(0);
+
+    // Restore crit and disk, uncheck warn, then collapse to verify persistence
+    const critRestore = panel.element.querySelector(
+      'input[data-filter-key="sev:crit"]'
+    ) as HTMLInputElement;
+    critRestore.checked = true;
+    critRestore.dispatchEvent(new Event('change'));
+    const warnChk = panel.element.querySelector(
+      'input[data-filter-key="sev:warn"]'
+    ) as HTMLInputElement;
+    warnChk.checked = false;
+    warnChk.dispatchEvent(new Event('change'));
+    expect(panel.element.querySelectorAll('.sb-alert-item')).toHaveLength(1);
+
+    const toggleBtn = panel.element.querySelector('.sb-alerts-toggle') as HTMLButtonElement;
+    toggleBtn.click();
+    expect(panel.isCollapsed()).toBe(true);
+    expect(onCollapseChange).toHaveBeenLastCalledWith(true);
+    panel.destroy();
+
+    const remounted = createAlertsPanel('http://test.local', { onSelectNode: vi.fn() });
+    remounted.update([hotWarn, downCrit, diskWarn]);
+    expect(remounted.isCollapsed()).toBe(true);
+    expect(remounted.element.querySelectorAll('.sb-alert-item')).toHaveLength(1);
+    remounted.destroy();
+    localStorage.clear();
+  });
+
+  it('mounts separate alertsPanel and detailPanel siblings with independent layout classes', async () => {
+    localStorage.clear();
+    const hotWarn: TopologyNode = {
+      id: 'sw-hot',
+      name: 'SUBS-AER-000743',
+      type: 'switch',
+      ip: '192.168.1.169',
+      status: 'up',
+      temp_c: 65
+    };
+    const payload: TopologyPayload = {
+      nodes: [ROUTER, hotWarn],
+      links: [{ source: 'r1', target: 'sw-hot', label: 'Port2' }]
+    };
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/topology/prefs')) {
+        return new Response(JSON.stringify({ expand_all_hosts: false }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const handle = mountTopologyWidget(container, {
+      baseUrl: 'http://widget-alerts.local',
+      refreshIntervalMs: 60000,
+      fetcher: mockFetch
+    });
+    await handle.refresh();
+
+    const mainEl = container.querySelector('.sb-main') as HTMLElement;
+    const alertsEl = container.querySelector('.sb-alerts-panel') as HTMLElement;
+    const detailEl = container.querySelector('.sb-detail-panel') as HTMLElement;
+    expect(alertsEl).not.toBeNull();
+    expect(detailEl).not.toBeNull();
+    expect(alertsEl).not.toBe(detailEl);
+    expect(mainEl.classList.contains('sb-alerts-open')).toBe(true);
+
+    const svgEl = container.querySelector('.sb-svg') as SVGSVGElement;
+    const vbBefore = svgEl.getAttribute('viewBox');
+    const firstAlertBtn = alertsEl.querySelector('.sb-alert-item') as HTMLButtonElement;
+    expect(firstAlertBtn).not.toBeNull();
+    firstAlertBtn.click();
+    expect(detailEl.style.display).toBe('block');
+    expect(detailEl.textContent).toContain('SUBS-AER-000743');
+    expect(mainEl.classList.contains('sb-detail-open')).toBe(true);
+    // Clicking alert centers camera viewBox on node
+    expect(svgEl.getAttribute('viewBox')).not.toBe(vbBefore);
+    // Alerts panel stays open alongside the separate detail panel
+    expect(mainEl.classList.contains('sb-alerts-open')).toBe(true);
+
+    // Collapsing alerts panel does not close detailPanel
+    const toggleBtn = alertsEl.querySelector('.sb-alerts-toggle') as HTMLButtonElement;
+    toggleBtn.click();
+    expect(mainEl.classList.contains('sb-alerts-collapsed')).toBe(true);
+    expect(mainEl.classList.contains('sb-alerts-open')).toBe(false);
+    expect(detailEl.style.display).toBe('block');
+
+    // Clicking empty SVG background closes detailPanel
+    svgEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(detailEl.style.display).toBe('none');
+    expect(mainEl.classList.contains('sb-detail-open')).toBe(false);
+
+    handle.destroy();
+    container.remove();
+    localStorage.clear();
+  });
+
+  it('evaluates FAN thresholds, colors FAN bar, and shows all 8 alert categories', () => {
+    const base: TopologyNode = { id: 'fan-node', name: 'FAN-TEST', type: 'switch', status: 'up' };
+    const cases: Array<{
+      rpm: number | null | undefined;
+      color: string;
+      level: 'crit' | 'warn' | null;
+      labelPart?: string;
+    }> = [
+      { rpm: 0, color: '#ef4444', level: 'crit', labelPart: 'detenido' },
+      { rpm: 799, color: '#f59e0b', level: 'warn', labelPart: 'bajo' },
+      { rpm: 800, color: '#22c55e', level: null },
+      { rpm: 3945, color: '#22c55e', level: null },
+      { rpm: 5999, color: '#22c55e', level: null },
+      { rpm: 6000, color: '#f59e0b', level: 'warn', labelPart: 'alto' },
+      { rpm: 7199, color: '#f59e0b', level: 'warn', labelPart: 'alto' },
+      { rpm: 7200, color: '#ef4444', level: 'crit', labelPart: 'crítico' },
+      { rpm: 8000, color: '#ef4444', level: 'crit', labelPart: 'crítico' },
+      { rpm: 9500, color: '#ef4444', level: 'crit', labelPart: 'crítico' },
+      { rpm: -1, color: '#22c55e', level: null },
+      { rpm: Number.NaN, color: '#22c55e', level: null }
+    ];
+
+    for (const tc of cases) {
+      const n: TopologyNode = { ...base, fan_rpm: tc.rpm };
+      const fanGauge = nodeGauges(n).find((g) => g.label === 'FAN');
+      expect(fanGauge?.color).toBe(tc.color);
+      const fanAlerts = getNodeAlerts(n).filter((a) => a.category === 'fan');
+      if (tc.level === null) {
+        expect(fanAlerts).toHaveLength(0);
+      } else {
+        expect(fanAlerts).toHaveLength(1);
+        expect(fanAlerts[0]?.level).toBe(tc.level);
+        if (tc.labelPart) expect(fanAlerts[0]?.label).toContain(tc.labelPart);
+      }
+    }
+
+    const panel = createAlertsPanel('http://all-cats.local', { onSelectNode: vi.fn() });
+    panel.update([base]);
+    const catLabels = [...panel.element.querySelectorAll('.sb-alert-chk-cat')];
+    expect(catLabels).toHaveLength(8);
+    expect(catLabels.every((el) => el.classList.contains('sb-alert-chk-empty'))).toBe(true);
+    panel.destroy();
+  });
+
+  it('handles critical node alerts and detailPanel toggle rollback on failure', async () => {
+    const critHost: TopologyNode = {
+      id: 'host:crit',
+      name: 'PC-CRITICA',
+      type: 'host',
+      status: 'down',
+      critical: true
+    };
+    const hostAlerts = getNodeAlerts(critHost);
+    expect(hostAlerts).toHaveLength(1);
+    expect(hostAlerts[0]).toMatchObject({
+      level: 'crit',
+      category: 'offline',
+      label: 'Offline (Crítico)'
+    });
+
+    const critCam: TopologyNode = {
+      id: 'cam:1',
+      name: 'CAM-PORTON',
+      type: 'camera',
+      status: 'down',
+      dropped: true,
+      critical: true
+    };
+    const camAlerts = getNodeAlerts(critCam);
+    expect(camAlerts).toHaveLength(1);
+    expect(camAlerts[0]).toMatchObject({
+      level: 'crit',
+      category: 'offline',
+      label: 'Offline (Crítico)'
+    });
+
+    const panel = document.createElement('div');
+    const onToggle = vi.fn(async () => false);
+    const onToggleIgnore = vi.fn(async () => true);
+    renderDetailPanel(
+      panel,
+      { ...critHost, critical: false },
+      undefined,
+      () => {},
+      onToggle,
+      undefined,
+      onToggleIgnore
+    );
+    const normalRadio = panel.querySelector(
+      '.sb-dp-alert-mode input[type="radio"][value="normal"]'
+    ) as HTMLInputElement;
+    const critRadio = panel.querySelector(
+      '.sb-dp-alert-mode input[type="radio"][value="critical"]'
+    ) as HTMLInputElement;
+    const ignoreRadio = panel.querySelector(
+      '.sb-dp-alert-mode input[type="radio"][value="ignore"]'
+    ) as HTMLInputElement;
+    expect(normalRadio.checked).toBe(true);
+    expect(critRadio.name).toBe(ignoreRadio.name);
+    expect(critRadio.name).toBe(normalRadio.name);
+
+    // Failed transition reverts back to normal and shows inline error
+    critRadio.checked = true;
+    critRadio.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onToggle).toHaveBeenCalledWith('host:crit', true);
+    expect(normalRadio.checked).toBe(true);
+    expect(critRadio.checked).toBe(false);
+    expect(panel.querySelector('.sb-dp-error')?.textContent).toContain('No se pudo guardar');
+
+    // Successful transition to ignore keeps only ignore active
+    ignoreRadio.checked = true;
+    ignoreRadio.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onToggleIgnore).toHaveBeenCalledWith('host:crit', true);
+    expect(ignoreRadio.checked).toBe(true);
+    expect(critRadio.checked).toBe(false);
+  });
+
+  it('renders custom name editor with 3-name hierarchy, keeps critical hosts visible, renders crown badge, and shows scan progress', async () => {
+    const { isDetailAliasEditing } = await import('../src/ui/detailPanel.ts');
+    const { renderStandaloneNodeCardSvg } = await import('../src/ui/rendererCards.ts');
+    const { renderStatusBar } = await import('../src/ui/renderer.ts');
+    const { computeLayout } = await import('../src/ui/layout.ts');
+
+    // 3-name hierarchy chips + custom name editor
+    const hostNode = {
+      id: 'host:multi',
+      name: 'Srv Custom',
+      custom_name: 'Srv Custom',
+      real_name: 'SRV-REAL-01',
+      alias: 'DHCP Alias',
+      type: 'host' as const,
+      status: 'up' as const,
+      critical: true
+    };
+    const panel = document.createElement('div');
+    const onSaveAlias = vi.fn(async () => false);
+    renderDetailPanel(panel, hostNode, undefined, () => {}, undefined, onSaveAlias);
+    const chips = [...panel.querySelectorAll('.sb-dp-name-chip')].map((el) => el.textContent);
+    expect(chips).toEqual(['Personalizado: Srv Custom', 'Real: SRV-REAL-01', 'Alias: DHCP Alias']);
+    const input = panel.querySelector('.sb-dp-alias-input') as HTMLInputElement;
+    expect(input.value).toBe('Srv Custom');
+    input.value = 'Nuevo Borrador';
+    input.dispatchEvent(new Event('input'));
+    expect(isDetailAliasEditing(panel)).toBe(true);
+    const form = panel.querySelector('.sb-dp-alias') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onSaveAlias).toHaveBeenCalledWith('host:multi', 'Nuevo Borrador');
+    expect(input.value).toBe('Nuevo Borrador');
+    expect(panel.querySelector('.sb-dp-error')?.textContent).toContain('No se pudo guardar');
+
+    // Clear button calls onSaveAlias(id, null)
+    const clearBtn = panel.querySelector('.sb-dp-alias-clear') as HTMLButtonElement;
+    expect(clearBtn).not.toBeNull();
+    clearBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onSaveAlias).toHaveBeenCalledWith('host:multi', null);
+
+    // ignore_alerts suppresses every alert regardless of status/critical/metrics
+    expect(
+      getNodeAlerts({
+        id: 'wan:bak',
+        name: 'ETHER-1-WAN-BACKUP',
+        type: 'wan',
+        status: 'down',
+        critical: true,
+        ignore_alerts: true,
+        cpu_pct: 99,
+        temp_c: 95
+      })
+    ).toEqual([]);
+
+    // Pin badge rendered on critical standalone card SVG (top-right, inline FA thumbtack, no background circle)
+    const cardSvg = renderStandaloneNodeCardSvg(hostNode);
+    expect(cardSvg.querySelector('.sb-crown-badge')).not.toBeNull();
+    expect(cardSvg.querySelector('.sb-crown-badge svg path')).not.toBeNull();
+    expect(cardSvg.querySelector('.sb-crown-badge')?.textContent).not.toContain('📌');
+    expect(cardSvg.querySelector('.sb-crown-badge rect')).toBeNull();
+    expect(cardSvg.querySelector('.sb-card-stripe')).not.toBeNull();
+    expect(cardSvg.querySelector('clipPath')).not.toBeNull();
+    const alertCardSvg = renderStandaloneNodeCardSvg({ ...hostNode, status: 'down' });
+    expect(alertCardSvg.querySelector('.sb-alert-badge svg path')).not.toBeNull();
+
+    // Host card subtitle displays resolved MAC vendor brand
+    const vendorSvg = renderStandaloneNodeCardSvg({
+      id: 'host:hp',
+      name: 'EC:8E:B5:7D:F7:66',
+      type: 'host',
+      status: 'up',
+      mac: 'EC:8E:B5:7D:F7:66',
+      vendor: 'Hewlett Packard, Inc.'
+    });
+    expect(vendorSvg.textContent).toContain('Hewlett Packard');
+
+    // Critical host is never hidden by collapsed parent
+    const layoutRes = computeLayout(
+      [
+        { id: 'r1', name: 'Router', type: 'router', status: 'up' },
+        hostNode,
+        { id: 'host:normal', name: 'Normal', type: 'host', status: 'up' }
+      ],
+      [
+        { source: 'r1', target: 'host:multi', status: 'up' },
+        { source: 'r1', target: 'host:normal', status: 'up' }
+      ],
+      new Set(),
+      false
+    );
+    expect(layoutRes.positions['host:multi']).toBeDefined();
+    expect(layoutRes.positions['host:normal']).toBeUndefined();
+    expect(layoutRes.hiddenHostCounts['r1']).toBe(1);
+    expect(layoutRes.collapsibleHostCounts['r1']).toBe(1);
+
+    // Status bar shows active scan progress and hides it when done
+    const statusEl = document.createElement('div');
+    renderStatusBar(statusEl, {
+      router: { online: true, online_count: 1, total_count: 1 },
+      discovery: { active: true, done: 5, total: 10 }
+    });
+    expect(statusEl.querySelector('.sb-scan-progress')?.getAttribute('aria-valuenow')).toBe('5');
+    expect(statusEl.textContent).toContain('Escaneando 5/10');
+    renderStatusBar(statusEl, {
+      router: { online: true, online_count: 1, total_count: 1 },
+      discovery: { active: false, done: 0, total: 0 }
+    });
+    expect(statusEl.querySelector('.sb-scan-progress')).toBeNull();
+  });
+
+  it('resolves device icon kinds deterministically with WCAG contrast and XSS-safe FA SVGs', () => {
+    // Manual icon_kind override wins
+    expect(
+      resolveDeviceKind({ id: 'h1', name: 'DESKTOP-01', type: 'host', icon_kind: 'printer' })
+    ).toBe('printer');
+    // Protocol types
+    expect(resolveDeviceKind({ id: 'r1', name: 'Core', type: 'router' })).toBe('router');
+    expect(resolveDeviceKind({ id: 's1', name: 'SW1', type: 'switch' })).toBe('switch');
+    expect(resolveDeviceKind({ id: 'n1', name: 'NVR', type: 'nvr' })).toBe('nvr');
+    expect(resolveDeviceKind({ id: 'c1', name: 'Cam', type: 'camera' })).toBe('camera');
+    expect(resolveDeviceKind({ id: 'a1', name: 'AP', type: 'ap' })).toBe('ap');
+    expect(resolveDeviceKind({ id: 'w1', name: 'WAN', type: 'wan' })).toBe('wan');
+    expect(resolveDeviceKind({ id: 'u1', name: 'Hub', type: 'hub' })).toBe('hub');
+    // Vendor OUI heuristics
+    expect(
+      resolveDeviceKind({
+        id: 'h2',
+        name: '192.168.0.50',
+        type: 'host',
+        vendor: 'Seiko Epson Corp'
+      })
+    ).toBe('printer');
+    expect(
+      resolveDeviceKind({ id: 'h3', name: 'laboratorio', type: 'host', vendor: 'VMware, Inc.' })
+    ).toBe('vm');
+    expect(
+      resolveDeviceKind({
+        id: 'h4',
+        name: 'web.cevt.ar',
+        type: 'host',
+        vendor: 'Hewlett Packard Enterprise'
+      })
+    ).toBe('server');
+    // Hostname / sys_descr heuristics
+    expect(resolveDeviceKind({ id: 'h5', name: 'NB-FRANCO', type: 'host' })).toBe('laptop');
+    expect(resolveDeviceKind({ id: 'h6', name: 'iPhone-Juan', type: 'wifi_client' })).toBe('phone');
+    expect(resolveDeviceKind({ id: 'h7', name: 'IMP-CONTABLE', type: 'host' })).toBe('printer');
+    // Homelab / IoT heuristics
+    expect(resolveDeviceKind({ id: 'i1', name: 'iPad-Living', type: 'wifi_client' })).toBe(
+      'tablet'
+    );
+    expect(resolveDeviceKind({ id: 'i2', name: 'Android-TV', type: 'wifi_client' })).toBe('tv');
+    expect(resolveDeviceKind({ id: 'i3', name: 'Aire-Dormitorio', type: 'wifi_client' })).toBe(
+      'ac'
+    );
+    expect(resolveDeviceKind({ id: 'i4', name: 'Luz-Cocina', type: 'wifi_client' })).toBe('light');
+    expect(resolveDeviceKind({ id: 'i5', name: 'Shelly-Enchufe', type: 'wifi_client' })).toBe(
+      'plug'
+    );
+    expect(resolveDeviceKind({ id: 'i6', name: 'Echo-Dot', type: 'wifi_client' })).toBe('speaker');
+    expect(resolveDeviceKind({ id: 'i7', name: 'PS5-Living', type: 'wifi_client' })).toBe(
+      'gamepad'
+    );
+    expect(
+      resolveDeviceKind({
+        id: 'i8',
+        name: 'esp32-sensor',
+        type: 'wifi_client',
+        vendor: 'Espressif'
+      })
+    ).toBe('iot');
+    expect(
+      resolveDeviceKind({
+        id: 'ap1',
+        name: 'WIFI-001032',
+        type: 'host',
+        vendor: 'TP-Link Systems'
+      })
+    ).toBe('ap');
+    expect(resolveDeviceKind({ id: 'i9', name: 'UPS-Rack', type: 'host', vendor: 'APC' })).toBe(
+      'ups'
+    );
+    // Fallbacks
+    expect(resolveDeviceKind({ id: 'h8', name: 'PC-10', type: 'host' })).toBe('pc');
+    expect(resolveDeviceKind({ id: 'h9', name: 'dev-wifi', type: 'wifi_client' })).toBe('phone');
+
+    // WCAG contrast helper on bright vs dark stripes
+    expect(stripeGlyphColor('#38bdf8')).toBe('#18181b');
+    expect(stripeGlyphColor('#f59e0b')).toBe('#18181b');
+    expect(stripeGlyphColor('#06b6d4')).toBe('#18181b');
+    expect(stripeGlyphColor('#0ea5e9')).toBe('#18181b');
+    expect(stripeGlyphColor('#7c3aed')).toBe('#ffffff');
+    expect(stripeGlyphColor('#2563eb')).toBe('#ffffff');
+    expect(stripeGlyphColor('#ef4444')).toBe('#ffffff');
+
+    // XSS-safe SVG builder
+    const svg = createFaIconSvg(FA_DEVICE_ICONS.router, { size: 18, fill: '#ffffff' });
+    expect(svg.tagName.toLowerCase()).toBe('svg');
+    expect(svg.getAttribute('width')).toBe('18');
+    expect(svg.querySelector('path')?.getAttribute('d')).toBe(FA_DEVICE_ICONS.router.path);
+    expect(FA_ALERT_ICONS.pin.path.length).toBeGreaterThan(10);
+    expect(FA_ALERT_ICONS.stale.path.length).toBeGreaterThan(10);
+    expect(FA_ALERT_ICONS.heat.path.length).toBeGreaterThan(10);
+  });
+
+  it('uses inline Font Awesome SVGs instead of Unicode UI control glyphs', () => {
+    const panel = document.createElement('aside');
+    renderDetailPanel(panel, ROUTER, undefined, () => {});
+    const closeBtn = panel.querySelector('.sb-dp-close');
+    expect(closeBtn?.querySelector('svg path')).not.toBeNull();
+    expect(closeBtn?.textContent ?? '').not.toContain('×');
+
+    const alerts = createAlertsPanel('http://test', { onSelectNode: () => {} });
+    expect(alerts.element.querySelector('.sb-alerts-toggle svg path')).not.toBeNull();
+    expect(alerts.element.querySelector('.sb-alerts-filters-label svg path')).not.toBeNull();
+    expect(alerts.element.textContent ?? '').not.toMatch(/[▸▾]/);
+    alerts.destroy();
+
+    const host = document.createElement('div');
+    const widget = mountTopologyWidget(host, { baseUrl: 'http://test', theme: 'dark' });
+    const refreshBtn = host.querySelector('#sb-btn-refresh');
+    const fitBtn = host.querySelector('#sb-btn-fit');
+    expect(refreshBtn?.querySelector('svg path')).not.toBeNull();
+    expect(fitBtn?.querySelector('svg path')).not.toBeNull();
+    expect(refreshBtn?.textContent ?? '').not.toContain('↻');
+    expect(fitBtn?.textContent ?? '').not.toContain('⌖');
+    widget.destroy();
+  });
+
+  it('renders custom icon dropdown picker with inline FA SVG previews for every option', async () => {
+    const saveMock = vi.fn().mockResolvedValue(true);
+    const panel = document.createElement('aside');
+    renderDetailPanel(
+      panel,
+      { id: 'h1', name: 'IMP-CONTABLE', type: 'host', vendor: 'Epson' },
+      undefined,
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      saveMock
+    );
+    const trigger = panel.querySelector<HTMLButtonElement>('.sb-dp-icon-trigger');
+    const menu = panel.querySelector<HTMLElement>('.sb-dp-icon-menu');
+    expect(trigger).not.toBeNull();
+    expect(menu).not.toBeNull();
+    expect(trigger?.querySelector('svg path')).not.toBeNull();
+    expect(menu?.classList.contains('sb-hidden')).toBe(true);
+
+    trigger?.click();
+    expect(menu?.classList.contains('sb-hidden')).toBe(false);
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+
+    const opts = menu?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [];
+    expect(opts).toHaveLength(DEVICE_KINDS.length + 1); // Automático + all DeviceKinds
+    for (const opt of opts) {
+      expect(opt.querySelector('svg path')).not.toBeNull();
+    }
+
+    const laptopOpt = [...opts].find((o) => o.dataset.value === 'laptop');
+    laptopOpt?.click();
+    await Promise.resolve();
+    expect(saveMock).toHaveBeenCalledWith('h1', 'laptop');
+    expect(menu?.classList.contains('sb-hidden')).toBe(true);
+  });
+
+  it('keeps taller host beside single switch above its trunk and keeps public hosts below WAN pills', () => {
+    const router: TopologyNode = {
+      id: 'r1',
+      name: 'ADMINISTRACION',
+      type: 'router',
+      status: 'up',
+      cpu_pct: 1,
+      mem_used_pct: 4,
+      temp_c: 38,
+      fan_rpm: 3945,
+      storage_used_pct: 20
+    };
+    const wan: TopologyNode = { id: 'wan1', name: 'WAN-Bridge', type: 'wan', status: 'up' };
+    const sw: TopologyNode = {
+      id: 'sw1',
+      name: 'DC-CORE',
+      type: 'switch',
+      status: 'up',
+      temp_c: 31
+    };
+    const childSw: TopologyNode = { id: 'sw2', name: 'PISO2', type: 'switch', status: 'up' };
+    const lab: TopologyNode = {
+      id: 'lab1',
+      name: 'laboratorio',
+      type: 'host',
+      status: 'up',
+      vendor: 'VMware',
+      cpu_pct: 11,
+      mem_used_pct: 8,
+      storage_used_pct: 58
+    };
+    const pubWeb: TopologyNode = {
+      id: 'pub1',
+      name: 'web.cevt.ar',
+      type: 'host',
+      zone: 'public',
+      status: 'up',
+      cpu_pct: 3,
+      mem_used_pct: 12,
+      storage_used_pct: 7
+    };
+    const pubMail: TopologyNode = {
+      id: 'pub2',
+      name: 'mail.cevt.ar',
+      type: 'host',
+      zone: 'public',
+      status: 'up',
+      cpu_pct: 3,
+      mem_used_pct: 30,
+      storage_used_pct: 2
+    };
+    const nodes = [router, wan, sw, childSw, lab, pubWeb, pubMail];
+    const links: TopologyLink[] = [
+      { source: wan.id, target: router.id, status: 'up' },
+      { source: router.id, target: sw.id, status: 'up' },
+      { source: sw.id, target: childSw.id, status: 'up' },
+      { source: router.id, target: lab.id, status: 'up' },
+      { source: router.id, target: pubWeb.id, status: 'up' },
+      { source: router.id, target: pubMail.id, status: 'up' }
+    ];
+    const res = computeLayout(nodes, links, new Set(), true);
+    const swPos = res.positions[sw.id];
+    const labPos = res.positions[lab.id];
+    const rPos = res.positions[router.id];
+    const pubWebPos = res.positions[pubWeb.id];
+    expect(swPos).toBeDefined();
+    expect(labPos).toBeDefined();
+    expect(rPos).toBeDefined();
+    expect(pubWebPos).toBeDefined();
+
+    // Taller host beside single switch must NOT hang below switch bottom onto its trunk bus
+    if (swPos && labPos) {
+      const swBottom = swPos.y + nodeSize(sw).h / 2;
+      const labBottom = labPos.y + nodeSize(lab).h / 2;
+      expect(labBottom).toBeLessThanOrEqual(swBottom);
+    }
+    // Public host dashed line target center must stay below the router top edge (clear of WAN pills)
+    if (rPos && pubWebPos) {
+      const routerTop = rPos.y - nodeSize(router).h / 2;
+      expect(pubWebPos.y).toBeGreaterThanOrEqual(routerTop);
+    }
   });
 });

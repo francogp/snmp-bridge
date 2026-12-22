@@ -14,9 +14,13 @@ import { TplinkClient } from '../src/server/tplinkClient.ts';
 
 const tempDirs: string[] = [];
 const servers: Server[] = [];
+const openDbs: MetricsDB[] = [];
 
 afterEach(async () => {
   vi.unstubAllGlobals();
+  while (openDbs.length > 0) {
+    openDbs.pop()?.close();
+  }
   while (servers.length > 0) {
     const s = servers.pop();
     if (s) await new Promise<void>((resolve) => s.close(() => resolve()));
@@ -196,5 +200,314 @@ describe('server/tplinkClient error path', () => {
     expect(res.stale).toBe(true);
     expect(res.error).toBeTruthy();
     await client.shutdown();
+  });
+});
+
+function createOfflineTestState() {
+  const dir = mkdtempSync(join(tmpdir(), 'poller-offline-'));
+  tempDirs.push(dir);
+  const db = new MetricsDB(join(dir, 'metrics.db'), 7);
+  db.open();
+  openDbs.push(db);
+  const settings = loadSettings({
+    BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+    BRIDGE_DB_PATH: join(dir, 'metrics.db'),
+    ROUTER_ENABLED: 'true',
+    ROUTER_HOST: '192.168.88.1',
+    ROUTER_SNMP_USER: 'mon',
+    ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+    ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+    SWITCH_ENABLED: 'true',
+    SWITCH_HOST: '192.168.88.2',
+    SWITCH_SNMP_COMMUNITY: 'pub',
+    OFFLINE_RETENTION_HOURS: '72',
+    SNMP_DISCOVERY_ENABLED: 'false',
+    OUI_LOOKUP_ENABLED: 'false'
+  });
+  const fakeSnmp = {} as SnmpClient;
+  const fakeTplink = {
+    poll: vi.fn(),
+    shutdown: vi.fn(async () => {})
+  };
+  const state = new BridgeState(settings, db, fakeSnmp, fakeTplink);
+  state.devices.set('router', {
+    id: 'router',
+    ip: '192.168.88.1',
+    name: 'Router',
+    role: 'router',
+    version: '3',
+    sys_descr: '',
+    macs: new Set(['AA:BB:CC:00:00:01']),
+    metrics: null,
+    topo: {
+      arp: [
+        { if_index: 1, ip: '192.168.88.2', mac: 'AA:BB:CC:00:00:02' },
+        { if_index: 1, ip: '192.168.88.50', mac: 'AA:BB:CC:00:00:50' }
+      ],
+      router_macs: ['AA:BB:CC:00:00:01'],
+      default_wan_if_indices: []
+    },
+    last_ok_ts: 1000,
+    miss_count: 0
+  });
+  state.devices.set('switch', {
+    id: 'switch',
+    ip: '192.168.88.2',
+    name: 'Switch',
+    role: 'switch',
+    version: '2c',
+    sys_descr: '',
+    macs: new Set(['AA:BB:CC:00:00:02']),
+    metrics: {
+      ports: [
+        {
+          if_index: 1,
+          port: 'Port1',
+          label: 'Port1',
+          display: 'Port1',
+          status: 'up',
+          speed_mbps: 1000,
+          in_octets: 0,
+          out_octets: 0
+        },
+        {
+          if_index: 2,
+          port: 'Port2',
+          label: 'Port2',
+          display: 'Port2',
+          status: 'up',
+          speed_mbps: 1000,
+          in_octets: 0,
+          out_octets: 0
+        }
+      ]
+    },
+    topo: {
+      bridge_mac: 'AA:BB:CC:00:00:02',
+      fdb: [{ mac: 'AA:BB:CC:00:00:50', bridge_port: 2, if_index: 2, status: 3 }]
+    },
+    last_ok_ts: 1000,
+    miss_count: 0
+  });
+  return { state, db };
+}
+
+describe('server/poller offline transition semantics', () => {
+  it('records real last_online_ts from previous poll when host disappears from parent', () => {
+    const { state, db } = createOfflineTestState();
+    const t1 = 1_700_000_000;
+    const t2 = t1 + 600;
+
+    state.rebuildTopology(t1);
+    const hostNode = state.topologyPayload.nodes.find((n) => n.mac === 'AA:BB:CC:00:00:50');
+    expect(hostNode).toBeTruthy();
+
+    // Host disappears from switch FDB and router ARP at t2
+    const router = state.devices.get('router');
+    const sw = state.devices.get('switch');
+    if (router?.topo)
+      router.topo.arp = [{ if_index: 1, ip: '192.168.88.2', mac: 'AA:BB:CC:00:00:02' }];
+    if (sw?.topo) sw.topo.fdb = [];
+
+    state.rebuildTopology(t2);
+    const off = db.getOfflineNodes().get(hostNode?.id ?? '');
+    expect(off).toBeTruthy();
+    expect(off?.last_online_ts).toBe(t1);
+    expect(off?.offline_since_ts).toBe(t2);
+  });
+
+  it('does not clear offline_nodes when node reappears as stale, only when live connected', () => {
+    const { state, db } = createOfflineTestState();
+    const t1 = 1_700_000_000;
+    const t2 = t1 + 300;
+    const t3 = t2 + 300;
+    const t4 = t3 + 300;
+
+    state.rebuildTopology(t1);
+    const sw = state.devices.get('switch');
+    expect(sw).toBeTruthy();
+
+    // Switch removed completely at t2 -> recorded in offline_nodes
+    state.devices.delete('switch');
+    state.rebuildTopology(t2);
+    expect(db.getOfflineNodes().get('switch')?.offline_since_ts).toBe(t2);
+
+    // Switch reappears at t3 but with status: 'stale' (miss_count >= 3) -> must stay in offline_nodes
+    if (sw) {
+      sw.miss_count = 5;
+      state.devices.set('switch', sw);
+    }
+    state.rebuildTopology(t3);
+    expect(db.getOfflineNodes().get('switch')?.offline_since_ts).toBe(t2);
+
+    // Switch comes back live at t4 -> cleared from offline_nodes
+    if (sw) sw.miss_count = 0;
+    state.rebuildTopology(t4);
+    expect(db.getOfflineNodes().has('switch')).toBe(false);
+  });
+
+  it('does not clear offline_nodes when a camera reappears with status down, clears when up', () => {
+    const { state, db } = createOfflineTestState();
+    const t1 = 1_700_000_000;
+    const t2 = t1 + 300;
+    const t3 = t2 + 300;
+    const t4 = t3 + 300;
+    const makeNvr = (online: boolean | null) => ({
+      device_name: 'NVR-1',
+      model: 'DS-7608',
+      firmware_version: '4.0',
+      uptime_sec: 1000,
+      memory_used_mb: 100,
+      memory_avail_mb: 900,
+      mem_used_pct: 10,
+      hdd: { status: 'ok', capacity_mb: 1000, free_mb: 500, drives: [] },
+      cameras:
+        online === null
+          ? []
+          : [
+              {
+                id: '1',
+                label: 'Cam 1',
+                name: 'Cam 1',
+                ip: '192.168.88.60',
+                protocol: 'HIKVISION',
+                port: 8000,
+                online
+              }
+            ],
+      cameras_online: online ? 1 : 0,
+      cameras_total: online === null ? 0 : 1
+    });
+
+    state.nvrData = makeNvr(true);
+    state.rebuildTopology(t1);
+    const camId = state.topologyPayload.nodes.find((n) => n.type === 'camera')?.id ?? '';
+    expect(camId).toBeTruthy();
+
+    // Camera disappears at t2 -> recorded in offline_nodes
+    state.nvrData = makeNvr(null);
+    state.rebuildTopology(t2);
+    expect(db.getOfflineNodes().get(camId)?.last_online_ts).toBe(t1);
+    expect(db.getOfflineNodes().get(camId)?.offline_since_ts).toBe(t2);
+
+    // Camera reappears at t3 with status: 'down' -> remains in offline_nodes
+    state.nvrData = makeNvr(false);
+    state.rebuildTopology(t3);
+    expect(db.getOfflineNodes().get(camId)?.offline_since_ts).toBe(t2);
+
+    // Camera comes back online at t4 -> cleared from offline_nodes
+    state.nvrData = makeNvr(true);
+    state.rebuildTopology(t4);
+    expect(db.getOfflineNodes().has(camId)).toBe(false);
+  });
+
+  it('suppresses child offline transition when parent disappears and records child at t3 when parent returns', () => {
+    const { state, db } = createOfflineTestState();
+    const t1 = 1_700_000_000;
+    const t2 = t1 + 300;
+    const t3 = t2 + 300;
+
+    state.rebuildTopology(t1);
+    const hostNode = state.topologyPayload.nodes.find((n) => n.mac === 'AA:BB:CC:00:00:50');
+    const hostId = hostNode?.id ?? '';
+    expect(hostId).toBeTruthy();
+
+    const router = state.devices.get('router');
+    const sw = state.devices.get('switch');
+    expect(sw).toBeTruthy();
+
+    // Both switch and host disappear at t2
+    state.devices.delete('switch');
+    if (router?.topo) router.topo.arp = [];
+    state.rebuildTopology(t2);
+
+    const afterT2 = db.getOfflineNodes();
+    expect(afterT2.has('switch')).toBe(true);
+    expect(afterT2.has(hostId)).toBe(false);
+
+    // Switch returns at t3, host is still absent -> host now transitions with real last_online_ts = t1
+    if (sw?.topo) {
+      sw.topo.fdb = [];
+      state.devices.set('switch', sw);
+    }
+    if (router?.topo)
+      router.topo.arp = [{ if_index: 1, ip: '192.168.88.2', mac: 'AA:BB:CC:00:00:02' }];
+    state.rebuildTopology(t3);
+
+    const afterT3 = db.getOfflineNodes();
+    expect(afterT3.has('switch')).toBe(false);
+    expect(afterT3.get(hostId)?.last_online_ts).toBe(t1);
+    expect(afterT3.get(hostId)?.offline_since_ts).toBe(t3);
+  });
+
+  it('suppresses both stale switch and absent child from offline_nodes', () => {
+    const { state, db } = createOfflineTestState();
+    const t1 = 1_700_000_000;
+    const t2 = t1 + 300;
+
+    state.rebuildTopology(t1);
+    const hostNode = state.topologyPayload.nodes.find((n) => n.mac === 'AA:BB:CC:00:00:50');
+    const hostId = hostNode?.id ?? '';
+    expect(hostId).toBeTruthy();
+
+    const router = state.devices.get('router');
+    const sw = state.devices.get('switch');
+    if (sw) {
+      sw.miss_count = 5;
+      if (sw.topo) sw.topo.fdb = [];
+    }
+    if (router?.topo)
+      router.topo.arp = [{ if_index: 1, ip: '192.168.88.2', mac: 'AA:BB:CC:00:00:02' }];
+
+    state.rebuildTopology(t2);
+    const off = db.getOfflineNodes();
+    expect(off.has('switch')).toBe(false);
+    expect(off.has(hostId)).toBe(false);
+  });
+
+  it('evicts suppressed orphaned child once retired parent is no longer tracked', () => {
+    const { state, db } = createOfflineTestState();
+    const t1 = 1_700_000_000;
+    const t2 = t1 + 300;
+    const t3 = t2 + 73 * 3600;
+
+    state.rebuildTopology(t1);
+    const hostNode = state.topologyPayload.nodes.find((n) => n.mac === 'AA:BB:CC:00:00:50');
+    const hostId = hostNode?.id ?? '';
+    expect(hostId).toBeTruthy();
+
+    const router = state.devices.get('router');
+    state.devices.delete('switch');
+    if (router?.topo) router.topo.arp = [];
+    state.rebuildTopology(t2);
+    expect(db.getOfflineNodes().has('switch')).toBe(true);
+    expect(db.getOfflineNodes().has(hostId)).toBe(false);
+
+    // Expire parent from offline_nodes via public daily cleanup seam after 72h
+    state.runDailyCleanup(t3);
+    state.rebuildTopology(t3, []);
+    expect(db.getOfflineNodes().has('switch')).toBe(false);
+    expect(db.getOfflineNodes().has(hostId)).toBe(false);
+  });
+
+  it('skips offline_nodes for critical nodes (already retained by critical_retained)', () => {
+    const { state, db } = createOfflineTestState();
+    const t1 = 1_700_000_000;
+    const t2 = t1 + 300;
+
+    state.rebuildTopology(t1);
+    const hostNode = state.topologyPayload.nodes.find((n) => n.mac === 'AA:BB:CC:00:00:50');
+    const hostId = hostNode?.id ?? '';
+    expect(hostId).toBeTruthy();
+    state.setNodeCritical(hostId, true);
+
+    const router = state.devices.get('router');
+    const sw = state.devices.get('switch');
+    if (router?.topo)
+      router.topo.arp = [{ if_index: 1, ip: '192.168.88.2', mac: 'AA:BB:CC:00:00:02' }];
+    if (sw?.topo) sw.topo.fdb = [];
+
+    state.rebuildTopology(t2);
+    expect(db.getOfflineNodes().has(hostId)).toBe(false);
   });
 });

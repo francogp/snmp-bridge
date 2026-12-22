@@ -14,6 +14,10 @@ import {
 
 import { fetch as undiciFetch } from 'undici';
 
+import { readBoundedText } from './httpClient.ts';
+
+const TPLINK_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
 export interface TplinkCryptoSession {
   readonly key: Buffer;
   readonly iv: Buffer;
@@ -244,6 +248,7 @@ export class TplinkRouterSGClient {
           };
       const resp = await undiciFetch(`${this.baseUrl}${path}`, {
         method: 'POST',
+        redirect: 'manual',
         body,
         headers,
         signal: controller.signal
@@ -256,7 +261,8 @@ export class TplinkRouterSGClient {
       if (resp.status < HTTP_OK_MIN || resp.status >= HTTP_OK_MAX) {
         throw new Error(`TP-Link HTTP ${String(resp.status)} on ${path}`);
       }
-      return (await resp.json()) as Record<string, unknown>;
+      const rawText = await readBoundedText(resp, TPLINK_MAX_RESPONSE_BYTES);
+      return JSON.parse(rawText) as Record<string, unknown>;
     } finally {
       clearTimeout(timer);
     }

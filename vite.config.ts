@@ -449,6 +449,32 @@ export default defineConfig({
           '@francogp/domain-type/no-insecure-temp-file': 'off',
           'unicorn/no-thenable': 'off'
         }
+      },
+      {
+        files: ['**/scripts/**'],
+        rules: {
+          'no-console': 'off',
+          'unicorn/prefer-global-this': 'off',
+          'typescript/no-floating-promises': 'off',
+          'typescript/explicit-function-return-type': 'off',
+          '@francogp/domain-type/no-insecure-random': 'off',
+          '@francogp/domain-type/no-broad-string-array': 'off',
+          '@francogp/domain-type/no-raw-local-storage': 'off',
+          '@francogp/domain-type/no-select-star-in-queries': 'off',
+          '@francogp/domain-type/require-paginated-queries': 'off',
+          '@francogp/domain-type/no-untyped-string-set-map': 'off',
+          '@francogp/domain-type/no-direct-database-instantiation': 'off',
+          '@francogp/domain-type/require-storage-try-catch': 'off',
+          'max-depth': 'off',
+          '@francogp/domain-type/unsafe-path-concat': 'off',
+          '@francogp/domain-type/hardcoded-slash-path': 'off',
+          '@francogp/domain-type/no-record-string-key': 'off',
+          '@francogp/domain-type/no-direct-process-argv': 'off',
+          '@francogp/domain-type/no-homebrew-flag-parsing': 'off',
+          '@francogp/domain-type/no-homebrew-file-walker': 'off',
+          '@francogp/domain-type/auditor-rule-description-limit': 'off',
+          '@francogp/domain-type/no-raw-session-storage': 'off'
+        }
       }
     ]
   },

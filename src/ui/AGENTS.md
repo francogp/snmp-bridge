@@ -16,15 +16,20 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 
 ## Key Files
 
+- [alertsPanel.ts](alertsPanel.ts) — Collapsible right-hand active alerts sidebar with persisted severity and category filters.
 - [detailFields.ts](detailFields.ts) — Pure node detail field builders for tooltips and the detail drawer.
 - [detailPanel.ts](detailPanel.ts) — Interactive node detail drawer rendering metadata and alerts.
 - [detailTables.ts](detailTables.ts) — Detail panel table section builders for drives, cameras, ports, interfaces, and storage.
+- [deviceIcons.ts](deviceIcons.ts) — Font Awesome Free Solid v6 inline SVG catalog, XSS-safe DOM builder, WCAG contrast helper, and `resolveDeviceKind()` heuristics.
 - [gauges.ts](gauges.ts) — Signal bar, utilization, and temperature gauge SVG builders.
 - [historyView.ts](historyView.ts) — Historical metrics chart and table view renderer.
 - [index.ts](index.ts) — Standalone browser entrypoint wiring API polling and UI controls.
 - [layout.ts](layout.ts) — Deterministic hierarchical topology node layout calculator.
+- [layoutAnchors.ts](layoutAnchors.ts) — WAN uplink and external/public host anchor placement helpers.
+- [metricThresholds.ts](metricThresholds.ts) — Shared metric thresholds, severity colors, and fan evaluation helpers.
 - [nodeAlerts.ts](nodeAlerts.ts) — Threshold-based alert evaluation for topology nodes.
 - [nodeGeometry.ts](nodeGeometry.ts) — Node bounding box sizing and semantic border color helpers.
+- [nodeTitle.ts](nodeTitle.ts) — Node title resolution and line-wrapping helpers for SVG topology cards.
 - [plugin.ts](plugin.ts) — Embeddable plugin entrypoint exported via `snmp-bridge/plugin`.
 - [renderer.ts](renderer.ts) — Topology SVG canvas coordinator, status bar, and tooltip rendering.
 - [rendererCards.ts](rendererCards.ts) — SVG node card, gauge bar, alert badge, and host-expand pill rendering helpers.

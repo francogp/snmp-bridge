@@ -2,7 +2,9 @@
  * Node bounding box sizing and semantic border color helpers for the SVG topology UI.
  */
 import type { TopologyNode } from '../shared/types.ts';
+import { iconStripeWidth } from './deviceIcons.ts';
 import { nodeGauges } from './gauges.ts';
+import { resolveNodeTitleText, titleLineHeight, wrapNodeTitle } from './nodeTitle.ts';
 
 const CAM_W = 102;
 const CAM_H = 36;
@@ -17,73 +19,27 @@ const INFRA_W = 162;
 const INFRA_H = 52;
 const DEFAULT_W = 146;
 const DEFAULT_H = 46;
+const VENDOR_LINE_H = 11;
 
-export const STD_TITLE_MAX_CHARS = 21;
-export const CAM_TITLE_MAX_CHARS = 16;
-export const STD_TITLE_LINE_H = 12;
-export const CAM_TITLE_LINE_H = 10;
-
-export function titleLineHeight(isCam: boolean): number {
-  return isCam ? CAM_TITLE_LINE_H : STD_TITLE_LINE_H;
-}
-
-export function resolveNodeTitleText(node: TopologyNode): string {
-  const rawTitle = node.name.trim().length > 0 ? node.name.trim() : node.id.trim();
-  if (rawTitle.length === 0) {
-    throw new Error('Topology node is missing required identifier');
-  }
-  return rawTitle;
-}
-
-export function wrapNodeTitle(rawTitle: string, isCam: boolean): string[] {
-  const maxChars = isCam ? CAM_TITLE_MAX_CHARS : STD_TITLE_MAX_CHARS;
-  const cleaned = rawTitle.trim();
-  if (!cleaned) return [''];
-  const tokens = cleaned.split(/\s+/);
-  const lines: string[] = [];
-  let current = '';
-
-  const pushChunked = (token: string): void => {
-    for (let i = 0; i < token.length; i += maxChars) {
-      lines.push(token.slice(i, i + maxChars));
-    }
-  };
-
-  for (const token of tokens) {
-    if (!current) {
-      if (token.length <= maxChars) current = token;
-      else pushChunked(token);
-      continue;
-    }
-    const candidate = `${current} ${token}`;
-    if (candidate.length <= maxChars) {
-      current = candidate;
-    } else {
-      lines.push(current);
-      if (token.length <= maxChars) current = token;
-      else {
-        pushChunked(token);
-        current = '';
-      }
-    }
-  }
-  if (current) lines.push(current);
-  return lines;
+function hasVendorLine(node: TopologyNode): boolean {
+  return node.type !== 'wan' && typeof node.vendor === 'string' && node.vendor.trim().length > 0;
 }
 
 export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: number } {
   const isCam = node.type === 'camera';
   const titleLines = wrapNodeTitle(resolveNodeTitleText(node), isCam);
   const extraH = Math.max(0, titleLines.length - 1) * titleLineHeight(isCam);
+  const vendorH = hasVendorLine(node) && !(isCam && node.status !== 'up') ? VENDOR_LINE_H : 0;
 
-  if (isCam) return { w: CAM_W, h: CAM_H + extraH };
-  if (node.type === 'wan') return { w: WAN_W, h: WAN_H + extraH };
+  const stripeW = iconStripeWidth(node);
+  if (isCam) return { w: CAM_W + stripeW, h: CAM_H + extraH + vendorH };
+  if (node.type === 'wan') return { w: WAN_W + stripeW, h: WAN_H + extraH };
   const gauges = nodeGauges(node);
   if (gauges.length > 0) {
     const hasWideVal = gauges.some((g) => g.text.length >= WIDE_TEXT_LEN);
     return {
-      w: hasWideVal ? GAUGE_WIDE_W : GAUGE_STD_W,
-      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH
+      w: (hasWideVal ? GAUGE_WIDE_W : GAUGE_STD_W) + stripeW,
+      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH
     };
   }
   if (
@@ -92,9 +48,9 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
     node.type === 'ap' ||
     node.type === 'nvr'
   ) {
-    return { w: INFRA_W, h: INFRA_H + extraH };
+    return { w: INFRA_W + stripeW, h: INFRA_H + extraH + vendorH };
   }
-  return { w: DEFAULT_W, h: DEFAULT_H + extraH };
+  return { w: DEFAULT_W + stripeW, h: DEFAULT_H + extraH + vendorH };
 }
 
 export function nodeColor(node: TopologyNode): string {

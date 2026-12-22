@@ -49,5 +49,14 @@ jobs:
       - run: npm test
       - run: npm run auditor:full
         continue-on-error: true
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
       - name: Docker build verification
-        run: docker build -t snmp-bridge:migracion-ci .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: false
+          tags: snmp-bridge:migracion-ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

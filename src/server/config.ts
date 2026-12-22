@@ -27,6 +27,9 @@ const DEFAULT_SNMP_TIMEOUT = 5;
 const DEFAULT_SNMP_RETRIES = 1;
 const DEFAULT_BULK_MAX_REP = 15;
 const DEFAULT_RETENTION_DAYS = 7;
+const DEFAULT_OFFLINE_RETENTION_HOURS = 72;
+const DEFAULT_DB_CLEANUP_HOUR = 0;
+const MAX_CLEANUP_HOUR = 23;
 const DEFAULT_DB_CLEANUP_INTERVAL = 3600;
 const DEFAULT_TPLINK_TIMEOUT = 10;
 const DEFAULT_TPLINK_BACKOFF = 120;
@@ -77,6 +80,8 @@ export interface Settings {
 
   readonly dbPath: string;
   readonly retentionDays: number;
+  readonly offlineRetentionHours: number;
+  readonly dbCleanupHour: number;
   readonly dbCleanupInterval: number;
 
   readonly routerEnabled: boolean;
@@ -374,6 +379,16 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
 
     dbPath: readStr(env, 'DB_PATH', '/app/data/metrics.db'),
     retentionDays: readInt(env, 'RETENTION_DAYS', DEFAULT_RETENTION_DAYS, 1),
+    offlineRetentionHours: readInt(
+      env,
+      'OFFLINE_RETENTION_HOURS',
+      DEFAULT_OFFLINE_RETENTION_HOURS,
+      0
+    ),
+    dbCleanupHour: Math.min(
+      MAX_CLEANUP_HOUR,
+      readInt(env, 'DB_CLEANUP_HOUR', DEFAULT_DB_CLEANUP_HOUR, 0)
+    ),
     dbCleanupInterval: readInt(env, 'DB_CLEANUP_INTERVAL_SECONDS', DEFAULT_DB_CLEANUP_INTERVAL, 60),
 
     routerEnabled,

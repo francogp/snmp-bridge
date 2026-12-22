@@ -1,0 +1,375 @@
+/**
+ * Permanent collapsible right-hand alerts sidebar (XSS-safe via textContent).
+ * Independent from the click-to-open node detail panel.
+ */
+import type { TopologyNode } from '../shared/types.ts';
+import { createFaIconSvg, FA_ALERT_ICONS, FA_UI_ICONS, type AlertIconKey } from './deviceIcons.ts';
+import {
+  ALERT_CATEGORY_META,
+  type AlertCategory,
+  getNodeAlerts,
+  type NodeAlert
+} from './nodeAlerts.ts';
+import { resolveNodeTitleText } from './nodeTitle.ts';
+import { renderStandaloneNodeCardSvg } from './rendererCards.ts';
+import { hEl } from './svgDom.ts';
+
+export interface AlertsPanelState {
+  readonly collapsed: boolean;
+  readonly filtersCollapsed: boolean;
+  readonly showCrit: boolean;
+  readonly showWarn: boolean;
+  readonly hiddenCategories: readonly AlertCategory[];
+}
+
+export interface AlertsPanelOptions {
+  readonly onSelectNode: (node: TopologyNode) => void;
+  readonly onCollapseChange?: (collapsed: boolean) => void;
+}
+
+export interface AlertsPanelHandle {
+  readonly element: HTMLElement;
+  readonly update: (nodes: readonly TopologyNode[]) => void;
+  readonly isCollapsed: () => boolean;
+  readonly destroy: () => void;
+}
+
+interface NodeAlertEntry {
+  readonly node: TopologyNode;
+  readonly title: string;
+  readonly alerts: readonly NodeAlert[];
+  readonly hasCrit: boolean;
+}
+
+const DEFAULT_STATE: AlertsPanelState = {
+  collapsed: false,
+  filtersCollapsed: true,
+  showCrit: true,
+  showWarn: true,
+  hiddenCategories: []
+};
+
+const TOGGLE_ICON_SIZE = 12;
+let filtersBodySeq = 0;
+
+function isValidCategory(value: unknown): value is AlertCategory {
+  return typeof value === 'string' && ALERT_CATEGORY_META.has(value as AlertCategory);
+}
+
+function loadState(storageKey: string): AlertsPanelState {
+  try {
+    const raw = globalThis.localStorage?.getItem(storageKey);
+    if (!raw) return DEFAULT_STATE;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_STATE;
+    const obj = parsed as Record<string, unknown>;
+    const hidden = Array.isArray(obj.hiddenCategories)
+      ? obj.hiddenCategories.filter(isValidCategory)
+      : [];
+    return {
+      collapsed: typeof obj.collapsed === 'boolean' ? obj.collapsed : false,
+      filtersCollapsed: typeof obj.filtersCollapsed === 'boolean' ? obj.filtersCollapsed : true,
+      showCrit: typeof obj.showCrit === 'boolean' ? obj.showCrit : true,
+      showWarn: typeof obj.showWarn === 'boolean' ? obj.showWarn : true,
+      hiddenCategories: hidden
+    };
+  } catch {
+    return DEFAULT_STATE;
+  }
+}
+
+function saveState(storageKey: string, state: AlertsPanelState): void {
+  try {
+    globalThis.localStorage?.setItem(storageKey, JSON.stringify(state));
+  } catch {
+    // Ignore quota/blocked storage
+  }
+}
+
+function collectEntries(nodes: readonly TopologyNode[]): {
+  entries: NodeAlertEntry[];
+  critNodes: number;
+  warnNodes: number;
+  categoryCounts: Map<AlertCategory, number>;
+} {
+  const entries: NodeAlertEntry[] = [];
+  const categoryCounts = new Map<AlertCategory, number>();
+  let critNodes = 0;
+  let warnNodes = 0;
+
+  for (const node of nodes) {
+    const alerts = getNodeAlerts(node);
+    if (alerts.length === 0) continue;
+    const hasCrit = alerts.some((a) => a.level === 'crit');
+    if (hasCrit) critNodes += 1;
+    else warnNodes += 1;
+    for (const alert of alerts) {
+      categoryCounts.set(alert.category, (categoryCounts.get(alert.category) ?? 0) + 1);
+    }
+    entries.push({ node, title: resolveNodeTitleText(node), alerts, hasCrit });
+  }
+
+  entries.sort((a, b) => {
+    if (a.hasCrit !== b.hasCrit) return a.hasCrit ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+
+  return { entries, critNodes, warnNodes, categoryCounts };
+}
+
+function makeCheckboxChip(
+  className: string,
+  filterKey: string,
+  checked: boolean,
+  iconKey: AlertIconKey,
+  iconColor: string,
+  labelText: string,
+  onChange: (nextChecked: boolean) => void
+): HTMLLabelElement {
+  const label = hEl('label', className);
+  const input = globalThis.document.createElement('input');
+  input.type = 'checkbox';
+  input.dataset.filterKey = filterKey;
+  input.checked = checked;
+  input.addEventListener('change', () => onChange(input.checked));
+  const icon = createFaIconSvg(FA_ALERT_ICONS[iconKey], { size: 11, fill: iconColor });
+  label.append(input, icon, globalThis.document.createTextNode(` ${labelText}`));
+  return label;
+}
+
+export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions): AlertsPanelHandle {
+  const storageKey = `snmp-bridge:alerts-panel:${baseUrl}`;
+  let state: AlertsPanelState = loadState(storageKey);
+  let lastNodes: readonly TopologyNode[] = [];
+
+  const panel = hEl('aside', 'sb-alerts-panel');
+  panel.setAttribute('aria-label', 'Alertas activas');
+
+  const collapsedTab = hEl('button', 'sb-alerts-tab');
+  collapsedTab.type = 'button';
+  collapsedTab.setAttribute('aria-label', 'Mostrar panel de alertas');
+  collapsedTab.setAttribute('title', 'Mostrar alertas activas');
+
+  const inner = hEl('div', 'sb-alerts-inner');
+
+  const header = hEl('div', 'sb-alerts-head');
+  const headText = hEl('div', 'sb-alerts-head-text');
+  const titleEl = hEl('div', 'sb-alerts-title', 'Alertas (0)');
+  const countsEl = hEl('div', 'sb-alerts-counts');
+  headText.append(titleEl, countsEl);
+
+  const toggleBtn = hEl('button', 'sb-alerts-toggle');
+  toggleBtn.type = 'button';
+  toggleBtn.appendChild(createFaIconSvg(FA_UI_ICONS.caretRight, { size: TOGGLE_ICON_SIZE }));
+  toggleBtn.setAttribute('aria-label', 'Ocultar panel de alertas');
+  toggleBtn.setAttribute('title', 'Ocultar alertas');
+  header.append(headText, toggleBtn);
+
+  filtersBodySeq += 1;
+  const filtersBodyId = `sb-alerts-filters-body-${String(filtersBodySeq)}`;
+
+  const filtersWrap = hEl('div', 'sb-alerts-filters');
+  const filtersToggle = hEl('button', 'sb-alerts-filters-toggle');
+  filtersToggle.type = 'button';
+  filtersToggle.setAttribute('aria-controls', filtersBodyId);
+  const filtersToggleLabel = hEl('span', 'sb-alerts-filters-label');
+  filtersToggleLabel.append(
+    createFaIconSvg(FA_UI_ICONS.caretRight, { size: 10 }),
+    globalThis.document.createTextNode(' Filtros')
+  );
+  const filtersToggleMeta = hEl('span', 'sb-alerts-filters-meta');
+  filtersToggle.append(filtersToggleLabel, filtersToggleMeta);
+
+  const filtersBody = hEl('div', 'sb-alerts-filters-body');
+  filtersBody.id = filtersBodyId;
+  const severityRow = hEl('div', 'sb-alerts-filter-row');
+  const categoryRow = hEl('div', 'sb-alerts-filter-row sb-alerts-cat-row');
+  filtersBody.append(severityRow, categoryRow);
+  filtersWrap.append(filtersToggle, filtersBody);
+
+  const listEl = hEl('div', 'sb-alerts-list');
+  inner.append(header, filtersWrap, listEl);
+  panel.append(collapsedTab, inner);
+
+  const persistAndRender = (next: AlertsPanelState): void => {
+    const collapsedChanged = next.collapsed !== state.collapsed;
+    state = next;
+    saveState(storageKey, state);
+    applyCollapsedUi();
+    render();
+    if (collapsedChanged) options.onCollapseChange?.(state.collapsed);
+  };
+
+  const applyCollapsedUi = (): void => {
+    panel.classList.toggle('sb-collapsed', state.collapsed);
+    toggleBtn.setAttribute('aria-expanded', state.collapsed ? 'false' : 'true');
+    collapsedTab.setAttribute('aria-expanded', state.collapsed ? 'false' : 'true');
+    filtersBody.classList.toggle('sb-hidden', state.filtersCollapsed);
+    filtersToggle.setAttribute('aria-expanded', state.filtersCollapsed ? 'false' : 'true');
+    filtersToggleLabel.textContent = '';
+    filtersToggleLabel.append(
+      createFaIconSvg(state.filtersCollapsed ? FA_UI_ICONS.caretRight : FA_UI_ICONS.caretDown, {
+        size: 10
+      }),
+      globalThis.document.createTextNode(' Filtros')
+    );
+  };
+
+  const render = (): void => {
+    const active = globalThis.document.activeElement;
+    const focusedKey =
+      active instanceof globalThis.HTMLInputElement && panel.contains(active)
+        ? active.dataset.filterKey
+        : undefined;
+
+    const { entries, critNodes, warnNodes, categoryCounts } = collectEntries(lastNodes);
+    const totalNodes = entries.length;
+    const hiddenSet = new Set<AlertCategory>(state.hiddenCategories);
+
+    titleEl.textContent = `Alertas (${String(totalNodes)})`;
+    countsEl.textContent = '';
+    countsEl.append(
+      createFaIconSvg(FA_ALERT_ICONS.crit, { size: 11, fill: '#ef4444' }),
+      globalThis.document.createTextNode(` ${String(critNodes)} · `),
+      createFaIconSvg(FA_ALERT_ICONS.warn, { size: 11, fill: '#f59e0b' }),
+      globalThis.document.createTextNode(` ${String(warnNodes)}`)
+    );
+
+    collapsedTab.textContent = '';
+    collapsedTab.append(
+      createFaIconSvg(FA_ALERT_ICONS.warn, { size: 12 }),
+      globalThis.document.createTextNode(` ${String(totalNodes)}`)
+    );
+    collapsedTab.classList.toggle('sb-crit', critNodes > 0);
+    collapsedTab.classList.toggle('sb-warn', critNodes === 0 && warnNodes > 0);
+
+    severityRow.textContent = '';
+    severityRow.append(
+      makeCheckboxChip(
+        'sb-alert-chk sb-alert-chk-crit',
+        'sev:crit',
+        state.showCrit,
+        'crit',
+        '#ef4444',
+        `Críticos (${String(critNodes)})`,
+        (checked) => {
+          persistAndRender({ ...state, showCrit: checked });
+        }
+      ),
+      makeCheckboxChip(
+        'sb-alert-chk sb-alert-chk-warn',
+        'sev:warn',
+        state.showWarn,
+        'warn',
+        '#f59e0b',
+        `Advertencias (${String(warnNodes)})`,
+        (checked) => {
+          persistAndRender({ ...state, showWarn: checked });
+        }
+      )
+    );
+
+    categoryRow.textContent = '';
+    for (const [cat, meta] of ALERT_CATEGORY_META) {
+      const count = categoryCounts.get(cat) ?? 0;
+      const checked = !hiddenSet.has(cat);
+      const cls =
+        count === 0
+          ? 'sb-alert-chk sb-alert-chk-cat sb-alert-chk-empty'
+          : 'sb-alert-chk sb-alert-chk-cat';
+      categoryRow.appendChild(
+        makeCheckboxChip(
+          cls,
+          `cat:${cat}`,
+          checked,
+          meta.icon,
+          'currentColor',
+          `${meta.label} (${String(count)})`,
+          (isChecked) => {
+            const nextHidden = new Set(state.hiddenCategories);
+            if (isChecked) nextHidden.delete(cat);
+            else nextHidden.add(cat);
+            persistAndRender({ ...state, hiddenCategories: [...nextHidden] });
+          }
+        )
+      );
+    }
+
+    if (focusedKey) {
+      const nextFocus = filtersWrap.querySelector<HTMLInputElement>(
+        `input[data-filter-key="${focusedKey}"]`
+      );
+      nextFocus?.focus();
+    }
+
+    listEl.textContent = '';
+    let visibleCount = 0;
+    for (const entry of entries) {
+      const visibleAlerts = entry.alerts.filter((alert) => {
+        if (alert.level === 'crit' && !state.showCrit) return false;
+        if (alert.level === 'warn' && !state.showWarn) return false;
+        if (hiddenSet.has(alert.category)) return false;
+        return true;
+      });
+      if (visibleAlerts.length === 0) continue;
+      visibleCount += 1;
+
+      const itemLevel = visibleAlerts.some((a) => a.level === 'crit') ? 'crit' : 'warn';
+      const title = resolveNodeTitleText(entry.node);
+      const summary = visibleAlerts.map((a) => a.label).join(' · ');
+      const btn = hEl('button', `sb-alert-item sb-alert-${itemLevel}`);
+      btn.type = 'button';
+      btn.setAttribute('aria-label', `${title}: ${summary}`);
+      btn.title = `${title} — ${summary}`;
+      btn.addEventListener('click', () => options.onSelectNode(entry.node));
+      btn.appendChild(renderStandaloneNodeCardSvg(entry.node));
+      listEl.appendChild(btn);
+    }
+
+    if (visibleCount === 0) {
+      const emptyMsg =
+        totalNodes === 0
+          ? 'Sin alertas activas.'
+          : `Ninguna alerta coincide con los filtros (${String(totalNodes)} oculta(s) por filtros).`;
+      listEl.appendChild(hEl('div', 'sb-alerts-empty', emptyMsg));
+    }
+
+    const totalChipCount = ALERT_CATEGORY_META.size + 2;
+    const activeChipCount =
+      (state.showCrit ? 1 : 0) +
+      (state.showWarn ? 1 : 0) +
+      (ALERT_CATEGORY_META.size - hiddenSet.size);
+    const hasHiddenByFilter = totalNodes > 0 && visibleCount < totalNodes;
+    filtersToggleMeta.classList.toggle('sb-filtered', hasHiddenByFilter);
+    filtersToggleMeta.textContent = hasHiddenByFilter
+      ? `${String(visibleCount)}/${String(totalNodes)} visibles`
+      : `${String(activeChipCount)}/${String(totalChipCount)}`;
+  };
+
+  const onCollapse = (): void => persistAndRender({ ...state, collapsed: true });
+  const onExpand = (): void => persistAndRender({ ...state, collapsed: false });
+  const onToggleFilters = (): void =>
+    persistAndRender({ ...state, filtersCollapsed: !state.filtersCollapsed });
+  toggleBtn.addEventListener('click', onCollapse);
+  collapsedTab.addEventListener('click', onExpand);
+  filtersToggle.addEventListener('click', onToggleFilters);
+
+  applyCollapsedUi();
+  render();
+  options.onCollapseChange?.(state.collapsed);
+
+  return {
+    element: panel,
+    update: (nodes) => {
+      lastNodes = nodes;
+      render();
+    },
+    isCollapsed: () => state.collapsed,
+    destroy: () => {
+      toggleBtn.removeEventListener('click', onCollapse);
+      collapsedTab.removeEventListener('click', onExpand);
+      filtersToggle.removeEventListener('click', onToggleFilters);
+      panel.remove();
+    }
+  };
+}

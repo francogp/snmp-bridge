@@ -2,6 +2,8 @@
  * Shared domain types for snmp-bridge server, standalone UI, and IPDiff plugin.
  */
 
+import type { DeviceKind } from './deviceKinds.ts';
+
 export type NodeStatus = 'up' | 'down' | 'stale' | 'arp';
 export type NodeZone = 'lan' | 'public';
 export type WifiBand = '2.4G' | '5G' | '6G' | 'wired' | 'backhaul' | 'unknown';
@@ -115,6 +117,7 @@ export interface BaseTopologyNode {
   readonly all_ips?: readonly string[];
   readonly mac?: string | null;
   readonly vendor?: string | null;
+  readonly icon_kind?: DeviceKind | null;
   readonly status?: NodeStatus;
   readonly source?: string;
   readonly zone?: NodeZone;
@@ -136,6 +139,8 @@ export interface BaseTopologyNode {
   readonly hdd?: HddSummary;
   readonly storage?: readonly StorageVolume[];
   readonly storage_used_pct?: number | null;
+  readonly critical?: boolean;
+  readonly ignore_alerts?: boolean;
 }
 
 export interface WanNode extends BaseTopologyNode {
@@ -243,11 +248,18 @@ export interface CollectorStatus {
   readonly error?: string | null;
 }
 
+export interface DiscoveryProgress {
+  readonly active: boolean;
+  readonly done: number;
+  readonly total: number;
+}
+
 export interface CollectorsMap {
   readonly router?: CollectorStatus;
   readonly switch?: CollectorStatus;
   readonly wifi?: CollectorStatus;
   readonly nvr?: CollectorStatus;
+  readonly discovery?: DiscoveryProgress;
 }
 
 export interface TopologyPayload {

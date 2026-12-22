@@ -2,18 +2,24 @@
  * Embeddable IPDiff plugin entrypoint (SSR-safe; zero window/document access at module eval time).
  * Host applications should import the stylesheet explicitly: `import 'snmp-bridge/plugin.css'`.
  */
+import type { DeviceKind } from '../shared/deviceKinds.ts';
 import type {
   HistoryPayload,
+  TopologyLink,
   TopologyNode,
   TopologyPayload,
   TopologyPrefs
 } from '../shared/types.ts';
-import { renderDetailPanel } from './detailPanel.ts';
+import { createAlertsPanel } from './alertsPanel.ts';
+import { isDetailAliasEditing, renderDetailPanel } from './detailPanel.ts';
+import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
 import {
   listHistorySwitches,
   renderHistoryCharts,
   renderNodeHistoryCharts
 } from './historyView.ts';
+import type { NodePosition } from './layout.ts';
+import { nodeSize } from './nodeGeometry.ts';
 import { renderStatusBar, renderTopologySvg, showTooltip } from './renderer.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
@@ -76,12 +82,25 @@ export function mountTopologyWidget(
   const header = hEl('header', 'sb-header');
   const headerLeft = hEl('div', 'sb-header-left');
 
-  const refreshBtn = hEl('button', 'sb-btn', '↻ Refrescar');
+  const BTN_ICON_SIZE = 12;
+  const setRefreshBtnIdle = (btn: HTMLButtonElement): void => {
+    btn.textContent = '';
+    btn.append(
+      createFaIconSvg(FA_UI_ICONS.refresh, { size: BTN_ICON_SIZE }),
+      globalThis.document.createTextNode(' Refrescar')
+    );
+  };
+  const refreshBtn = hEl('button', 'sb-btn');
   refreshBtn.id = 'sb-btn-refresh';
   refreshBtn.type = 'button';
-  const fitBtn = hEl('button', 'sb-btn', '⌖ Centrar todo');
+  setRefreshBtnIdle(refreshBtn);
+  const fitBtn = hEl('button', 'sb-btn');
   fitBtn.id = 'sb-btn-fit';
   fitBtn.type = 'button';
+  fitBtn.append(
+    createFaIconSvg(FA_UI_ICONS.crosshairs, { size: BTN_ICON_SIZE }),
+    globalThis.document.createTextNode(' Centrar todo')
+  );
   const titleWrap = hEl(
     'div',
     'sb-title-wrap',
@@ -148,7 +167,188 @@ export function mountTopologyWidget(
   const detailPanel = hEl('aside', 'sb-detail-panel');
   detailPanel.setAttribute('aria-label', 'Detalle del nodo');
 
-  main.append(topoView, histView, tooltip, detailPanel);
+  const syncAlertsLayout = (collapsed: boolean): void => {
+    main.classList.toggle('sb-alerts-open', !collapsed);
+    main.classList.toggle('sb-alerts-collapsed', collapsed);
+  };
+
+  let lastPositions = new Map<string, NodePosition>();
+  let lastIncomingLink = new Map<string, TopologyLink>();
+
+  const showTopoTab = (): void => {
+    tabTopo.classList.add('sb-active');
+    tabHist.classList.remove('sb-active');
+    tabTopo.setAttribute('aria-pressed', 'true');
+    tabHist.setAttribute('aria-pressed', 'false');
+    topoView.style.display = 'block';
+    histView.style.display = 'none';
+  };
+
+  const expandAncestors = (nodeId: string, data: TopologyPayload): void => {
+    const parentByTarget = new Map<string, string>();
+    for (const l of data.links ?? []) parentByTarget.set(l.target, l.source);
+    let cur: string | undefined = nodeId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const parent = parentByTarget.get(cur);
+      if (parent) expandedParents.add(parent);
+      cur = parent;
+    }
+  };
+
+  const closeDetailPanel = (): void => {
+    const hadSelection = selectedNodeId !== null;
+    selectedNodeId = null;
+    detailPanel.style.display = 'none';
+    main.classList.remove('sb-detail-open');
+    if (hadSelection && lastData) renderGraph(lastData);
+  };
+
+  let detailMutationInFlight = false;
+  let fastScanTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleFastScanPoll = (data: TopologyPayload): void => {
+    if (fastScanTimer !== null) {
+      clearTimeout(fastScanTimer);
+      fastScanTimer = null;
+    }
+    const disc = data.collectors?.discovery;
+    if (disc?.active && !destroyed) {
+      const SCAN_POLL_MS = 2500;
+      fastScanTimer = setTimeout(() => {
+        fastScanTimer = null;
+        void fetchTopology();
+      }, SCAN_POLL_MS);
+    }
+  };
+
+  const runNodeMutation = async (
+    nodeId: string,
+    path: string,
+    payload: Record<string, unknown>,
+    errorLabel: string,
+    removeIfMissing: boolean
+  ): Promise<boolean> => {
+    detailMutationInFlight = true;
+    try {
+      const res = await fetchFn(`${baseUrl}${path}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        reportError(new Error(`HTTP ${String(res.status)} ${errorLabel}`), res.status);
+        return false;
+      }
+      const etag = res.headers.get('ETag');
+      if (etag) lastEtag = etag;
+      const body = (await res.json()) as { topology?: TopologyPayload; etag?: string };
+      if (body.etag && !etag) lastEtag = body.etag;
+      if (body.topology && !destroyed) {
+        // Clear before renderGraph so the detail panel refreshes with confirmed server state
+        detailMutationInFlight = false;
+        const stillExists = body.topology.nodes.some((n) => n.id === nodeId);
+        if (removeIfMissing && !stillExists && selectedNodeId === nodeId) {
+          closeDetailPanel();
+        }
+        renderGraph(body.topology, selectedNodeId === nodeId);
+      }
+      return true;
+    } catch (err) {
+      reportError(err);
+      return false;
+    } finally {
+      detailMutationInFlight = false;
+    }
+  };
+
+  const toggleNodeCritical = async (nodeId: string, critical: boolean): Promise<boolean> =>
+    runNodeMutation(
+      nodeId,
+      '/topology/node-critical',
+      { id: nodeId, critical },
+      'updating node critical flag',
+      true
+    );
+
+  const saveNodeAlias = async (nodeId: string, alias: string | null): Promise<boolean> =>
+    runNodeMutation(
+      nodeId,
+      '/topology/node-alias',
+      { id: nodeId, alias },
+      'updating node custom name',
+      false
+    );
+
+  const toggleNodeIgnoreAlerts = async (nodeId: string, ignoreAlerts: boolean): Promise<boolean> =>
+    runNodeMutation(
+      nodeId,
+      '/topology/node-ignore-alerts',
+      { id: nodeId, ignore_alerts: ignoreAlerts },
+      'updating node ignore_alerts flag',
+      false
+    );
+
+  const saveNodeIconKind = async (nodeId: string, iconKind: DeviceKind | null): Promise<boolean> =>
+    runNodeMutation(
+      nodeId,
+      '/topology/icon-kind',
+      { id: nodeId, icon_kind: iconKind },
+      'updating node icon_kind',
+      false
+    );
+
+  const openDetailPanel = (node: TopologyNode, inc: TopologyLink | undefined): void => {
+    selectedNodeId = node.id;
+    main.classList.add('sb-detail-open');
+    if (lastData) {
+      renderGraph(lastData, true);
+    } else {
+      renderDetailPanel(
+        detailPanel,
+        node,
+        inc,
+        closeDetailPanel,
+        toggleNodeCritical,
+        saveNodeAlias,
+        toggleNodeIgnoreAlerts,
+        saveNodeIconKind
+      );
+      if (lastHistory) renderNodeHistoryCharts(detailPanel, node, lastHistory);
+    }
+    if (!lastHistory) void fetchHistory();
+  };
+
+  const focusNodeOnCanvas = (node: TopologyNode): void => {
+    if (topoView.style.display === 'none') showTopoTab();
+    let pos = lastPositions.get(node.id);
+    if (!pos && lastData) {
+      expandAncestors(node.id, lastData);
+      renderGraph(lastData);
+      pos = lastPositions.get(node.id);
+    }
+    if (!pos) return;
+    const size = nodeSize(node);
+    const cx = pos.x + size.w / 2;
+    const cy = pos.y + size.h / 2;
+    vb.x = cx - vb.w / 2;
+    vb.y = cy - vb.h / 2;
+    userMoved = true;
+    applyVbNow();
+    scheduleSaveVb();
+  };
+
+  const alertsPanel = createAlertsPanel(baseUrl, {
+    onSelectNode: (node) => {
+      openDetailPanel(node, lastIncomingLink.get(node.id));
+      focusNodeOnCanvas(node);
+      options.onNodeSelect?.(node);
+    },
+    onCollapseChange: syncAlertsLayout
+  });
+
+  main.append(topoView, histView, tooltip, detailPanel, alertsPanel.element);
   root.append(header, main);
   container.textContent = '';
   container.appendChild(root);
@@ -163,6 +363,7 @@ export function mountTopologyWidget(
   const DEFAULT_VB_W = 1320;
   const DEFAULT_VB_H = 760;
   const VB_SAVE_DEBOUNCE_MS = 150;
+  const HIST_FILTER_DEBOUNCE_MS = 120;
   const vbStorageKey = `snmp-bridge:camera-vb:${baseUrl}`;
 
   const loadSavedVb = (): { x: number; y: number; w: number; h: number } | null => {
@@ -220,33 +421,57 @@ export function mountTopologyWidget(
   const savedVb = loadSavedVb();
   let userMoved = savedVb !== null;
   let vb = savedVb ?? { x: DEFAULT_VB_X, y: 0, w: DEFAULT_VB_W, h: DEFAULT_VB_H };
-  let dragging: { id: number; x: number; y: number; vbX: number; vbY: number } | null = null;
+  let lastBounds: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
+  let lastNodeById = new Map<string, TopologyNode>();
+  let dragging: {
+    id: number;
+    x: number;
+    y: number;
+    vbX: number;
+    vbY: number;
+    rect: DOMRect;
+  } | null = null;
   let dragStart: { x: number; y: number } | null = null;
   let destroyed = false;
+  let vbRafId: number | null = null;
 
-  const applyVb = (): void => {
+  const applyVbNow = (): void => {
+    if (vbRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(vbRafId);
+    }
+    vbRafId = null;
     svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
   };
-  applyVb();
+  const applyVb = (): void => {
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      if (vbRafId === null) {
+        vbRafId = globalThis.requestAnimationFrame(applyVbNow);
+      }
+      return;
+    }
+    applyVbNow();
+  };
+  applyVbNow();
 
-  const renderGraph = (data: TopologyPayload): void => {
+  const applyBounds = (b: { minX: number; minY: number; maxX: number; maxY: number }): void => {
+    vb = { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
+    applyVbNow();
+  };
+
+  const renderGraph = (data: TopologyPayload, forceDetailRefresh = false): void => {
     tooltip.style.display = 'none';
     lastData = data;
     renderStatusBar(statusBar, data.collectors);
-    const { nodeById, incomingLink } = renderTopologySvg(svg, data, {
+    scheduleFastScanPoll(data);
+    const { nodeById, incomingLink, positions } = renderTopologySvg(svg, data, {
       expandedParents,
       expandAllHosts,
+      selectedNodeId,
       isDragging: () => dragging !== null,
       shouldSelect: (cx, cy) =>
         dragStart !== null && Math.hypot(cx - dragStart.x, cy - dragStart.y) < 5,
       onSelectNode: (node, inc) => {
-        selectedNodeId = node.id;
-        renderDetailPanel(detailPanel, node, inc, () => {
-          selectedNodeId = null;
-          detailPanel.style.display = 'none';
-        });
-        if (lastHistory) renderNodeHistoryCharts(detailPanel, node, lastHistory);
-        else void fetchHistory();
+        openDetailPanel(node, inc);
         options.onNodeSelect?.(node);
       },
       onToggleExpand: (nodeId) => {
@@ -259,19 +484,28 @@ export function mountTopologyWidget(
         tooltip.style.display = 'none';
       },
       onFitBounds: (b) => {
-        if (!userMoved) {
-          vb = { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
-          applyVb();
-        }
+        lastBounds = b;
+        if (!userMoved) applyBounds(b);
       }
     });
-    if (selectedNodeId) {
+    lastNodeById = nodeById;
+    lastIncomingLink = incomingLink;
+    lastPositions = positions;
+    alertsPanel.update(data.nodes ?? []);
+    const editingAlias = !forceDetailRefresh && isDetailAliasEditing(detailPanel);
+    if (selectedNodeId && !detailMutationInFlight && !editingAlias) {
       const sel = nodeById.get(selectedNodeId);
       if (sel) {
-        renderDetailPanel(detailPanel, sel, incomingLink.get(selectedNodeId), () => {
-          selectedNodeId = null;
-          detailPanel.style.display = 'none';
-        });
+        renderDetailPanel(
+          detailPanel,
+          sel,
+          incomingLink.get(selectedNodeId),
+          closeDetailPanel,
+          toggleNodeCritical,
+          saveNodeAlias,
+          toggleNodeIgnoreAlerts,
+          saveNodeIconKind
+        );
         if (lastHistory) renderNodeHistoryCharts(detailPanel, sel, lastHistory);
       }
     }
@@ -280,6 +514,10 @@ export function mountTopologyWidget(
   const fitAll = (): void => {
     clearSavedVb();
     userMoved = false;
+    if (lastBounds) {
+      applyBounds(lastBounds);
+      return;
+    }
     if (lastData) renderGraph(lastData);
   };
 
@@ -330,8 +568,8 @@ export function mountTopologyWidget(
         histSwitchSelect.value = prevSw;
       }
       renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value);
-      if (selectedNodeId && lastData) {
-        const sel = lastData.nodes.find((n) => n.id === selectedNodeId);
+      if (selectedNodeId) {
+        const sel = lastNodeById.get(selectedNodeId);
         if (sel) renderNodeHistoryCharts(detailPanel, sel, data);
       }
     } catch (err) {
@@ -339,12 +577,37 @@ export function mountTopologyWidget(
     }
   };
 
-  histFilter.addEventListener('input', () => {
-    if (lastHistory) {
-      renderHistoryCharts(charts, lastHistory, histFilter.value, histSwitchSelect.value);
-    }
+  const cleanups: Array<() => void> = [];
+  const bind = <K extends keyof HTMLElementEventMap>(
+    el: HTMLElement,
+    type: K,
+    handler: (ev: HTMLElementEventMap[K]) => void,
+    opts?: AddEventListenerOptions
+  ): void => {
+    el.addEventListener(type, handler, opts);
+    cleanups.push(() => el.removeEventListener(type, handler, opts));
+  };
+  const bindSvg = <K extends keyof SVGElementEventMap>(
+    el: SVGSVGElement,
+    type: K,
+    handler: (ev: SVGElementEventMap[K]) => void,
+    opts?: AddEventListenerOptions
+  ): void => {
+    el.addEventListener(type, handler, opts);
+    cleanups.push(() => el.removeEventListener(type, handler, opts));
+  };
+
+  let histFilterTimer: ReturnType<typeof setTimeout> | null = null;
+  bind(histFilter, 'input', () => {
+    if (histFilterTimer !== null) clearTimeout(histFilterTimer);
+    histFilterTimer = setTimeout(() => {
+      histFilterTimer = null;
+      if (lastHistory) {
+        renderHistoryCharts(charts, lastHistory, histFilter.value, histSwitchSelect.value);
+      }
+    }, HIST_FILTER_DEBOUNCE_MS);
   });
-  histSwitchSelect.addEventListener('change', () => {
+  bind(histSwitchSelect, 'change', () => {
     if (lastHistory) {
       renderHistoryCharts(charts, lastHistory, histFilter.value, histSwitchSelect.value);
     }
@@ -362,40 +625,44 @@ export function mountTopologyWidget(
     }
   };
 
-  const listeners = new AbortController();
-  const { signal } = listeners;
-
   let capturedPointerId: number | null = null;
-  svg.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (e.target instanceof Element && e.target.closest('[data-no-pan]')) return;
-      dragging = { id: e.pointerId, x: e.clientX, y: e.clientY, vbX: vb.x, vbY: vb.y };
+  bindSvg(svg, 'pointerdown', (e) => {
+    if (e.target instanceof Element && e.target.closest('[data-no-pan]')) return;
+    if (e.button === 0) {
       dragStart = { x: e.clientX, y: e.clientY };
-    },
-    { signal }
-  );
-  svg.addEventListener(
-    'pointermove',
-    (e) => {
-      if (!dragging || e.pointerId !== dragging.id) return;
-      if (
-        capturedPointerId === null &&
-        Math.hypot(e.clientX - dragging.x, e.clientY - dragging.y) >= 5
-      ) {
-        svg.setPointerCapture?.(e.pointerId);
-        capturedPointerId = e.pointerId;
-      }
-      const rect = svg.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      vb.x = dragging.vbX - ((e.clientX - dragging.x) / rect.width) * vb.w;
-      vb.y = dragging.vbY - ((e.clientY - dragging.y) / rect.height) * vb.h;
-      userMoved = true;
-      applyVb();
-      scheduleSaveVb();
-    },
-    { signal }
-  );
+      return;
+    }
+    if (e.button !== 1) return;
+    e.preventDefault();
+    dragging = {
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      vbX: vb.x,
+      vbY: vb.y,
+      rect: svg.getBoundingClientRect()
+    };
+  });
+  bindSvg(svg, 'auxclick', (e) => {
+    if (e.button === 1) e.preventDefault();
+  });
+  bindSvg(svg, 'pointermove', (e) => {
+    if (!dragging || e.pointerId !== dragging.id) return;
+    if (
+      capturedPointerId === null &&
+      Math.hypot(e.clientX - dragging.x, e.clientY - dragging.y) >= 5
+    ) {
+      svg.setPointerCapture?.(e.pointerId);
+      capturedPointerId = e.pointerId;
+    }
+    const { rect } = dragging;
+    if (rect.width <= 0 || rect.height <= 0) return;
+    vb.x = dragging.vbX - ((e.clientX - dragging.x) / rect.width) * vb.w;
+    vb.y = dragging.vbY - ((e.clientY - dragging.y) / rect.height) * vb.h;
+    userMoved = true;
+    applyVb();
+    scheduleSaveVb();
+  });
   const endDrag = (e: PointerEvent): void => {
     if (dragging && e.pointerId === dragging.id) {
       if (capturedPointerId === e.pointerId) {
@@ -405,9 +672,18 @@ export function mountTopologyWidget(
       dragging = null;
     }
   };
-  svg.addEventListener('pointerup', endDrag, { signal });
-  svg.addEventListener('pointercancel', endDrag, { signal });
-  svg.addEventListener(
+  bindSvg(svg, 'pointerup', endDrag);
+  bindSvg(svg, 'pointercancel', endDrag);
+  bindSvg(svg, 'click', (e) => {
+    if (!selectedNodeId) return;
+    if (e.target !== svg) return;
+    if (dragStart !== null && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) >= 5) {
+      return;
+    }
+    closeDetailPanel();
+  });
+  bindSvg(
+    svg,
     'wheel',
     (e) => {
       e.preventDefault();
@@ -425,95 +701,67 @@ export function mountTopologyWidget(
       applyVb();
       scheduleSaveVb();
     },
-    { passive: false, signal }
+    { passive: false }
   );
 
-  tabTopo.addEventListener(
-    'click',
-    () => {
-      tabTopo.classList.add('sb-active');
-      tabHist.classList.remove('sb-active');
-      tabTopo.setAttribute('aria-pressed', 'true');
-      tabHist.setAttribute('aria-pressed', 'false');
-      topoView.style.display = 'block';
-      histView.style.display = 'none';
-    },
-    { signal }
-  );
-  tabHist.addEventListener(
-    'click',
-    () => {
-      tabHist.classList.add('sb-active');
-      tabTopo.classList.remove('sb-active');
-      tabHist.setAttribute('aria-pressed', 'true');
-      tabTopo.setAttribute('aria-pressed', 'false');
-      topoView.style.display = 'none';
-      histView.style.display = 'block';
-      void fetchHistory();
-    },
-    { signal }
-  );
+  bind(tabTopo, 'click', showTopoTab);
+  bind(tabHist, 'click', () => {
+    tabHist.classList.add('sb-active');
+    tabTopo.classList.remove('sb-active');
+    tabHist.setAttribute('aria-pressed', 'true');
+    tabTopo.setAttribute('aria-pressed', 'false');
+    topoView.style.display = 'none';
+    histView.style.display = 'block';
+    void fetchHistory();
+  });
 
-  fitBtn.addEventListener(
-    'click',
-    () => {
-      if (topoView.style.display === 'none') tabTopo.click();
-      fitAll();
-    },
-    { signal }
-  );
+  bind(fitBtn, 'click', () => {
+    if (topoView.style.display === 'none') tabTopo.click();
+    fitAll();
+  });
 
-  expandChk.addEventListener(
-    'change',
-    () => {
-      expandAllHosts = expandChk.checked;
-      if (lastData) renderGraph(lastData);
-      void fetchFn(`${baseUrl}/topology/prefs`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ expand_all_hosts: expandAllHosts })
-      }).catch((err: unknown) => {
-        console.warn('Failed to persist topology prefs:', err);
-      });
-    },
-    { signal }
-  );
+  bind(expandChk, 'change', () => {
+    expandAllHosts = expandChk.checked;
+    if (lastData) renderGraph(lastData);
+    void fetchFn(`${baseUrl}/topology/prefs`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expand_all_hosts: expandAllHosts })
+    }).catch((err: unknown) => {
+      console.warn('Failed to persist topology prefs:', err);
+    });
+  });
 
-  refreshBtn.addEventListener(
-    'click',
-    () => {
-      void (async () => {
-        refreshBtn.disabled = true;
-        const orig = '↻ Refrescar';
-        refreshBtn.textContent = 'Refrescando…';
-        try {
-          const res = await fetchFn(`${baseUrl}/topology/refresh`, { method: 'POST' });
-          if (res.ok) {
-            const data = (await res.json()) as {
-              triggered?: boolean;
-              cooldown_seconds?: number;
-              topology?: TopologyPayload;
-            };
-            if (data.triggered) {
-              const etag = res.headers.get('ETag');
-              if (etag) lastEtag = etag;
-              if (data.topology) renderGraph(data.topology);
-            } else if (data.cooldown_seconds !== null && data.cooldown_seconds !== undefined) {
-              refreshBtn.textContent = `Espera ${data.cooldown_seconds}s`;
-              const COOLDOWN_NOTICE_MS = 1500;
-              await new Promise((r) => setTimeout(r, COOLDOWN_NOTICE_MS));
-            }
+  bind(refreshBtn, 'click', () => {
+    void (async () => {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = 'Refrescando…';
+      try {
+        const res = await fetchFn(`${baseUrl}/topology/refresh`, { method: 'POST' });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            triggered?: boolean;
+            cooldown_seconds?: number;
+            topology?: TopologyPayload;
+          };
+          if (data.triggered) {
+            const etag = res.headers.get('ETag');
+            if (etag) lastEtag = etag;
+            if (data.topology) renderGraph(data.topology);
+          } else if (data.cooldown_seconds !== null && data.cooldown_seconds !== undefined) {
+            refreshBtn.textContent = `Espera ${data.cooldown_seconds}s`;
+            const COOLDOWN_NOTICE_MS = 1500;
+            await new Promise((r) => setTimeout(r, COOLDOWN_NOTICE_MS));
           }
-        } catch (err) {
-          reportError(err);
-        } finally {
-          refreshBtn.textContent = orig;
-          refreshBtn.disabled = false;
         }
-      })();
-    },
-    { signal }
-  );
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setRefreshBtnIdle(refreshBtn);
+        refreshBtn.disabled = false;
+      }
+    })();
+  });
 
   const timer = setInterval(() => {
     void fetchTopology();
@@ -533,9 +781,20 @@ export function mountTopologyWidget(
         clearTimeout(vbSaveTimer);
         vbSaveTimer = null;
       }
-      listeners.abort();
-      svg.removeEventListener('pointerup', endDrag);
-      svg.removeEventListener('pointercancel', endDrag);
+      if (fastScanTimer !== null) {
+        clearTimeout(fastScanTimer);
+        fastScanTimer = null;
+      }
+      if (histFilterTimer !== null) {
+        clearTimeout(histFilterTimer);
+        histFilterTimer = null;
+      }
+      if (vbRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(vbRafId);
+        vbRafId = null;
+      }
+      alertsPanel.destroy();
+      for (const cleanup of cleanups) cleanup();
       clearInterval(timer);
       container.textContent = '';
     }

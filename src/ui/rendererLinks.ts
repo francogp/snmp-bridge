@@ -39,7 +39,7 @@ function resolveLinkStroke(link: TopologyLink): string {
   return '#52525b';
 }
 
-function buildLinkPath(
+export function buildLinkPath(
   a: NodePosition,
   b: NodePosition,
   srcNode: TopologyNode | undefined,

@@ -18,8 +18,8 @@ Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON 
 - **Left click**: open/update node side panel or toggle `+N hosts` / `− hosts` (routers, switches, hubs, and public/DMZ hosts always stay visible).
 - **Middle mouse drag** (desktop) / **touch drag** (mobile): pan canvas smoothly without accidental text selection or clicks.
 - **Mouse wheel**: zoom centered on cursor (`Shift`+wheel or trackpad `deltaX` pans horizontally).
-- **`⌖ Centrar todo`**: fit entire visible graph into the viewport.
-- **`↻ Refrescar`**: clears negative discovery cache, reloads `node_overrides`, re-probes `sysName`/`sysDescr` for all known devices, polls metrics/topology, and rebuilds the graph.
+- **`Centrar todo`**: fit entire visible graph into the viewport.
+- **`Refrescar`**: clears negative discovery cache, reloads `node_overrides`, re-probes `sysName`/`sysDescr` for all known devices, polls metrics/topology, and rebuilds the graph.
 
 ## Quick Start (GHCR + Docker Compose / Arcane)
 
@@ -28,7 +28,7 @@ Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON 
 ```yaml
 services:
   snmp-bridge:
-    image: ghcr.io/${GHCR_IMAGE:-francogp/snmp-bridge:latest}
+    image: ghcr.io/${GHCR_IMAGE:-francogp/snmp-bridge}:${GHCR_TAG:-latest}
     pull_policy: always
     container_name: snmp-bridge
     restart: unless-stopped
@@ -97,6 +97,10 @@ OUI_CACHE_TTL_DAYS=30
 OUI_SOURCE_URL=https://standards-oui.ieee.org/oui/oui.txt
 OUI_FETCH_TIMEOUT_SECONDS=15
 
+# Offline node retention & daily cleanup schedule
+OFFLINE_RETENTION_HOURS=72
+DB_CLEANUP_HOUR=0
+
 # SNMPv3 authPriv credentials (routers + Linux/QNAP hosts)
 ROUTER_ENABLED=true
 ROUTER_HOST=
@@ -125,6 +129,8 @@ python3 -m unittest discover -s tests -v
 # TypeScript / Node.js 26 build and verification:
 npm run build
 npm run test:coverage
+# Extended topology PBT, stateful MBT, metamorphic, and layout suites (PBT_RUNS=500):
+npm run test:matrix:deep
 # Playwright E2E parity (supports optional PARITY_MAIN_URL and PARITY_TS_URL):
 npm run test:e2e
 ```

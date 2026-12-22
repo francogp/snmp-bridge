@@ -5,8 +5,7 @@ const SECONDS_PER_DAY = 86_400;
 const SECONDS_PER_HOUR = 3600;
 const SECONDS_PER_MINUTE = 60;
 
-const PHYS_PORT_PREFIX_RE =
-  /^((?:Port|SFP\+?|ether|eth|gi|fa|te|wlan)\s*\d+)/i;
+const PHYS_PORT_PREFIX_RE = /^((?:Port|SFP\+?|ether|eth|gi|fa|te|wlan)\s*\d+)/i;
 
 export function shortPortLabel(label: string | null | undefined): string {
   if (!label) return '';
@@ -14,6 +13,10 @@ export function shortPortLabel(label: string | null | undefined): string {
   const m = PHYS_PORT_PREFIX_RE.exec(s);
   if (m?.[1]) return m[1].replaceAll(/\s+/g, '');
   return s.split(/\s+/)[0] ?? s;
+}
+
+export function numOrNull(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
 export function fmtUptime(sec: number | null | undefined): string {

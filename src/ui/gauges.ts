@@ -28,6 +28,30 @@ import {
 const MIN_GAUGE_PCT = 2;
 const MIN_ENV_PCT = 4;
 const MAX_PCT = 100;
+const QUEUES_STORAGE_PREFIX = 'sb_queues_collapsed:';
+export const MAX_ROUTER_QUEUE_ROWS = 4;
+export const QUEUES_HEADER_H = 18;
+export const QUEUES_ROW_H = 22;
+export const QUEUES_MIN_INNER_W = 224;
+
+export function isQueuesCollapsed(nodeId: string): boolean {
+  try {
+    return globalThis.localStorage?.getItem(`${QUEUES_STORAGE_PREFIX}${nodeId}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function toggleQueuesCollapsed(nodeId: string): boolean {
+  const next = !isQueuesCollapsed(nodeId);
+  try {
+    if (next) globalThis.localStorage?.setItem(`${QUEUES_STORAGE_PREFIX}${nodeId}`, '1');
+    else globalThis.localStorage?.removeItem(`${QUEUES_STORAGE_PREFIX}${nodeId}`);
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+  return next;
+}
 
 export interface GaugeEntry {
   readonly label: string;

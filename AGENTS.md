@@ -34,6 +34,8 @@ Architecture governance and directives for AI agents in this repository.
 - Use `.auditor/audit.config.ts` as the single source of truth; do not edit generated satellite configs manually.
 - Keep `src/shared/`, `src/server/`, and `src/ui/` decoupled with strict domain typing and zero silent fallbacks.
 - Follow RED-GREEN TDD (`/tdd`) for every bug fix and new feature/design before editing production code.
+- Always run local integration/test servers via Docker (follow `.agents/skills/snmp-bridge-dev-env/SKILL.md`): `net-snmp-tools` is bundled only in `Dockerfile`; on Windows Docker Desktop publish `127.0.0.1:8010:8010` with bridge `ALLOWED_CIDRS` instead of host networking.
+- Never commit skills shipped by `@francogp/auditor` (listed in `.agents/skills/.gitignore`); keep local git EOL set to `core.autocrlf=input` and `core.eol=lf`.
 
 ## Verification
 

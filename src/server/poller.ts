@@ -1,6 +1,8 @@
 /**
  * Core polling orchestrator, multi-device tree inference, and topology builder.
  */
+import { gzipSync } from 'node:zlib';
+
 import type { DeviceKind } from '../shared/deviceKinds.ts';
 import type {
   MeshAp,
@@ -14,6 +16,12 @@ import { buildCriticalSnapshot, hasCriticalSnapshotChanged } from './criticalNod
 import type { DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
 import { collectDhcpLeases, type DhcpLeaseEntry } from './dhcpClient.ts';
 import { collectNvr, type NvrPayload } from './nvrClient.ts';
+import {
+  buildUnpinnedOfflineEntry,
+  commitUnpinnedOfflineTransition,
+  type OfflineTrackerState,
+  syncOfflineTransitions
+} from './pollerOffline.ts';
 import {
   ageSec,
   collectAllSwitchPortLabels,
@@ -36,6 +44,7 @@ import type { LldpNeighbor } from './snmpTypes.ts';
 import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
 
 const FORCE_REFRESH_COOLDOWN_SEC = 10;
+const GZIP_LEVEL = 6;
 const MAX_SWEEP_HOSTS = 1024;
 const INITIAL_DISCOVERY_DELAY_MS = 2000;
 const MAX_EMPTY_TOPO_STREAK = 3;
@@ -100,6 +109,13 @@ export class BridgeState {
     links: []
   };
   public topologyEtag = '"init"';
+  public topologyJson: Buffer = Buffer.from('{"nodes":[],"links":[]}', 'utf8');
+  public topologyGzip: Buffer = gzipSync(this.topologyJson, { level: GZIP_LEVEL });
+  public historyVersion = 0;
+  private metricsInFlight: Promise<void> | null = null;
+  private topoInFlight: Promise<void> | null = null;
+  private wifiInFlight: Promise<void> | null = null;
+  private nvrInFlight: Promise<void> | null = null;
   private timers: NodeJS.Timeout[] = [];
   private lastRefreshMono = 0;
 
@@ -223,11 +239,12 @@ export class BridgeState {
 
   public async pollAllOnce(): Promise<void> {
     await this.seedConfiguredDevices();
+    const skipOpts = { skipRebuild: true };
     await Promise.allSettled([
-      this.collectMetricsOnce(),
-      this.collectTopoOnce(),
-      this.collectWifiOnce(),
-      this.collectNvrOnce(),
+      this.collectMetricsOnce(skipOpts),
+      this.collectTopoOnce(skipOpts),
+      this.collectWifiOnce(skipOpts),
+      this.collectNvrOnce(skipOpts),
       this.collectDhcpOnce()
     ]);
     await this.collectWinOnce();
@@ -411,7 +428,7 @@ export class BridgeState {
     nowTs: number,
     monoNow: number
   ): Promise<void> {
-    const m = await this.snmp.collectRouterMetrics(dev.ip);
+    const m = await this.snmp.collectRouterMetrics(dev.ip, dev.sys_descr);
     const interfaces = m.interfaces.map((it) => {
       const key = `${dev.id}:${it.name}`;
       const [rx, tx] = computeRate(
@@ -424,7 +441,19 @@ export class BridgeState {
       this.prevRates.set(key, [monoNow, m.uptime_sec, it.in_octets, it.out_octets]);
       return { ...it, rx_mbps: rx, tx_mbps: tx };
     });
-    dev.metrics = { ...m, interfaces };
+    const queues = (m.queues ?? []).map((q) => {
+      const key = `${dev.id}:queue:${q.name}`;
+      const [rx, tx] = computeRate(
+        this.prevRates.get(key) ?? null,
+        monoNow,
+        m.uptime_sec,
+        q.bytes_in,
+        q.bytes_out
+      );
+      this.prevRates.set(key, [monoNow, m.uptime_sec, q.bytes_in, q.bytes_out]);
+      return { ...q, rx_mbps: rx, tx_mbps: tx };
+    });
+    dev.metrics = { ...m, interfaces, queues };
     dev.last_ok_ts = nowTs;
     dev.miss_count = 0;
     if (dev.id === 'router') {
@@ -521,19 +550,33 @@ export class BridgeState {
     );
   }
 
-  public async collectMetricsOnce(): Promise<void> {
-    const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
-    const monoNow = performance.now() / MS_PER_SECOND;
-    for (const dev of this.devices.values()) {
-      try {
-        if (dev.role === 'router') await this.collectRouterDeviceMetrics(dev, nowTs, monoNow);
-        else if (dev.role === 'switch') await this.collectSwitchDeviceMetrics(dev, nowTs, monoNow);
-        else await this.collectHostDeviceMetrics(dev, nowTs);
-      } catch {
-        dev.miss_count += 1;
-      }
+  public async collectMetricsOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
+    if (this.metricsInFlight) {
+      await this.metricsInFlight;
+      return;
     }
-    this.rebuildTopology();
+    const task = (async (): Promise<void> => {
+      const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+      const devs = [...this.devices.values()];
+      await runWithConcurrency(devs, this.s.snmpPollConcurrency, async (dev) => {
+        const monoNow = performance.now() / MS_PER_SECOND;
+        try {
+          if (dev.role === 'router') await this.collectRouterDeviceMetrics(dev, nowTs, monoNow);
+          else if (dev.role === 'switch')
+            await this.collectSwitchDeviceMetrics(dev, nowTs, monoNow);
+          else await this.collectHostDeviceMetrics(dev, nowTs);
+        } catch {
+          dev.miss_count += 1;
+        }
+      });
+      if (!opts?.skipRebuild) this.rebuildTopology();
+    })();
+    this.metricsInFlight = task;
+    try {
+      await task;
+    } finally {
+      this.metricsInFlight = null;
+    }
   }
 
   private shouldKeepPreviousTopoList(deviceId: string, nextLen: number, prevLen: number): boolean {
@@ -550,9 +593,23 @@ export class BridgeState {
     if (dev.role === 'router') {
       const topo = await this.snmp.collectRouterTopo(dev.ip);
       const prevArp = dev.topo?.arp ?? [];
-      dev.topo = this.shouldKeepPreviousTopoList(dev.id, topo.arp.length, prevArp.length)
-        ? { ...topo, arp: prevArp }
-        : topo;
+      const prevFdb = dev.topo?.fdb ?? [];
+      const keepArp = this.shouldKeepPreviousTopoList(
+        `${dev.id}:arp`,
+        topo.arp.length,
+        prevArp.length
+      );
+      const nextFdb = topo.fdb ?? [];
+      const keepFdb = this.shouldKeepPreviousTopoList(
+        `${dev.id}:fdb`,
+        nextFdb.length,
+        prevFdb.length
+      );
+      dev.topo = {
+        ...topo,
+        arp: keepArp ? prevArp : topo.arp,
+        fdb: keepFdb ? prevFdb : nextFdb
+      };
       for (const m of topo.router_macs) dev.macs.add(m);
       return;
     }
@@ -568,7 +625,7 @@ export class BridgeState {
     }
   }
 
-  private async discoverHostSnmpv3(): Promise<void> {
+  private async discoverHostSnmpv3(opts?: { skipRebuild?: boolean }): Promise<void> {
     if (!this.s.routerSnmpUser || !this.s.routerSnmpAuthPass || !this.s.routerSnmpPrivPass) return;
     const managedIps = this.collectManagedIps();
     const candidateSet = new Set<string>();
@@ -607,45 +664,81 @@ export class BridgeState {
       const temp = typeof stats.temp_c === 'number' ? stats.temp_c : null;
       this.db.writeDeviceSample(nowTs, ipStr, cpu, mem, up, temp);
     });
-    this.rebuildTopology();
+    if (!opts?.skipRebuild) this.rebuildTopology();
   }
 
-  public async collectTopoOnce(): Promise<void> {
-    for (const id of this.topoEmptyStreak.keys()) {
-      if (!this.devices.has(id)) this.topoEmptyStreak.delete(id);
+  public async collectTopoOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
+    if (this.topoInFlight) {
+      await this.topoInFlight;
+      return;
     }
-    const devs = [...this.devices.values()];
-    await runWithConcurrency(devs, this.s.snmpPollConcurrency, async (dev) => {
-      try {
-        await this.collectSingleDeviceTopo(dev);
-      } catch {
-        // Keep last topology snapshot
+    const task = (async (): Promise<void> => {
+      for (const id of this.topoEmptyStreak.keys()) {
+        if (!this.devices.has(id)) this.topoEmptyStreak.delete(id);
       }
-    });
-    this.rebuildTopology();
-    await this.discoverHostSnmpv3();
-  }
-
-  public async collectWifiOnce(): Promise<void> {
-    if (!this.s.tplinkEnabled) return;
-    this.wifiData = await this.tplink.poll();
-    this.rebuildTopology();
-  }
-
-  public async collectNvrOnce(): Promise<void> {
-    if (!this.s.nvrEnabled) return;
-    const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+      const devs = [...this.devices.values()];
+      await runWithConcurrency(devs, this.s.snmpPollConcurrency, async (dev) => {
+        try {
+          await this.collectSingleDeviceTopo(dev);
+        } catch {
+          // Keep last topology snapshot
+        }
+      });
+      if (!opts?.skipRebuild) this.rebuildTopology();
+      await this.discoverHostSnmpv3(opts);
+    })();
+    this.topoInFlight = task;
     try {
-      const data = await collectNvr(this.s);
-      this.nvrData = data;
-      this.nvrLastOkTs = nowTs;
-      this.nvrLastErr = null;
-      this.db.updateAndGetCameraHistory(nowTs, data.cameras);
-      this.db.writeDeviceSample(nowTs, 'nvr', null, data.mem_used_pct, data.uptime_sec);
-    } catch (err) {
-      this.nvrLastErr = err instanceof Error ? err.message : String(err);
+      await task;
+    } finally {
+      this.topoInFlight = null;
     }
-    this.rebuildTopology();
+  }
+
+  public async collectWifiOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
+    if (!this.s.tplinkEnabled) return;
+    if (this.wifiInFlight) {
+      await this.wifiInFlight;
+      return;
+    }
+    const task = (async (): Promise<void> => {
+      this.wifiData = await this.tplink.poll();
+      if (!opts?.skipRebuild) this.rebuildTopology();
+    })();
+    this.wifiInFlight = task;
+    try {
+      await task;
+    } finally {
+      this.wifiInFlight = null;
+    }
+  }
+
+  public async collectNvrOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
+    if (!this.s.nvrEnabled) return;
+    if (this.nvrInFlight) {
+      await this.nvrInFlight;
+      return;
+    }
+    const task = (async (): Promise<void> => {
+      const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+      try {
+        const data = await collectNvr(this.s);
+        this.nvrData = data;
+        this.nvrLastOkTs = nowTs;
+        this.nvrLastErr = null;
+        this.db.updateAndGetCameraHistory(nowTs, data.cameras);
+        this.db.writeDeviceSample(nowTs, 'nvr', null, data.mem_used_pct, data.uptime_sec);
+      } catch (err) {
+        this.nvrLastErr = err instanceof Error ? err.message : String(err);
+      }
+      if (!opts?.skipRebuild) this.rebuildTopology();
+    })();
+    this.nvrInFlight = task;
+    try {
+      await task;
+    } finally {
+      this.nvrInFlight = null;
+    }
   }
 
   public async collectDhcpOnce(): Promise<void> {
@@ -680,6 +773,7 @@ export class BridgeState {
       };
     }
     this.lastRefreshMono = monoNow;
+    this.historyVersion += 1;
     this.negCache.clear();
     this.reloadPersistedState();
     await this.refreshDeviceIdentities();
@@ -735,6 +829,7 @@ export class BridgeState {
     nodeId: string,
     alias: string | null
   ): { topology: TopologyPayload; etag: string } {
+    this.historyVersion += 1;
     return this.applyExistingNodeMutation(nodeId, (nowTs) =>
       this.db.setNodeAlias(nodeId, alias, nowTs)
     );
@@ -744,9 +839,20 @@ export class BridgeState {
     nodeId: string,
     ignoreAlerts: boolean
   ): { topology: TopologyPayload; etag: string } {
-    return this.applyExistingNodeMutation(nodeId, (nowTs) =>
-      this.db.setNodeIgnoreAlerts(nodeId, ignoreAlerts, nowTs)
-    );
+    const { nowTs, liveNode, existingOv } = this.resolveNodeMutationContext(nodeId);
+    if (!liveNode && !existingOv) {
+      throw new Error(`Node '${nodeId}' not found`);
+    }
+    const willTransition =
+      ignoreAlerts && Boolean(existingOv?.critical) && !this.isLiveConnectedNode(nodeId);
+    const offlineEntry = willTransition
+      ? this.buildUnpinnedOfflineEntry(nodeId, existingOv, nowTs)
+      : null;
+    const saved = this.db.setNodeIgnoreAlerts(nodeId, ignoreAlerts, nowTs);
+    if (saved) this.nodeOverrides.set(saved.node_id, saved);
+    if (willTransition) this.commitUnpinnedOfflineTransition(nodeId, offlineEntry);
+    this.rebuildTopology();
+    return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
 
   public setNodeCritical(
@@ -765,30 +871,47 @@ export class BridgeState {
       this.lastKnownLinks.get(nodeId);
     const snapshot =
       critical && liveNode ? buildCriticalSnapshot(liveNode, liveLink, nowTs) : undefined;
+    const willTransition =
+      !critical && Boolean(existingOv?.critical) && !this.isLiveConnectedNode(nodeId);
+    const offlineEntry = willTransition
+      ? this.buildUnpinnedOfflineEntry(nodeId, existingOv, nowTs)
+      : null;
     const saved = this.db.setNodeCritical(nodeId, critical, snapshot, nowTs);
     this.nodeOverrides.set(saved.node_id, saved);
-    if (!critical) {
-      const stillInLive = this.topologyPayload.nodes.some(
-        (n) => n.id === nodeId && isNodeLiveConnected(n)
-      );
-      if (!stillInLive) this.evictLastKnown(nodeId);
+    if (!critical && !this.isLiveConnectedNode(nodeId)) {
+      this.commitUnpinnedOfflineTransition(nodeId, offlineEntry);
     }
     this.rebuildTopology();
     return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
 
-  private isParentTracked(parentId: string): boolean {
-    return (
-      this.devices.has(parentId) ||
-      this.lastKnownNodes.has(parentId) ||
-      this.offlineNodes.has(parentId)
-    );
+  private isLiveConnectedNode(nodeId: string): boolean {
+    return this.topologyPayload.nodes.some((n) => n.id === nodeId && isNodeLiveConnected(n));
   }
 
-  private evictLastKnown(nodeId: string): void {
-    this.lastKnownNodes.delete(nodeId);
-    this.lastKnownLinks.delete(nodeId);
-    this.lastOnlineTs.delete(nodeId);
+  private offlineTracker(): OfflineTrackerState {
+    return {
+      db: this.db,
+      offlineRetentionHours: this.s.offlineRetentionHours,
+      devices: this.devices,
+      nodeOverrides: this.nodeOverrides,
+      offlineNodes: this.offlineNodes,
+      lastKnownNodes: this.lastKnownNodes,
+      lastKnownLinks: this.lastKnownLinks,
+      lastOnlineTs: this.lastOnlineTs
+    };
+  }
+
+  private buildUnpinnedOfflineEntry(
+    nodeId: string,
+    prevOv: DbNodeOverride | undefined,
+    nowTs: number
+  ): DbOfflineNode | null {
+    return buildUnpinnedOfflineEntry(this.offlineTracker(), nodeId, prevOv, nowTs);
+  }
+
+  private commitUnpinnedOfflineTransition(nodeId: string, entry: DbOfflineNode | null): void {
+    commitUnpinnedOfflineTransition(this.offlineTracker(), nodeId, entry);
   }
 
   private syncOfflineTransitions(
@@ -796,37 +919,7 @@ export class BridgeState {
     presentIds: ReadonlySet<string>,
     nowTs: number
   ): void {
-    for (const [id, prev] of this.lastKnownNodes) {
-      if (liveConnectedIds.has(id) || presentIds.has(id)) continue;
-      if (this.nodeOverrides.get(id)?.critical) continue;
-      const prevLink = this.lastKnownLinks.get(id);
-      const parentId = prevLink?.source;
-      if (parentId && parentId !== id && !liveConnectedIds.has(parentId)) {
-        if (!this.isParentTracked(parentId)) this.evictLastKnown(id);
-        continue;
-      }
-      if (this.s.offlineRetentionHours > 0 && !this.offlineNodes.has(id)) {
-        const lastOnline = this.lastOnlineTs.get(id);
-        if (lastOnline === undefined) {
-          throw new Error(`Missing lastOnlineTs invariant for node '${id}'`);
-        }
-        const entry: DbOfflineNode = {
-          node_id: id,
-          name: prev.real_name ?? prev.name,
-          node_type: prev.type,
-          ip: prev.ip ?? null,
-          mac: prev.mac ?? null,
-          vendor: prev.vendor ?? null,
-          parent_id: parentId ?? null,
-          parent_label: prevLink?.label ?? null,
-          last_online_ts: lastOnline,
-          offline_since_ts: nowTs
-        };
-        this.db.recordOfflineNode(entry);
-        this.offlineNodes.set(id, entry);
-      }
-      this.evictLastKnown(id);
-    }
+    syncOfflineTransitions(this.offlineTracker(), liveConnectedIds, presentIds, nowTs);
   }
 
   public reloadPersistedState(): void {
@@ -844,6 +937,7 @@ export class BridgeState {
     this.db.cleanupOld();
     this.db.pruneExpiredOfflineNodes(this.s.offlineRetentionHours, nowSec);
     this.offlineNodes = this.db.getOfflineNodes();
+    this.historyVersion += 1;
   }
 
   public rebuildTopology(
@@ -852,7 +946,7 @@ export class BridgeState {
   ): void {
     const nowTs =
       nowTsParam ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
-    const { payload, etag } = buildTopologyPayload({
+    const { payload, json, etag } = buildTopologyPayload({
       settings: this.s,
       devices: this.devices,
       lldpById: this.lldpById,
@@ -907,6 +1001,8 @@ export class BridgeState {
     this.syncOfflineTransitions(liveConnectedIds, presentIds, nowTs);
     this.topologyPayload = payload;
     this.topologyEtag = etag;
+    this.topologyJson = json;
+    this.topologyGzip = gzipSync(json, { level: GZIP_LEVEL });
   }
 
   public getHealth(): Record<string, unknown> {

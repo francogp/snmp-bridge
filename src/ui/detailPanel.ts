@@ -28,6 +28,11 @@ const panelCleanups = new WeakMap<HTMLElement, () => void>();
 const MAX_ALIAS_LEN = 128;
 const PIN_RADIO_ICON_SIZE = 12;
 
+export function destroyDetailPanel(panel: HTMLElement): void {
+  panelCleanups.get(panel)?.();
+  panelCleanups.delete(panel);
+}
+
 export function isDetailAliasEditing(panel: HTMLElement): boolean {
   const input = panel.querySelector<HTMLInputElement>('.sb-dp-alias-input');
   if (input && (globalThis.document.activeElement === input || input.dataset.dirty === '1')) {
@@ -292,11 +297,41 @@ function appendIconKindSelector(
   trigger.setAttribute('aria-label', 'Tipo de ícono');
 
   const menu = hEl('div', 'sb-dp-icon-menu sb-hidden');
-  menu.setAttribute('role', 'listbox');
-  menu.setAttribute('aria-label', 'Opciones de tipo de ícono');
+  const searchInput = hEl('input', 'sb-dp-icon-search');
+  searchInput.type = 'search';
+  searchInput.placeholder = 'Buscar tipo...';
+  searchInput.setAttribute('aria-label', 'Filtrar tipos de ícono');
+  searchInput.autocomplete = 'off';
+
+  const list = hEl('div', 'sb-dp-icon-list');
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', 'Opciones de tipo de ícono');
+
+  const emptyEl = hEl('div', 'sb-dp-icon-empty sb-hidden', 'Sin coincidencias');
+  emptyEl.setAttribute('role', 'status');
+  emptyEl.setAttribute('aria-live', 'polite');
+  menu.append(searchInput, list, emptyEl);
 
   let currentValue = node.icon_kind && isDeviceKind(node.icon_kind) ? node.icon_kind : '';
   const optionButtons: HTMLButtonElement[] = [];
+
+  const normalizeSearch = (text: string): string =>
+    text
+      .toLowerCase()
+      .normalize('NFD')
+      .replaceAll(/\p{Diacritic}/gu, '');
+
+  const applyFilter = (rawQuery: string): void => {
+    const query = normalizeSearch(rawQuery.trim());
+    let visibleCount = 0;
+    for (const btn of optionButtons) {
+      const haystack = normalizeSearch(btn.textContent ?? '');
+      const match = query === '' || haystack.includes(query);
+      btn.classList.toggle('sb-hidden', !match);
+      if (match) visibleCount += 1;
+    }
+    emptyEl.classList.toggle('sb-hidden', visibleCount > 0);
+  };
 
   const renderTriggerContent = (): void => {
     const activeKind: DeviceKind = isDeviceKind(currentValue) ? currentValue : autoKind;
@@ -320,9 +355,12 @@ function appendIconKindSelector(
     }
   };
 
-  const setOpen = (open: boolean): void => {
+  const setOpen = (open: boolean, initialChar = ''): void => {
     menu.classList.toggle('sb-hidden', !open);
     trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    searchInput.value = open ? initialChar : '';
+    applyFilter(searchInput.value);
+    if (open) searchInput.focus();
   };
 
   const makeOption = (value: string, kind: DeviceKind, text: string): HTMLButtonElement => {
@@ -335,7 +373,7 @@ function appendIconKindSelector(
       globalThis.document.createTextNode(text)
     );
     optionButtons.push(btn);
-    menu.appendChild(btn);
+    list.appendChild(btn);
     return btn;
   };
 
@@ -394,14 +432,38 @@ function appendIconKindSelector(
     }
   };
 
+  const onSearchInput = (): void => {
+    applyFilter(searchInput.value);
+  };
+
+  const onTriggerKeyDown = (ev: Event): void => {
+    if (!('key' in ev) || typeof ev.key !== 'string') return;
+    if ('ctrlKey' in ev && ev.ctrlKey) return;
+    if ('metaKey' in ev && ev.metaKey) return;
+    if ('altKey' in ev && ev.altKey) return;
+    if (ev.key.length === 1 && ev.key.trim().length > 0 && menu.classList.contains('sb-hidden')) {
+      ev.preventDefault();
+      setOpen(true, ev.key);
+    }
+  };
+
   const onKeyDown = (ev: Event): void => {
-    if ('key' in ev && ev.key === 'Escape') {
+    if (!('key' in ev) || typeof ev.key !== 'string') return;
+    if (ev.key === 'Escape') {
       setOpen(false);
       trigger.focus();
+      return;
+    }
+    if (ev.key === 'Enter' && ev.target === searchInput) {
+      ev.preventDefault();
+      const firstVisible = optionButtons.find((b) => !b.classList.contains('sb-hidden'));
+      firstVisible?.click();
     }
   };
 
   trigger.addEventListener('click', onTriggerClick);
+  trigger.addEventListener('keydown', onTriggerKeyDown);
+  searchInput.addEventListener('input', onSearchInput);
   menu.addEventListener('click', onMenuClick);
   wrap.addEventListener('keydown', onKeyDown);
   globalThis.document.addEventListener('click', onDocClick);
@@ -410,6 +472,8 @@ function appendIconKindSelector(
   panel.appendChild(wrap);
   return () => {
     trigger.removeEventListener('click', onTriggerClick);
+    trigger.removeEventListener('keydown', onTriggerKeyDown);
+    searchInput.removeEventListener('input', onSearchInput);
     menu.removeEventListener('click', onMenuClick);
     wrap.removeEventListener('keydown', onKeyDown);
     globalThis.document.removeEventListener('click', onDocClick);

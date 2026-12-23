@@ -20,6 +20,7 @@ import {
   classifyDeviceCapabilities,
   formatSwitchPortName,
   parseLldpRemRows,
+  parseSimpleQueues,
   parseSizeKb,
   parseTimeticksSec,
   splitKv
@@ -231,7 +232,7 @@ describe('server/poller helpers', () => {
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false'
     });
-    expect(def.offlineRetentionHours).toBe(72);
+    expect(def.offlineRetentionHours).toBe(336);
     expect(def.dbCleanupHour).toBe(0);
 
     const custom = loadSettings({
@@ -311,5 +312,117 @@ describe('server/poller helpers', () => {
     db.clearOfflineNodes(['host:AA:BB:CC:DD:EE:01']);
     expect(db.getOfflineNodes().size).toBe(0);
     db.close();
+  });
+
+  it('never prunes offline_nodes rows whose node_overrides.critical is 1, even past 72h or with retention 0', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'critical-prune-db-'));
+    tempDirs.push(dir);
+    const db = new MetricsDB(join(dir, 'metrics.db'), 7);
+    db.open();
+
+    const critId = 'host:AA:BB:CC:DD:EE:99';
+    const normalId = 'host:AA:BB:CC:DD:EE:88';
+    db.setNodeCritical(
+      critId,
+      true,
+      {
+        last_name: 'Server-Crit',
+        last_type: 'host',
+        last_ip: '192.168.88.210',
+        last_mac: 'AA:BB:CC:DD:EE:99',
+        last_parent_id: 'switch:1',
+        last_parent_label: 'Port8',
+        last_seen_ts: 1000
+      },
+      1000
+    );
+    db.recordOfflineNode({
+      node_id: critId,
+      name: 'Server-Crit',
+      node_type: 'host',
+      ip: '192.168.88.210',
+      mac: 'AA:BB:CC:DD:EE:99',
+      vendor: null,
+      parent_id: 'switch:1',
+      parent_label: 'Port8',
+      last_online_ts: 1000,
+      offline_since_ts: 1000
+    });
+    db.recordOfflineNode({
+      node_id: normalId,
+      name: 'Normal-Host',
+      node_type: 'host',
+      ip: '192.168.88.211',
+      mac: 'AA:BB:CC:DD:EE:88',
+      vendor: null,
+      parent_id: 'switch:1',
+      parent_label: 'Port9',
+      last_online_ts: 1000,
+      offline_since_ts: 1000
+    });
+
+    const farFuture = 1000 + 365 * 24 * 3600;
+    const pruned72 = db.pruneExpiredOfflineNodes(72, farFuture);
+    expect(pruned72).toBe(1);
+    expect(db.getOfflineNodes().has(normalId)).toBe(false);
+    expect(db.getOfflineNodes().has(critId)).toBe(true);
+
+    const prunedZero = db.pruneExpiredOfflineNodes(0, farFuture);
+    expect(prunedZero).toBe(0);
+    expect(db.getOfflineNodes().has(critId)).toBe(true);
+    db.close();
+  });
+
+  it('parses MikroTik Simple Queues dynamically by name across arbitrary OID indices', () => {
+    const rows: Array<readonly [string, string]> = [
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.2.3', '"queue-isp1"'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.8.3', '100000'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.9.3', '200000'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.10.3', '500'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.11.3', '600'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.12.3', '1'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.13.3', '2'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.2.12', '"queue-admin"'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.8.12', '4096'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.2.99', '""']
+    ];
+    const parsed = parseSimpleQueues(rows);
+    expect(parsed).toEqual([
+      {
+        name: 'queue-admin',
+        bytes_in: 4096,
+        bytes_out: null,
+        packets_in: null,
+        packets_out: null,
+        queues_in: null,
+        queues_out: null
+      },
+      {
+        name: 'queue-isp1',
+        bytes_in: 100000,
+        bytes_out: 200000,
+        packets_in: 500,
+        packets_out: 600,
+        queues_in: 1,
+        queues_out: 2
+      }
+    ]);
+
+    // Reindexed from .3 -> .9 preserves queue name mapping
+    const reindexed = parseSimpleQueues([
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.2.9', '"queue-isp1"'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.8.9', '225000'],
+      ['.1.3.6.1.4.1.14988.1.1.2.1.1.9.9', '325000']
+    ]);
+    expect(reindexed[0]?.name).toBe('queue-isp1');
+    expect(reindexed[0]?.bytes_in).toBe(225000);
+
+    // Queue rate calculation: valid delta then counter reset returns [null, null]
+    const [rxMbps, txMbps] = computeRate([1000, 1000, 100000, 200000], 1010, 1010, 1350000, 450000);
+    expect(rxMbps).toBe(1);
+    expect(txMbps).toBe(0.2);
+    const [resetRx, resetTx] = computeRate([1010, 1010, 1350000, 450000], 1020, 1020, 500, 200);
+    expect(resetRx).toBeNull();
+    expect(resetTx).toBeNull();
   });
 });

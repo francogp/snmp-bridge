@@ -29,7 +29,10 @@ export interface AlertsPanelOptions {
 
 export interface AlertsPanelHandle {
   readonly element: HTMLElement;
-  readonly update: (nodes: readonly TopologyNode[]) => void;
+  readonly update: (
+    nodes: readonly TopologyNode[],
+    alertsById?: ReadonlyMap<string, readonly NodeAlert[]>
+  ) => void;
   readonly isCollapsed: () => boolean;
   readonly destroy: () => void;
 }
@@ -86,7 +89,10 @@ function saveState(storageKey: string, state: AlertsPanelState): void {
   }
 }
 
-function collectEntries(nodes: readonly TopologyNode[]): {
+function collectEntries(
+  nodes: readonly TopologyNode[],
+  alertsById?: ReadonlyMap<string, readonly NodeAlert[]>
+): {
   entries: NodeAlertEntry[];
   critNodes: number;
   warnNodes: number;
@@ -98,7 +104,7 @@ function collectEntries(nodes: readonly TopologyNode[]): {
   let warnNodes = 0;
 
   for (const node of nodes) {
-    const alerts = getNodeAlerts(node);
+    const alerts = alertsById?.get(node.id) ?? getNodeAlerts(node);
     if (alerts.length === 0) continue;
     const hasCrit = alerts.some((a) => a.level === 'crit');
     if (hasCrit) critNodes += 1;
@@ -141,6 +147,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
   const storageKey = `snmp-bridge:alerts-panel:${baseUrl}`;
   let state: AlertsPanelState = loadState(storageKey);
   let lastNodes: readonly TopologyNode[] = [];
+  let lastAlertsById: ReadonlyMap<string, readonly NodeAlert[]> | undefined;
 
   const panel = hEl('aside', 'sb-alerts-panel');
   panel.setAttribute('aria-label', 'Alertas activas');
@@ -222,7 +229,10 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
         ? active.dataset.filterKey
         : undefined;
 
-    const { entries, critNodes, warnNodes, categoryCounts } = collectEntries(lastNodes);
+    const { entries, critNodes, warnNodes, categoryCounts } = collectEntries(
+      lastNodes,
+      lastAlertsById
+    );
     const totalNodes = entries.length;
     const hiddenSet = new Set<AlertCategory>(state.hiddenCategories);
 
@@ -360,8 +370,9 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
 
   return {
     element: panel,
-    update: (nodes) => {
+    update: (nodes, alertsById) => {
       lastNodes = nodes;
+      lastAlertsById = alertsById;
       render();
     },
     isCollapsed: () => state.collapsed,

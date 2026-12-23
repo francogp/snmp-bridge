@@ -3,7 +3,14 @@
  */
 import type { TopologyNode } from '../shared/types.ts';
 import { iconStripeWidth } from './deviceIcons.ts';
-import { nodeGauges } from './gauges.ts';
+import {
+  isQueuesCollapsed,
+  MAX_ROUTER_QUEUE_ROWS,
+  nodeGauges,
+  QUEUES_HEADER_H,
+  QUEUES_MIN_INNER_W,
+  QUEUES_ROW_H
+} from './gauges.ts';
 import { resolveNodeTitleText, titleLineHeight, wrapNodeTitle } from './nodeTitle.ts';
 
 const CAM_W = 102;
@@ -34,12 +41,19 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
   const stripeW = iconStripeWidth(node);
   if (isCam) return { w: CAM_W + stripeW, h: CAM_H + extraH + vendorH };
   if (node.type === 'wan') return { w: WAN_W + stripeW, h: WAN_H + extraH };
+  const qCount =
+    node.type === 'router' && node.queues?.length
+      ? Math.min(node.queues.length, MAX_ROUTER_QUEUE_ROWS)
+      : 0;
+  const qCollapsed = qCount > 0 && isQueuesCollapsed(node.id);
+  const qExtraH = qCount > 0 ? QUEUES_HEADER_H + (qCollapsed ? 0 : qCount * QUEUES_ROW_H) : 0;
   const gauges = nodeGauges(node);
   if (gauges.length > 0) {
     const hasWideVal = gauges.some((g) => g.text.length >= WIDE_TEXT_LEN);
+    const baseW = (hasWideVal ? GAUGE_WIDE_W : GAUGE_STD_W) + stripeW;
     return {
-      w: (hasWideVal ? GAUGE_WIDE_W : GAUGE_STD_W) + stripeW,
-      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH
+      w: qCount > 0 && !qCollapsed ? Math.max(baseW, QUEUES_MIN_INNER_W + stripeW) : baseW,
+      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH + qExtraH
     };
   }
   if (
@@ -48,7 +62,11 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
     node.type === 'ap' ||
     node.type === 'nvr'
   ) {
-    return { w: INFRA_W + stripeW, h: INFRA_H + extraH + vendorH };
+    const baseW = INFRA_W + stripeW;
+    return {
+      w: qCount > 0 && !qCollapsed ? Math.max(baseW, QUEUES_MIN_INNER_W + stripeW) : baseW,
+      h: INFRA_H + extraH + vendorH + qExtraH
+    };
   }
   return { w: DEFAULT_W + stripeW, h: DEFAULT_H + extraH + vendorH };
 }
@@ -70,7 +88,13 @@ export function nodeColor(node: TopologyNode): string {
     if (node.band === '2.4G') return '#f59e0b';
     return '#16a34a';
   }
-  if (node.status === 'arp' || node.source === 'arp_fallback') return '#64748b';
+  if (
+    node.status === 'arp' ||
+    node.source === 'arp_fallback' ||
+    (node.source === 'offline_retained' && !node.critical)
+  ) {
+    return '#64748b';
+  }
   if (node.status === 'down') return '#52525b';
   return '#16a34a';
 }

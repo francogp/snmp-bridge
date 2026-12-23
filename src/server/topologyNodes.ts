@@ -3,7 +3,13 @@
  */
 import { numOrNull } from '../shared/format.ts';
 import { normalizeMac } from '../shared/mac.ts';
-import type { HubKind, TopologyLink, TopologyNode } from '../shared/types.ts';
+import type {
+  BackhaulInfo,
+  HubKind,
+  TopologyLink,
+  TopologyNode,
+  WifiBand
+} from '../shared/types.ts';
 import { isPublicIp } from './ipUtils.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import { classificationToJson, classifyMultiMacPort } from './portClassifier.ts';
@@ -147,6 +153,18 @@ function resolveDevicePortLink(
 
   const sortedRouters = [...linkCtx.routers].sort((a, b) => a.id.localeCompare(b.id));
   for (const router of sortedRouters) {
+    const ifaces = router.metrics?.interfaces ?? [];
+    for (const row of router.topo?.fdb ?? []) {
+      if (normalizeMac(row.mac) !== normMac) continue;
+      const iface = ifaces.find((it) => it.if_index === row.if_index);
+      if (iface && iface.status === 'down') continue;
+      const ifName = firstNonEmpty(iface?.name);
+      if (!ifName || /^bridge/i.test(ifName)) continue;
+      return { source: router.id, label: ifName };
+    }
+  }
+
+  for (const router of sortedRouters) {
     const hit = (router.topo?.arp ?? []).find((row) => normalizeMac(row.mac) === normMac);
     if (!hit) continue;
     const ifaceName = firstNonEmpty(
@@ -253,7 +271,8 @@ export function appendRouterNodes(
       fan_rpm: m?.fan_rpm ?? null,
       uptime_sec: m?.uptime_sec ?? null,
       storage_used_pct: m?.storage_used_pct ?? null,
-      storage: m?.storage as TopologyNode['storage']
+      storage: m?.storage as TopologyNode['storage'],
+      ...(m?.queues?.length ? { queues: m.queues } : {})
     });
     const parent = parentMap.get(r.id);
     if (parent) {
@@ -507,6 +526,29 @@ export function appendNvrNodes(
   }
 }
 
+function formatBackhaulLabel(backhaul: BackhaulInfo | null | undefined): string | undefined {
+  if (!backhaul) return undefined;
+  const parts: string[] = [];
+  const entries: ReadonlyArray<readonly [string, BackhaulInfo['g5']]> = [
+    ['5G', backhaul.g5],
+    ['2.4G', backhaul.g24]
+  ];
+  for (const [label, band] of entries) {
+    if (!band) continue;
+    const segs = [label];
+    if (band.mbps !== null) segs.push(`${String(Math.round(band.mbps))}M`);
+    if (band.rssi !== null) segs.push(`${String(band.rssi)}dBm`);
+    parts.push(segs.join(' '));
+  }
+  return parts.length > 0 ? parts.join(' / ') : undefined;
+}
+
+function formatWifiClientLinkLabel(band: WifiBand, rssi: number | null): string | undefined {
+  if (rssi !== null)
+    return band !== 'unknown' ? `${band} ${String(rssi)}dBm` : `${String(rssi)}dBm`;
+  return band !== 'unknown' ? band : undefined;
+}
+
 export function appendWifiNodes(
   input: TopologyBuildInput,
   linkCtx: PortLinkCtx,
@@ -517,32 +559,58 @@ export function appendWifiNodes(
   links: TopologyLink[]
 ): void {
   const apIdByMac = new Map<string, string>();
-  input.wifiData.aps.forEach((ap, idx) => {
+  const resolvedAps = input.wifiData.aps.map((ap, idx) => {
     const apMac = normalizeMac(ap.mac) ?? (ap.ip ? (lanArpByIp.get(ap.ip) ?? null) : null);
     const apId = `ap:${apMac ?? ap.ip ?? firstNonEmpty(ap.name) ?? String(idx)}`;
     if (apMac) {
       apIdByMac.set(apMac, apId);
       placedMacs.add(apMac);
     }
+    return { ap, apMac, apId };
+  });
+
+  const apStatus = input.wifiData.stale ? 'stale' : 'up';
+  for (const { ap, apMac, apId } of resolvedAps) {
     pushNode({
       id: apId,
       name: firstNonEmpty(ap.name, ap.model, ap.ip, apMac) ?? apId,
       type: 'ap',
       ip: ap.ip,
       mac: apMac,
-      status: input.wifiData.stale ? 'stale' : 'up',
+      model: ap.model || undefined,
+      firmware_version: ap.firmware_version ?? null,
+      hardware_version: ap.hardware_version ?? null,
+      location: ap.location ?? null,
+      role: ap.role ?? null,
+      status: apStatus,
       cpu_pct: ap.cpu_pct,
       mem_used_pct: ap.mem_used_pct
     });
+    const parentMac = normalizeMac(ap.parent_mac);
+    const parentApId = parentMac && parentMac !== apMac ? apIdByMac.get(parentMac) : undefined;
+    if (parentApId) {
+      const bhLabel = formatBackhaulLabel(ap.backhaul);
+      links.push({
+        source: parentApId,
+        target: apId,
+        status: apStatus,
+        band: 'backhaul',
+        ...(ap.backhaul ? { backhaul: ap.backhaul } : {}),
+        ...(bhLabel ? { label: bhLabel } : {})
+      });
+      continue;
+    }
     const apLink = resolveDevicePortLink(apMac, linkCtx);
     if (apLink.source) {
       links.push({
         source: apLink.source,
         target: apId,
+        status: apStatus,
         ...(apLink.label ? { label: apLink.label } : {})
       });
     }
-  });
+  }
+
   const firstApId = apIdByMac.values().next().value ?? nodes.find((n) => n.type === 'ap')?.id;
   input.wifiData.clients.forEach((cl, idx) => {
     const mac = normalizeMac(cl.mac);
@@ -558,11 +626,24 @@ export function appendWifiNodes(
       mac,
       status: 'up',
       band: cl.band,
-      rssi: cl.rssi
+      rssi: cl.rssi,
+      tx_rate_mbps: cl.tx_rate_mbps ?? null,
+      rx_rate_mbps: cl.rx_rate_mbps ?? null,
+      is_wired: cl.is_wired
     });
     const clientApMac = normalizeMac(cl.ap_mac);
     const apId =
       (clientApMac ? (apIdByMac.get(clientApMac) ?? `ap:${clientApMac}`) : undefined) ?? firstApId;
-    if (apId) links.push({ source: apId, target: clId, band: cl.band, rssi: cl.rssi ?? undefined });
+    if (apId) {
+      const label = formatWifiClientLinkLabel(cl.band, cl.rssi);
+      links.push({
+        source: apId,
+        target: clId,
+        status: 'up',
+        band: cl.band,
+        rssi: cl.rssi ?? undefined,
+        ...(label ? { label } : {})
+      });
+    }
   });
 }

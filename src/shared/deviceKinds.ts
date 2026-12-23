@@ -7,6 +7,7 @@ export const DEVICE_KINDS = [
   'router',
   'switch',
   'server',
+  'nas',
   'vm',
   'pc',
   'laptop',
@@ -40,7 +41,8 @@ export function isDeviceKind(value: unknown): value is DeviceKind {
 export const DEVICE_KIND_LABELS_ES: Readonly<Record<DeviceKind, string>> = {
   router: 'Router',
   switch: 'Switch',
-  server: 'Servidor / NAS',
+  server: 'Servidor',
+  nas: 'NAS / Almacenamiento',
   vm: 'Máquina virtual',
   pc: 'PC de escritorio',
   laptop: 'Notebook',

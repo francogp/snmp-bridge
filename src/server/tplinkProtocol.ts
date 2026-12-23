@@ -1,37 +1,49 @@
 /**
  * Native Node.js crypto implementation of TP-Link SG/BE-series web protocol (TplinkRouterSG).
- * Uses RSA PKCS#1 v1.5 key wrapping + AES-128-CBC PKCS#7 + sequence signing.
+ * Matches AlexandrErohin/TP-Link-Archer-C6U `client/sg.py` wire format:
+ * - Password encryption: RSA PKCS#1 v1.5 with `form=keys` public key.
+ * - Login signature: chunked RSA-OAEP (SHA-1) with `form=auth` signing key.
+ * - Post-login signature: chunked HMAC-SHA256 keyed by `k=<key>&i=<iv>`.
+ * - Payload encryption: AES-128-CBC PKCS#7 over form-urlencoded strings.
  */
 import {
   constants as cryptoConstants,
   createCipheriv,
   createDecipheriv,
   createHash,
+  createHmac,
   createPublicKey,
   publicEncrypt,
-  randomBytes
+  randomInt
 } from 'node:crypto';
 
 import { fetch as undiciFetch } from 'undici';
 
 import { readBoundedText } from './httpClient.ts';
+import { BaseTplinkClient } from './tplinkHttpHelpers.ts';
 
 const TPLINK_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const AES_TOKEN_LEN = 16;
+const DECIMAL_BASE = 10;
+const RSA_SIGN_MAX_CHUNK = 53;
+const RSA_OAEP_SHA1_OVERHEAD = 42;
+const DER_SHORT_LEN_MAX = 128;
+const BITS_PER_BYTE = 8;
+const HTTP_OK_MIN = 200;
+const HTTP_OK_MAX = 300;
+const MIN_TIMEOUT_SEC = 2;
+const MS_PER_SECOND = 1000;
 
 export interface TplinkCryptoSession {
   readonly key: Buffer;
   readonly iv: Buffer;
   readonly seq: number;
   readonly signKeyHex: string;
+  readonly signExpHex: string;
   readonly pwdHashHex: string;
   readonly rsaModHex: string;
   readonly rsaExpHex: string;
 }
-
-const DER_SHORT_LEN_MAX = 128;
-const BITS_PER_BYTE = 8;
-const HTTP_OK_MIN = 200;
-const HTTP_OK_MAX = 300;
 
 function derLen(len: number): Buffer {
   if (len < DER_SHORT_LEN_MAX) return Buffer.from([len]);
@@ -97,57 +109,108 @@ export function rsaEncryptHex(payload: string, modulusHex: string, exponentHex: 
     { key: pubKey, padding: cryptoConstants.RSA_PKCS1_PADDING },
     Buffer.from(payload, 'utf8')
   );
-  return enc.toString('hex');
+  return enc.toString('hex').padStart(modulusHex.length, '0');
+}
+
+function rsaOaepEncryptHex(payload: string, modulusHex: string, exponentHex: string): string {
+  const pem = buildRsaSpkiPem(modulusHex, exponentHex);
+  const pubKey = createPublicKey(pem);
+  const rsaByteLen = Math.ceil(modulusHex.length / 2);
+  const step = Math.max(1, Math.min(RSA_SIGN_MAX_CHUNK, rsaByteLen - RSA_OAEP_SHA1_OVERHEAD));
+  const buf = Buffer.from(payload, 'utf8');
+  let out = '';
+  for (let offset = 0; offset < buf.length; offset += step) {
+    const chunk = buf.subarray(offset, offset + step);
+    const enc = publicEncrypt(
+      {
+        key: pubKey,
+        padding: cryptoConstants.RSA_PKCS1_OAEP_PADDING,
+        oaepHash: 'sha1'
+      },
+      chunk
+    );
+    out += enc.toString('hex').padStart(modulusHex.length, '0');
+  }
+  return out;
 }
 
 export function buildSignature(
   session: TplinkCryptoSession,
   dataLen: number,
-  isLogin: boolean
+  isLogin: boolean,
+  encryptedData?: string
 ): string {
   const seqStr = String(session.seq + dataLen);
-  const prefix = isLogin
-    ? `k=${session.key.toString('utf8')}&i=${session.iv.toString('utf8')}&`
-    : '';
-  const body = `${prefix}h=${session.pwdHashHex}&s=${seqStr}`;
-  return rsaEncryptHex(body, session.rsaModHex, session.rsaExpHex);
+  if (isLogin) {
+    const body = `k=${session.key.toString('utf8')}&i=${session.iv.toString('utf8')}&h=${session.pwdHashHex}&s=${seqStr}`;
+    return rsaOaepEncryptHex(body, session.signKeyHex, session.signExpHex);
+  }
+  const cipherHash = createHash('sha256')
+    .update(encryptedData ?? '', 'utf8')
+    .digest('hex');
+  const body = `h=${cipherHash}&s=${seqStr}`;
+  const hmacKey = `k=${session.key.toString('utf8')}&i=${session.iv.toString('utf8')}`;
+  let out = '';
+  for (let offset = 0; offset < body.length; offset += RSA_SIGN_MAX_CHUNK) {
+    const chunk = body.slice(offset, offset + RSA_SIGN_MAX_CHUNK);
+    out += createHmac('sha256', hmacKey).update(chunk, 'utf8').digest('hex');
+  }
+  return out;
+}
+
+function randomDigits(length: number): Buffer {
+  let digits = '';
+  for (let i = 0; i < length; i += 1) {
+    digits += String(randomInt(0, DECIMAL_BASE));
+  }
+  return Buffer.from(digits, 'utf8');
 }
 
 export function generateAesPair(): { key: Buffer; iv: Buffer } {
-  const mk16 = (): Buffer => Buffer.from(randomBytes(8).toString('hex'), 'utf8');
-  return { key: mk16(), iv: mk16() };
+  return { key: randomDigits(AES_TOKEN_LEN), iv: randomDigits(AES_TOKEN_LEN) };
 }
 
-export function hashTplinkPassword(password: string): string {
-  return createHash('md5').update(password, 'utf8').digest('hex');
+export function hashTplinkPassword(password: string, username = 'admin'): string {
+  const effectiveUser = username.length > 0 ? username : 'admin';
+  return createHash('sha256').update(`${effectiveUser}${password}`, 'utf8').digest('hex');
 }
 
-export class TplinkRouterSGClient {
+function serializeFormPayload(payload: Record<string, unknown>): string {
+  const entries: Array<[string, string]> = [];
+  for (const [k, v] of Object.entries(payload)) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      entries.push([k, String(v)]);
+    }
+  }
+  return new URLSearchParams(entries).toString();
+}
+
+export class TplinkRouterSGClient extends BaseTplinkClient {
   private readonly baseUrl: string;
   private readonly password: string;
   private readonly timeoutMs: number;
   private session: TplinkCryptoSession | null = null;
-  private stok: string | null = null;
   private cookie: string | null = null;
 
   public constructor(hostOrUrl: string, password: string, timeoutSec = 10) {
+    super();
     const raw = hostOrUrl.trim().replace(/\/+$/, '');
     this.baseUrl = raw.startsWith('http://') || raw.startsWith('https://') ? raw : `http://${raw}`;
     this.password = password;
-    this.timeoutMs = Math.max(2, timeoutSec) * 1000;
+    this.timeoutMs = Math.max(MIN_TIMEOUT_SEC, timeoutSec) * MS_PER_SECOND;
   }
 
   public async authorize(): Promise<void> {
-    const keysRes = await this.postForm('/cgi-bin/luci/;stok=/login?form=keys', [
-      ['operation', 'read']
-    ]);
+    const keysRes = await this.postRaw('/cgi-bin/luci/;stok=/login?form=keys&operation=read', '', {
+      includeContentType: false
+    });
     const keysData = (keysRes.data as { password?: string[] } | undefined)?.password;
     if (!keysData?.[0] || !keysData[1]) {
       throw new Error('TP-Link form=keys response missing RSA modulus/exponent');
     }
-    const authRes = await this.postForm('/cgi-bin/luci/;stok=/login?form=auth', [
-      ['operation', 'read']
-    ]);
+    const authRes = await this.postRaw('/cgi-bin/luci/;stok=/login?form=auth&operation=read', '', {
+      includeContentType: false
+    });
     const authData = authRes.data as { key?: string[]; seq?: number } | undefined;
     if (!authData?.key?.[0] || !authData.key[1] || typeof authData.seq !== 'number') {
       throw new Error('TP-Link form=auth response missing signing key/seq');
@@ -159,22 +222,29 @@ export class TplinkRouterSGClient {
       iv,
       seq: authData.seq,
       signKeyHex: authData.key[0],
+      signExpHex: authData.key[1],
       pwdHashHex: hashTplinkPassword(this.password),
       rsaModHex: keysData[0],
       rsaExpHex: keysData[1]
     };
 
-    const loginPayload = JSON.stringify({
-      operation: 'login',
-      password: rsaEncryptHex(this.password, this.session.rsaModHex, this.session.rsaExpHex)
-    });
+    const encPwd = rsaEncryptHex(this.password, this.session.rsaModHex, this.session.rsaExpHex);
+    const loginPayload = `operation=login&password=${encPwd}&confirm=true`;
     const encrypted = aesEncryptBase64(loginPayload, key, iv);
-    const sign = buildSignature(this.session, encrypted.length, true);
-    const res = await this.postForm('/cgi-bin/luci/;stok=/login?form=login', [
-      ['sign', sign],
-      ['data', encrypted]
-    ]);
-    const stok = (res.data as { stok?: string } | undefined)?.stok;
+    const sign = buildSignature(this.session, encrypted.length, true, encrypted);
+    const res = await this.postForm(
+      '/cgi-bin/luci/;stok=/login?form=login',
+      [
+        ['sign', sign],
+        ['data', encrypted]
+      ],
+      false
+    );
+    const decoded =
+      typeof res.data === 'string'
+        ? (JSON.parse(aesDecryptBase64(res.data, key, iv)) as Record<string, unknown>)
+        : res;
+    const stok = (decoded.data as { stok?: string } | undefined)?.stok;
     if (!stok) {
       throw new Error('TP-Link login failed: missing stok token');
     }
@@ -188,13 +258,18 @@ export class TplinkRouterSGClient {
     if (!this.session || !this.stok) {
       throw new Error('TP-Link client not authorized');
     }
-    const encrypted = aesEncryptBase64(JSON.stringify(payload), this.session.key, this.session.iv);
-    const sign = buildSignature(this.session, encrypted.length, false);
+    const plainForm = serializeFormPayload(payload);
+    const encrypted = aesEncryptBase64(plainForm, this.session.key, this.session.iv);
+    const sign = buildSignature(this.session, encrypted.length, false, encrypted);
     const url = `/cgi-bin/luci/;stok=${this.stok}${pathAndQuery}`;
-    const res = await this.postForm(url, [
-      ['sign', sign],
-      ['data', encrypted]
-    ]);
+    const res = await this.postForm(
+      url,
+      [
+        ['sign', sign],
+        ['data', encrypted]
+      ],
+      true
+    );
     if (typeof res.data === 'string') {
       return JSON.parse(aesDecryptBase64(res.data, this.session.key, this.session.iv)) as Record<
         string,
@@ -204,48 +279,61 @@ export class TplinkRouterSGClient {
     return res;
   }
 
-  public async getStatus(): Promise<Record<string, unknown>> {
-    return this.requestEncrypted('/admin/status?form=all', { operation: 'read' });
+  protected clearSession(): void {
+    this.stok = '';
+    this.cookie = null;
+    this.session = null;
   }
 
-  public async getMeshNodes(): Promise<unknown[]> {
-    const res = await this.requestEncrypted('/admin/easymesh_network?form=mesh_sclient_list_all', {
+  protected async requestEndpoint(
+    path: string,
+    operation: string
+  ): Promise<Record<string, unknown>> {
+    return this.requestEncrypted(path, { operation });
+  }
+
+  public async getMeshTopology(): Promise<Record<string, unknown>> {
+    return this.requestEncrypted('/admin/easymesh_network?form=mesh_topology', {
       operation: 'read'
+    });
+  }
+
+  public async getSmartNetworkDevices(): Promise<unknown[]> {
+    const res = await this.requestEncrypted('/admin/smart_network?form=game_accelerator', {
+      operation: 'loadDevice'
     });
     return Array.isArray(res.data) ? res.data : [];
   }
 
-  public async logout(): Promise<void> {
-    if (!this.session || !this.stok) return;
-    try {
-      await this.requestEncrypted('/admin/system?form=logout', { operation: 'write' });
-    } catch {
-      // Best-effort logout
-    } finally {
-      this.stok = null;
-      this.cookie = null;
-      this.session = null;
-    }
-  }
-
   private async postForm(
     path: string,
-    fields: ReadonlyArray<readonly [string, string]>
+    fields: ReadonlyArray<readonly [string, string]>,
+    includeOrigin: boolean
   ): Promise<Record<string, unknown>> {
     const body = new URLSearchParams(fields.map(([k, v]) => [k, v])).toString();
+    return this.postRaw(path, body, { includeContentType: true, includeOrigin });
+  }
+
+  private async postRaw(
+    path: string,
+    body: string,
+    opts: { includeContentType: boolean; includeOrigin?: boolean }
+  ): Promise<Record<string, unknown>> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const headers: HeadersInit = this.cookie
-        ? {
-            'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            'x-requested-with': 'XMLHttpRequest',
-            cookie: this.cookie
-          }
-        : {
-            'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            'x-requested-with': 'XMLHttpRequest'
-          };
+      const headers = new Headers({
+        referer: `${this.baseUrl}/webpages/index.html`
+      });
+      if (opts.includeContentType) {
+        headers.set('content-type', 'application/x-www-form-urlencoded');
+      }
+      if (opts.includeOrigin) {
+        headers.set('origin', this.baseUrl);
+      }
+      if (this.cookie) {
+        headers.set('cookie', this.cookie);
+      }
       const resp = await undiciFetch(`${this.baseUrl}${path}`, {
         method: 'POST',
         redirect: 'manual',

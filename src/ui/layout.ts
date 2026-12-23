@@ -246,7 +246,11 @@ export function computeLayout(
     const total =
       infraW > 0 && hg.w > 0
         ? fitsBesideSingleInfra && singleInfra
-          ? Math.max(ownW, infraW, nodeSize(singleInfra).w + (SUBTREE_GAP + hg.w) * DOUBLE)
+          ? Math.max(
+              ownW,
+              infraW / DOUBLE +
+                Math.max(infraW / DOUBLE, nodeSize(singleInfra).w / DOUBLE + SUBTREE_GAP + hg.w)
+            )
           : Math.max(ownW, infraW + SUBTREE_GAP + hg.w)
         : Math.max(ownW, infraW, hg.w);
     spanW.set(node.id, total);
@@ -268,9 +272,12 @@ export function computeLayout(
     const singleInfra = infra.length === 1 ? infra[0] : undefined;
     const fitsBesideSingleInfra = canFitBesideSingleInfra(singleInfra, hg.h);
     const childrenTotalW =
-      infraW > 0 && hg.w > 0 && !fitsBesideSingleInfra
-        ? infraW + SUBTREE_GAP + hg.w
-        : infraW + (fitsBesideSingleInfra ? 0 : hg.w);
+      infraW > 0 && hg.w > 0
+        ? fitsBesideSingleInfra && singleInfra
+          ? infraW / DOUBLE +
+            Math.max(infraW / DOUBLE, nodeSize(singleInfra).w / DOUBLE + SUBTREE_GAP + hg.w)
+          : infraW + SUBTREE_GAP + hg.w
+        : infraW + hg.w;
     positionsMap.set(node.id, { x: leftX + mySpan / DOUBLE, y: topY + sz.h / DOUBLE });
 
     const childTopY = topY + sz.h + LEVEL_GAP_Y;

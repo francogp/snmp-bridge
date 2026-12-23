@@ -185,16 +185,31 @@ describe('server/tplinkProtocol + tplinkClient mock RSA/AES server', () => {
         }
         if (url.includes('form=login')) {
           const signHex = body.get('sign') ?? '';
-          const decryptedSign = privateDecrypt(
-            { key: privateKey, padding: constants.RSA_PKCS1_PADDING },
-            Buffer.from(signHex, 'hex')
-          ).toString('utf8');
+          const parts: string[] = [];
+          for (let offset = 0; offset < signHex.length; offset += modHex.length) {
+            parts.push(
+              privateDecrypt(
+                {
+                  key: privateKey,
+                  padding: constants.RSA_PKCS1_OAEP_PADDING,
+                  oaepHash: 'sha1'
+                },
+                Buffer.from(signHex.slice(offset, offset + modHex.length), 'hex')
+              ).toString('utf8')
+            );
+          }
+          const decryptedSign = parts.join('');
           const keyM = /k=([^&]+)/.exec(decryptedSign);
           const ivM = /i=([^&]+)/.exec(decryptedSign);
           sessionKey = keyM?.[1] ?? '';
           sessionIv = ivM?.[1] ?? '';
           res.setHeader('set-cookie', 'sysauth=mockcookie; Path=/');
-          res.end(JSON.stringify({ data: { stok: 'mockstok' } }));
+          const encStok = aesEncryptBase64(
+            JSON.stringify({ success: true, data: { stok: 'mockstok' } }),
+            Buffer.from(sessionKey, 'utf8'),
+            Buffer.from(sessionIv, 'utf8')
+          );
+          res.end(JSON.stringify({ data: encStok }));
           return;
         }
         if (url.includes('form=all')) {

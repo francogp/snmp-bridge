@@ -11,8 +11,9 @@ import type {
   TopologyPrefs
 } from '../shared/types.ts';
 import { createAlertsPanel } from './alertsPanel.ts';
-import { isDetailAliasEditing, renderDetailPanel } from './detailPanel.ts';
+import { destroyDetailPanel, isDetailAliasEditing, renderDetailPanel } from './detailPanel.ts';
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
+import { toggleQueuesCollapsed } from './gauges.ts';
 import {
   listHistorySwitches,
   renderHistoryCharts,
@@ -20,7 +21,13 @@ import {
 } from './historyView.ts';
 import type { NodePosition } from './layout.ts';
 import { nodeSize } from './nodeGeometry.ts';
-import { renderStatusBar, renderTopologySvg, showTooltip } from './renderer.ts';
+import {
+  cancelTooltip,
+  destroyTooltipCache,
+  renderStatusBar,
+  renderTopologySvg,
+  showTooltip
+} from './renderer.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
 export type { TopologyNode, TopologyPayload, TopologyPrefs, HistoryPayload };
@@ -463,7 +470,7 @@ export function mountTopologyWidget(
     lastData = data;
     renderStatusBar(statusBar, data.collectors);
     scheduleFastScanPoll(data);
-    const { nodeById, incomingLink, positions } = renderTopologySvg(svg, data, {
+    const { nodeById, incomingLink, positions, alertsById } = renderTopologySvg(svg, data, {
       expandedParents,
       expandAllHosts,
       selectedNodeId,
@@ -479,9 +486,13 @@ export function mountTopologyWidget(
         else expandedParents.add(nodeId);
         if (lastData) renderGraph(lastData);
       },
+      onToggleQueues: (nodeId) => {
+        toggleQueuesCollapsed(nodeId);
+        if (lastData) renderGraph(lastData);
+      },
       onHoverNode: (ev, node, inc) => showTooltip(tooltip, main, ev, node, inc, lastHistory),
       onLeaveNode: () => {
-        tooltip.style.display = 'none';
+        cancelTooltip(tooltip);
       },
       onFitBounds: (b) => {
         lastBounds = b;
@@ -491,7 +502,7 @@ export function mountTopologyWidget(
     lastNodeById = nodeById;
     lastIncomingLink = incomingLink;
     lastPositions = positions;
-    alertsPanel.update(data.nodes ?? []);
+    alertsPanel.update(data.nodes ?? [], alertsById);
     const editingAlias = !forceDetailRefresh && isDetailAliasEditing(detailPanel);
     if (selectedNodeId && !detailMutationInFlight && !editingAlias) {
       const sel = nodeById.get(selectedNodeId);
@@ -618,8 +629,11 @@ export function mountTopologyWidget(
       const res = await fetchFn(`${baseUrl}/topology/prefs`);
       if (!res.ok) return;
       const prefs = (await res.json()) as TopologyPrefs;
-      expandAllHosts = Boolean(prefs.expand_all_hosts);
+      const next = Boolean(prefs.expand_all_hosts);
+      const changed = next !== expandAllHosts;
+      expandAllHosts = next;
       expandChk.checked = expandAllHosts;
+      if (changed && lastData) renderGraph(lastData);
     } catch {
       // Optional endpoint; default false
     }
@@ -682,13 +696,33 @@ export function mountTopologyWidget(
     }
     closeDetailPanel();
   });
+  let cachedSvgRect: DOMRect | null = null;
+  const invalidateSvgRect = (): void => {
+    cachedSvgRect = null;
+  };
+  let svgResizeObserver: ResizeObserver | null = null;
+  if (typeof globalThis.ResizeObserver === 'function') {
+    svgResizeObserver = new globalThis.ResizeObserver(invalidateSvgRect);
+    svgResizeObserver.observe(svg);
+  }
+  globalThis.window?.addEventListener('resize', invalidateSvgRect, { passive: true });
+  globalThis.window?.addEventListener('scroll', invalidateSvgRect, {
+    capture: true,
+    passive: true
+  });
+  cleanups.push(() => {
+    svgResizeObserver?.disconnect();
+    globalThis.window?.removeEventListener('resize', invalidateSvgRect);
+    globalThis.window?.removeEventListener('scroll', invalidateSvgRect, true);
+  });
   bindSvg(
     svg,
     'wheel',
     (e) => {
       e.preventDefault();
       const factor = e.deltaY > 0 ? 1.12 : 0.89;
-      const rect = svg.getBoundingClientRect();
+      const rect = cachedSvgRect ?? svg.getBoundingClientRect();
+      cachedSvgRect = rect;
       const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
       const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
       const newW = Math.max(240, Math.min(8000, vb.w * factor));
@@ -763,15 +797,37 @@ export function mountTopologyWidget(
     })();
   });
 
-  const timer = setInterval(() => {
-    void fetchTopology();
+  let timer: ReturnType<typeof setInterval> | null = setInterval(() => {
+    if (!globalThis.document?.hidden) void fetchTopology();
   }, refreshMs);
 
-  void (async () => {
-    await fetchPrefs();
-    await fetchTopology();
+  const onVisibilityChange = (): void => {
+    if (globalThis.document?.hidden) {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (fastScanTimer !== null) {
+        clearTimeout(fastScanTimer);
+        fastScanTimer = null;
+      }
+      return;
+    }
+    if (timer === null) {
+      timer = setInterval(() => {
+        if (!globalThis.document?.hidden) void fetchTopology();
+      }, refreshMs);
+    }
+    void fetchTopology();
+  };
+  globalThis.document?.addEventListener('visibilitychange', onVisibilityChange);
+  cleanups.push(() => {
+    globalThis.document?.removeEventListener('visibilitychange', onVisibilityChange);
+  });
+
+  void Promise.allSettled([fetchPrefs(), fetchTopology()]).then(() => {
     void fetchHistory();
-  })();
+  });
 
   return {
     refresh: fetchTopology,
@@ -793,9 +849,14 @@ export function mountTopologyWidget(
         globalThis.cancelAnimationFrame(vbRafId);
         vbRafId = null;
       }
+      destroyTooltipCache(tooltip);
+      destroyDetailPanel(detailPanel);
       alertsPanel.destroy();
       for (const cleanup of cleanups) cleanup();
-      clearInterval(timer);
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
       container.textContent = '';
     }
   };

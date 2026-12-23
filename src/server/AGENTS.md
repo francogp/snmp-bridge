@@ -16,6 +16,9 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - **Tree inference frontier expansion**: in `topologyTree.ts`, Pass 2 must expand strictly from root-anchored switches (`rootRouterIds.has(pid) || parentMap.has(pid)`) before fallback Pass 3/4 so unparented access switches can never hijack unanchored core switches.
 - **Cross-layer MAC deduplication**: `appendRetainedCriticalNodes()` must add `retainedMac` back into `seenMacs`, and `appendWifiNodes()` must check/update `placedMacs` so no normalized MAC is emitted twice across FDB/ARP/Wi-Fi/retained layers.
 - **Deterministic seams & `Temporal`**: honor `input.nowTs` for `generated_at`/`etag` in `buildTopologyPayload()`, expose `reloadPersistedState()`, `runDailyCleanup(nowSec?)`, and `setLocalArpReader()` on `BridgeState` for deterministic tests, and use Node.js 26 `Temporal` API instead of `Date` / `Date.now()`.
+- **Modular TP-Link multi-dialect hierarchy**: Keep `tplinkHttpHelpers.ts` as a strict leaf module (`BaseTplinkClient`, `trimTplinkBaseUrl` allowing only `http:`/`https:`, bounded `undiciFetch` with `redirect: 'manual'`). Inherit shared LuCI AES/stok session logic from `BaseTplinkLuciClient` (`tplinkLuciBase.ts`), keep the module graph strictly acyclic, and fail loudly on unknown dialects in `tplinkProvider.ts`.
+- **Router FDB physical port resolution**: Resolve router child links via `resolveDevicePortLink()` skipping `down` and `/^bridge/i` interfaces, and track `:arp` and `:fdb` empty streaks independently in `collectSingleDeviceTopo()`.
+- **HTTP caching, compression & polling coalescing**: Precompress `topologyGzip` (`GZIP_LEVEL = 6`) on rebuild, bump `historyVersion` on cleanup/alias/refresh mutations, coalesce multi-step rebuilds with `opts?: { skipRebuild?: boolean }`, normalize `If-None-Match` (`W/"..."`, lists, `*`), and set `Cache-Control: public, max-age=31536000, immutable` strictly on content-hashed assets (`no-cache` on `index.html`/unhashed assets).
 
 ## Key Files
 
@@ -29,6 +32,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [main.ts](main.ts) — Native HTTP server entrypoint exposing all API endpoints and built UI assets.
 - [nvrClient.ts](nvrClient.ts) — Hikvision NVR ISAPI collector for camera status and disk health.
 - [poller.ts](poller.ts) — Polling orchestrator, rate calculation, ETag caching, and device state management.
+- [pollerOffline.ts](pollerOffline.ts) — Offline-node retention and anti-cascade transition helpers.
 - [pollerUtils.ts](pollerUtils.ts) — Shared polling types, CIDR host expansion, concurrency limiter, and rate helpers.
 - [pollerWinCollector.ts](pollerWinCollector.ts) — Windows Exporter and Hardware Exporter host polling coordinator with backoff.
 - [portClassifier.ts](portClassifier.ts) — Switch port and multi-MAC topology classification logic.
@@ -44,9 +48,14 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [topologyNodes.ts](topologyNodes.ts) — Node builders for routers, switches, hosts, NVR cameras, and Wi-Fi devices.
 - [topologyRetained.ts](topologyRetained.ts) — Retained critical and offline node synthesis helpers.
 - [topologyTree.ts](topologyTree.ts) — Pure multi-device tree inference (LLDP/FDB/cache parent selection and depth computation).
-- [tplinkClient.ts](tplinkClient.ts) — High-level TP-Link EasyMesh/SG polling client.
+- [tplinkAxProtocol.ts](tplinkAxProtocol.ts) — AX (non-SG) TP-Link HTTP protocol adapter using RSA PKCS#1 v1.5 and AES-128-CBC.
+- [tplinkClassicProtocol.ts](tplinkClassicProtocol.ts) — Classic (`TplinkRouter` / `TplinkRouterC6U`) TP-Link HTTP protocol adapter using MD5/RSA login.
+- [tplinkClient.ts](tplinkClient.ts) — High-level TP-Link EasyMesh/multi-dialect polling client.
+- [tplinkHttpHelpers.ts](tplinkHttpHelpers.ts) — Shared leaf HTTP helpers and `TplinkHttpClient` interface for modular TP-Link adapters.
+- [tplinkLuciBase.ts](tplinkLuciBase.ts) — Shared LuCI AES/stok session base class inherited by classic and AX TP-Link adapters.
 - [tplinkParsers.ts](tplinkParsers.ts) — Pure TP-Link EasyMesh parsers and ghost duplicate filtering helpers.
-- [tplinkProtocol.ts](tplinkProtocol.ts) — Native `node:crypto` TP-Link protocol framing and encryption helpers.
+- [tplinkProtocol.ts](tplinkProtocol.ts) — Native `node:crypto` TP-Link `TplinkRouterSG` protocol framing and encryption (ported from [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U), [PyPI](https://pypi.org/project/tplinkrouterc6u/)).
+- [tplinkProvider.ts](tplinkProvider.ts) — Multi-dialect TP-Link HTTP client factory mirroring `TplinkRouterProvider.get_client()`.
 - [winExporterClient.ts](winExporterClient.ts) — Prometheus `windows_exporter` and hardware exporter metric parser.
 
 ## Work Guidance

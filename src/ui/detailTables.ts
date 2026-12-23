@@ -147,6 +147,25 @@ function appendRouterInterfaces(
   panel.appendChild(tbl);
 }
 
+function appendRouterQueues(
+  panel: HTMLElement,
+  node: Extract<TopologyNode, { type: 'router' }>
+): void {
+  const queues = node.queues;
+  if (!queues?.length) return;
+  panel.appendChild(hEl('div', 'sb-dp-sec', 'Queues'));
+  const tbl = createDetailTable(['Queue', 'RX/TX Mbps', 'Paquetes (IN/OUT)', 'En cola (IN/OUT)']);
+  for (const q of queues) {
+    const tr = hEl('tr');
+    tr.appendChild(hEl('td', '', q.name));
+    tr.appendChild(hEl('td', '', formatRatePair(q.rx_mbps, q.tx_mbps)));
+    tr.appendChild(hEl('td', '', formatRatePair(q.packets_in, q.packets_out)));
+    tr.appendChild(hEl('td', '', formatRatePair(q.queues_in, q.queues_out)));
+    tbl.appendChild(tr);
+  }
+  panel.appendChild(tbl);
+}
+
 function appendApPorts(panel: HTMLElement, node: Extract<TopologyNode, { type: 'ap' }>): void {
   const ports = node.details?.ports;
   if (!ports?.length) return;
@@ -218,8 +237,10 @@ function appendStorageSection(panel: HTMLElement, node: TopologyNode): void {
 export function appendDetailSections(panel: HTMLElement, node: TopologyNode): void {
   if (node.type === 'nvr' && node.details) appendNvrSections(panel, node);
   else if (node.type === 'switch') appendSwitchPorts(panel, node);
-  else if (node.type === 'router') appendRouterInterfaces(panel, node);
-  else if (node.type === 'ap') appendApPorts(panel, node);
+  else if (node.type === 'router') {
+    appendRouterInterfaces(panel, node);
+    appendRouterQueues(panel, node);
+  } else if (node.type === 'ap') appendApPorts(panel, node);
   appendHddSection(panel, node);
   appendStorageSection(panel, node);
 }

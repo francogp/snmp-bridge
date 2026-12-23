@@ -2,7 +2,7 @@
  * Native Node.js HTTP server exposing all 15 SNMP Bridge endpoints and dist/ui assets.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import {
   createServer,
   type IncomingMessage,
@@ -11,6 +11,7 @@ import {
   type ServerResponse
 } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
+import { gzipSync } from 'node:zlib';
 
 import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
@@ -32,6 +33,97 @@ const HTTP_INTERNAL_ERROR = 500;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 const DEFAULT_HISTORY_HOURS = 24;
 const HOURS_PER_DAY = 24;
+const GZIP_LEVEL = 6;
+const HISTORY_CACHE_TTL_MS = 20_000;
+const HASHED_ASSET_RE = /-[A-Za-z0-9_-]{8,}\.(?:js|css)$/;
+const ETAG_HEX_LEN = 16;
+
+interface CachedBufferEntry {
+  readonly raw: Buffer;
+  readonly gzip: Buffer;
+  readonly etag: string;
+}
+
+interface StaticCacheEntry extends CachedBufferEntry {
+  readonly mime: string;
+  readonly mtimeMs: number;
+  readonly immutable: boolean;
+}
+
+interface HistoryCacheEntry extends CachedBufferEntry {
+  readonly version: number;
+  readonly expiresAtMs: number;
+}
+
+const staticAssetCache = new Map<string, StaticCacheEntry>();
+const historyCache = new Map<number, HistoryCacheEntry>();
+let cachedHtml: { raw: Buffer; gzip: Buffer; mtimeMs: number; key: string } | null = null;
+
+function acceptsGzip(req: IncomingMessage): boolean {
+  const hdr = req.headers['accept-encoding'];
+  const raw = Array.isArray(hdr) ? hdr.join(',') : (hdr ?? '');
+  return /\bgzip\b/i.test(raw);
+}
+
+function matchesIfNoneMatch(headerVal: string | string[] | undefined, etag: string): boolean {
+  if (!headerVal) return false;
+  const raw = Array.isArray(headerVal) ? headerVal.join(',') : headerVal;
+  const target = etag.replace(/^W\//i, '').trim();
+  for (const token of raw.split(',')) {
+    const t = token.trim();
+    if (!t) continue;
+    if (t === '*') return true;
+    if (t.replace(/^W\//i, '').trim() === target) return true;
+  }
+  return false;
+}
+
+function sendCachedBuffer(
+  req: IncomingMessage,
+  res: ServerResponse,
+  entry: CachedBufferEntry,
+  contentType: string,
+  cacheControl: string
+): void {
+  if (matchesIfNoneMatch(req.headers['if-none-match'], entry.etag)) {
+    res.writeHead(HTTP_NOT_MODIFIED, {
+      ETag: entry.etag,
+      Vary: 'Accept-Encoding',
+      'cache-control': cacheControl
+    });
+    res.end();
+    return;
+  }
+  const useGzip = acceptsGzip(req);
+  const body = useGzip ? entry.gzip : entry.raw;
+  res.writeHead(HTTP_OK, {
+    'content-type': contentType,
+    'cache-control': cacheControl,
+    ETag: entry.etag,
+    Vary: 'Accept-Encoding',
+    ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
+    'content-length': body.byteLength
+  });
+  res.end(body);
+}
+
+function getOrBuildHistoryEntry(state: BridgeState, hours: number): HistoryCacheEntry {
+  const nowMs = Temporal.Now.instant().epochMilliseconds;
+  const prev = historyCache.get(hours);
+  if (prev && prev.version === state.historyVersion && nowMs < prev.expiresAtMs) {
+    return prev;
+  }
+  const raw = Buffer.from(JSON.stringify(formatHistoryJson(state, hours)), 'utf8');
+  const entry: HistoryCacheEntry = {
+    raw,
+    gzip: gzipSync(raw, { level: GZIP_LEVEL }),
+    etag: `"${createHash('sha256').update(raw).digest('hex').slice(0, ETAG_HEX_LEN)}"`,
+    version: state.historyVersion,
+    expiresAtMs: nowMs + HISTORY_CACHE_TTL_MS
+  };
+  historyCache.set(hours, entry);
+  return entry;
+}
 
 const MIME_BY_EXT = new Map<string, string>([
   ['.html', 'text/html; charset=utf-8'],
@@ -186,17 +278,30 @@ function escapeHtmlAttr(raw: string): string {
     .replaceAll('"', '&quot;');
 }
 
-function serveStaticAsset(reqPath: string, res: ServerResponse): boolean {
+function serveStaticAsset(req: IncomingMessage, reqPath: string, res: ServerResponse): boolean {
   const rel = reqPath.replace(/^\/+/, '');
   if (!rel || rel.includes('..') || rel.includes('\\')) return false;
   const full = resolve(DIST_UI_DIR, rel);
   if (full !== DIST_UI_DIR && !full.startsWith(DIST_UI_DIR + sep)) return false;
-  if (!statSync(full, { throwIfNoEntry: false })?.isFile()) return false;
+  const st = statSync(full, { throwIfNoEntry: false });
+  if (!st?.isFile()) return false;
   const ext = extname(full).toLowerCase();
   if (ext === '.map') return false;
-  const mime = MIME_BY_EXT.get(ext) ?? 'application/octet-stream';
-  res.writeHead(HTTP_OK, { 'content-type': mime });
-  res.end(readFileSync(full));
+  let cached = staticAssetCache.get(full);
+  if (!cached || cached.mtimeMs !== st.mtimeMs) {
+    const raw = readFileSync(full);
+    cached = {
+      raw,
+      gzip: gzipSync(raw, { level: GZIP_LEVEL }),
+      etag: `"${createHash('sha256').update(raw).digest('hex').slice(0, ETAG_HEX_LEN)}"`,
+      mime: MIME_BY_EXT.get(ext) ?? 'application/octet-stream',
+      mtimeMs: st.mtimeMs,
+      immutable: HASHED_ASSET_RE.test(rel)
+    };
+    staticAssetCache.set(full, cached);
+  }
+  const cacheControl = cached.immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
+  sendCachedBuffer(req, res, cached, cached.mime, cacheControl);
   return true;
 }
 
@@ -229,6 +334,21 @@ function handleApiRequest(
     sendJson(res, HTTP_METHOD_NOT_ALLOWED, { detail: 'Method Not Allowed' });
     return;
   }
+  if (url.pathname === '/api/topology') {
+    sendCachedBuffer(
+      req,
+      res,
+      { raw: state.topologyJson, gzip: state.topologyGzip, etag: state.topologyEtag },
+      'application/json; charset=utf-8',
+      'no-store'
+    );
+    return;
+  }
+  if (url.pathname === '/api/history') {
+    const entry = getOrBuildHistoryEntry(state, clampHours(url, settings.retentionDays));
+    sendCachedBuffer(req, res, entry, 'application/json; charset=utf-8', 'no-store');
+    return;
+  }
   const handler = API_GET_ROUTES.get(url.pathname);
   if (!handler) {
     sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
@@ -237,19 +357,38 @@ function handleApiRequest(
   sendJson(res, HTTP_OK, handler(state, url, settings));
 }
 
-function serveTopologyHtml(res: ServerResponse, settings: Settings): void {
+function serveTopologyHtml(req: IncomingMessage, res: ServerResponse, settings: Settings): void {
   const indexPath = join(DIST_UI_DIR, 'index.html');
-  if (!existsSync(indexPath)) {
+  const st = statSync(indexPath, { throwIfNoEntry: false });
+  if (!st?.isFile()) {
     sendJson(res, HTTP_SERVICE_UNAVAILABLE, {
       detail: 'UI build not found (run npm run build:ui)'
     });
     return;
   }
-  const html = readFileSync(indexPath, 'utf8')
-    .replaceAll('__REFRESH_SECONDS__', String(settings.topologyUiRefresh))
-    .replaceAll('__SITE_NAME__', escapeHtmlAttr(settings.siteName));
-  res.writeHead(HTTP_OK, { 'content-type': 'text/html; charset=utf-8' });
-  res.end(html);
+  const key = `${String(settings.topologyUiRefresh)}:${settings.siteName}`;
+  if (!cachedHtml || cachedHtml.mtimeMs !== st.mtimeMs || cachedHtml.key !== key) {
+    const html = readFileSync(indexPath, 'utf8')
+      .replaceAll('__REFRESH_SECONDS__', String(settings.topologyUiRefresh))
+      .replaceAll('__SITE_NAME__', escapeHtmlAttr(settings.siteName));
+    const raw = Buffer.from(html, 'utf8');
+    cachedHtml = {
+      raw,
+      gzip: gzipSync(raw, { level: GZIP_LEVEL }),
+      mtimeMs: st.mtimeMs,
+      key
+    };
+  }
+  const useGzip = acceptsGzip(req);
+  const body = useGzip ? cachedHtml.gzip : cachedHtml.raw;
+  res.writeHead(HTTP_OK, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-cache',
+    Vary: 'Accept-Encoding',
+    ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
+    'content-length': body.byteLength
+  });
+  res.end(body);
 }
 
 async function handleTopologyRequest(
@@ -267,17 +406,17 @@ async function handleTopologyRequest(
   }
   const { pathname } = url;
   if (pathname === '/topology' && method === 'GET') {
-    serveTopologyHtml(res, settings);
+    serveTopologyHtml(req, res, settings);
     return;
   }
   if (pathname === '/topology/data' && method === 'GET') {
-    const inm = req.headers['if-none-match'];
-    if (inm && inm === state.topologyEtag) {
-      res.writeHead(HTTP_NOT_MODIFIED, { ETag: state.topologyEtag });
-      res.end();
-      return;
-    }
-    sendJson(res, HTTP_OK, state.getTopologyPayload(), { ETag: state.topologyEtag });
+    sendCachedBuffer(
+      req,
+      res,
+      { raw: state.topologyJson, gzip: state.topologyGzip, etag: state.topologyEtag },
+      'application/json; charset=utf-8',
+      'no-store'
+    );
     return;
   }
   if (pathname === '/topology/refresh' && method === 'POST') {
@@ -321,7 +460,8 @@ async function handleTopologyRequest(
     return;
   }
   if (pathname === '/topology/history' && method === 'GET') {
-    sendJson(res, HTTP_OK, formatHistoryJson(state, clampHours(url, settings.retentionDays)));
+    const entry = getOrBuildHistoryEntry(state, clampHours(url, settings.retentionDays));
+    sendCachedBuffer(req, res, entry, 'application/json; charset=utf-8', 'no-store');
     return;
   }
   sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
@@ -479,7 +619,7 @@ async function dispatchRequest(
     await handleTopologyRequest(req, res, url, method, settings, state);
     return;
   }
-  if (pathname.startsWith('/assets/') && method === 'GET' && serveStaticAsset(pathname, res)) {
+  if (pathname.startsWith('/assets/') && method === 'GET' && serveStaticAsset(req, pathname, res)) {
     return;
   }
   sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });

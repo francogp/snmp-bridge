@@ -510,4 +510,116 @@ describe('server/poller offline transition semantics', () => {
     state.rebuildTopology(t2);
     expect(db.getOfflineNodes().has(hostId)).toBe(false);
   });
+
+  it('transitions offline critical node to offline_retained with fresh 72h timer on unpin or ignore_alerts', () => {
+    const { state, db } = createOfflineTestState();
+    const t1 = 1_700_000_000;
+    const t2 = t1 + 100 * 3600;
+
+    state.rebuildTopology(t1);
+    const hostNode = state.topologyPayload.nodes.find((n) => n.mac === 'AA:BB:CC:00:00:50');
+    const hostId = hostNode?.id ?? '';
+    expect(hostId).toBeTruthy();
+
+    state.setNodeCritical(hostId, true);
+    const router = state.devices.get('router');
+    const sw = state.devices.get('switch');
+    if (router?.topo)
+      router.topo.arp = [{ if_index: 1, ip: '192.168.88.2', mac: 'AA:BB:CC:00:00:02' }];
+    if (sw?.topo) sw.topo.fdb = [];
+
+    // Even with a stale pre-existing offline_nodes row, cleanup must never delete a critical node
+    db.recordOfflineNode({
+      node_id: hostId,
+      name: 'Stale-Critical',
+      node_type: 'host',
+      ip: '192.168.88.50',
+      mac: 'AA:BB:CC:00:00:50',
+      vendor: null,
+      parent_id: 'switch',
+      parent_label: 'Port1',
+      last_online_ts: t1,
+      offline_since_ts: t1 - 200 * 3600
+    });
+    state.runDailyCleanup(t2);
+    state.rebuildTopology(t2);
+    expect(db.getOfflineNodes().has(hostId)).toBe(true);
+    expect(state.topologyPayload.nodes.find((n) => n.id === hostId)?.source).toBe(
+      'critical_retained'
+    );
+
+    // Unpinning while offline transitions to offline_retained with reset offline_since_ts
+    state.setNodeCritical(hostId, false);
+    const afterUnpin = state.topologyPayload.nodes.find((n) => n.id === hostId);
+    expect(afterUnpin?.source).toBe('offline_retained');
+    const offAfterUnpin = db.getOfflineNodes().get(hostId);
+    expect(offAfterUnpin?.offline_since_ts).toBeGreaterThanOrEqual(t1);
+
+    // Stays visible before 72h elapses
+    const before72h = (offAfterUnpin?.offline_since_ts ?? t2) + 71 * 3600;
+    state.runDailyCleanup(before72h);
+    state.rebuildTopology(before72h);
+    expect(db.getOfflineNodes().has(hostId)).toBe(true);
+
+    // Re-pin then switch directly to ignore_alerts while offline
+    state.setNodeCritical(hostId, true);
+    state.setNodeIgnoreAlerts(hostId, true);
+    const afterIgnore = state.topologyPayload.nodes.find((n) => n.id === hostId);
+    expect(afterIgnore?.source).toBe('offline_retained');
+    expect(afterIgnore?.ignore_alerts).toBe(true);
+
+    // Now that it is no longer critical, pruning past 72h removes it
+    const farPast = (db.getOfflineNodes().get(hostId)?.offline_since_ts ?? t2) + 73 * 3600;
+    state.runDailyCleanup(farPast);
+    state.rebuildTopology(farPast);
+    expect(db.getOfflineNodes().has(hostId)).toBe(false);
+  });
+
+  it('keeps critical offline nodes retained even when OFFLINE_RETENTION_HOURS is 0', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'crit-ret0-'));
+    tempDirs.push(dir);
+    const dbPath = join(dir, 'metrics.db');
+    const settings = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      DB_PATH: dbPath,
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.88.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      OFFLINE_RETENTION_HOURS: '0'
+    });
+    const db = new MetricsDB(dbPath, 7);
+    db.open();
+    openDbs.push(db);
+    const state = new BridgeState(
+      settings,
+      db,
+      { probeDevice: vi.fn(), probeHostSnmpv3: vi.fn() } as unknown as SnmpClient,
+      { poll: vi.fn(), shutdown: vi.fn() }
+    );
+    const t1 = 1_700_000_000;
+    db.setNodeCritical(
+      'host:crit-zero',
+      true,
+      {
+        last_name: 'Crit-Zero',
+        last_type: 'host',
+        last_ip: '192.168.88.222',
+        last_mac: 'AA:BB:CC:00:00:77',
+        last_parent_id: null,
+        last_parent_label: null,
+        last_seen_ts: t1
+      },
+      t1
+    );
+    state.reloadPersistedState();
+    state.runDailyCleanup(t1 + 365 * 24 * 3600);
+    state.rebuildTopology(t1 + 365 * 24 * 3600);
+    expect(state.topologyPayload.nodes.find((n) => n.id === 'host:crit-zero')?.source).toBe(
+      'critical_retained'
+    );
+  });
 });

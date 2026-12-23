@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vite-plus/test';
 
-import { DEVICE_KINDS } from '../src/shared/deviceKinds.ts';
+import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, isDeviceKind } from '../src/shared/deviceKinds.ts';
 import { fullestDisk } from '../src/shared/diskFormat.ts';
 import type { TopologyLink, TopologyNode, TopologyPayload } from '../src/shared/types.ts';
 import { createAlertsPanel } from '../src/ui/alertsPanel.ts';
 import { renderDetailPanel } from '../src/ui/detailPanel.ts';
+import { appendDetailSections } from '../src/ui/detailTables.ts';
 import {
   createFaIconSvg,
   FA_ALERT_ICONS,
@@ -13,11 +14,12 @@ import {
   resolveDeviceKind,
   stripeGlyphColor
 } from '../src/ui/deviceIcons.ts';
-import { nodeGauges } from '../src/ui/gauges.ts';
+import { nodeGauges, toggleQueuesCollapsed } from '../src/ui/gauges.ts';
 import { computeLayout, TRUNK_OFFSET_Y } from '../src/ui/layout.ts';
 import { getNodeAlerts } from '../src/ui/nodeAlerts.ts';
 import { nodeSize } from '../src/ui/nodeGeometry.ts';
 import { mountTopologyWidget } from '../src/ui/plugin.ts';
+import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
 
 const ROUTER: TopologyNode = {
   id: 'r1',
@@ -733,8 +735,8 @@ describe('ui/plugin', () => {
     expect(cardSvg.querySelector('.sb-crown-badge svg path')).not.toBeNull();
     expect(cardSvg.querySelector('.sb-crown-badge')?.textContent).not.toContain('📌');
     expect(cardSvg.querySelector('.sb-crown-badge rect')).toBeNull();
-    expect(cardSvg.querySelector('.sb-card-stripe')).not.toBeNull();
-    expect(cardSvg.querySelector('clipPath')).not.toBeNull();
+    expect(cardSvg.querySelector('path.sb-card-stripe')).not.toBeNull();
+    expect(cardSvg.querySelector('clipPath')).toBeNull();
     const alertCardSvg = renderStandaloneNodeCardSvg({ ...hostNode, status: 'down' });
     expect(alertCardSvg.querySelector('.sb-alert-badge svg path')).not.toBeNull();
 
@@ -816,6 +818,16 @@ describe('ui/plugin', () => {
         vendor: 'Hewlett Packard Enterprise'
       })
     ).toBe('server');
+    expect(resolveDeviceKind({ id: 'nas1', name: 'TS-X53D', type: 'host' })).toBe('nas');
+    expect(
+      resolveDeviceKind({ id: 'nas2', name: 'Storage', type: 'host', vendor: 'QNAP Systems' })
+    ).toBe('nas');
+    expect(
+      resolveDeviceKind({ id: 'srv1', name: 'minisforum', type: 'host', sys_descr: 'Ubuntu Linux' })
+    ).toBe('server');
+    expect(isDeviceKind('nas')).toBe(true);
+    expect(DEVICE_KIND_LABELS_ES.server).not.toBe(DEVICE_KIND_LABELS_ES.nas);
+    expect(FA_DEVICE_ICONS.nas.path).not.toBe(FA_DEVICE_ICONS.server.path);
     // Hostname / sys_descr heuristics
     expect(resolveDeviceKind({ id: 'h5', name: 'NB-FRANCO', type: 'host' })).toBe('laptop');
     expect(resolveDeviceKind({ id: 'h6', name: 'iPhone-Juan', type: 'wifi_client' })).toBe('phone');
@@ -937,6 +949,39 @@ describe('ui/plugin', () => {
     await Promise.resolve();
     expect(saveMock).toHaveBeenCalledWith('h1', 'laptop');
     expect(menu?.classList.contains('sb-hidden')).toBe(true);
+
+    // Type-to-filter combobox: typing on trigger opens menu, filters accent-insensitively, shows empty state
+    trigger?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true })
+    );
+    expect(menu?.classList.contains('sb-hidden')).toBe(false);
+    const search = menu?.querySelector<HTMLInputElement>('.sb-dp-icon-search');
+    const empty = menu?.querySelector<HTMLElement>('.sb-dp-icon-empty');
+    expect(search?.value).toBe('c');
+
+    if (search) {
+      search.value = 'camara';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const visibleCam = [...opts].filter((o) => !o.classList.contains('sb-hidden'));
+    expect(visibleCam.some((o) => o.dataset.value === 'camera')).toBe(true);
+    expect(empty?.classList.contains('sb-hidden')).toBe(true);
+
+    if (search) {
+      search.value = 'zzzz-no-match';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(empty?.classList.contains('sb-hidden')).toBe(false);
+
+    if (search) {
+      search.value = 'nas';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      search.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      );
+    }
+    await Promise.resolve();
+    expect(saveMock).toHaveBeenCalledWith('h1', 'nas');
   });
 
   it('keeps taller host beside single switch above its trunk and keeps public hosts below WAN pills', () => {
@@ -1020,5 +1065,90 @@ describe('ui/plugin', () => {
       const routerTop = rPos.y - nodeSize(router).h / 2;
       expect(pubWebPos.y).toBeGreaterThanOrEqual(routerTop);
     }
+  });
+
+  it('renders offline_retained non-critical nodes with ARP style and discreet ghost badge (no critical alert)', () => {
+    const quietRetained: TopologyNode = {
+      id: 'arp:70:1A:B8:79:2B:6F',
+      name: 'Celia-PC',
+      type: 'host',
+      ip: '192.168.88.240',
+      status: 'down',
+      source: 'offline_retained'
+    };
+    const arpNode: TopologyNode = {
+      id: 'arp:11:22:33:44:55:66',
+      name: '192.168.88.25',
+      type: 'host',
+      ip: '192.168.88.25',
+      status: 'arp',
+      source: 'arp_fallback'
+    };
+    const critRetained: TopologyNode = {
+      id: 'arp:AA:BB:CC:DD:EE:FF',
+      name: 'CritServer',
+      type: 'host',
+      ip: '192.168.88.99',
+      status: 'down',
+      source: 'critical_retained',
+      critical: true
+    };
+
+    expect(getNodeAlerts(quietRetained)).toEqual([]);
+    expect(getNodeAlerts(arpNode)).toEqual([]);
+    expect(getNodeAlerts(critRetained).map((a) => a.label)).toEqual(['Offline (Crítico)']);
+
+    const retainedSvg = renderStandaloneNodeCardSvg(quietRetained);
+    expect(retainedSvg.querySelector('.sb-ghost-badge')).not.toBeNull();
+    expect(retainedSvg.querySelector('.sb-alert-badge')).toBeNull();
+    expect(retainedSvg.querySelector('rect[stroke-dasharray="2,3"]')).not.toBeNull();
+    expect(retainedSvg.querySelector('g[opacity="0.62"]')).toBeNull();
+
+    const arpSvg = renderStandaloneNodeCardSvg(arpNode);
+    expect(arpSvg.querySelector('.sb-ghost-badge')).toBeNull();
+    expect(arpSvg.querySelector('.sb-alert-badge')).toBeNull();
+  });
+
+  it('renders simple queues table inside router detail panel', () => {
+    const router: TopologyNode = {
+      id: 'router',
+      name: 'MikroTik-Franco',
+      type: 'router',
+      ip: '192.168.88.1',
+      status: 'up',
+      queues: [
+        {
+          name: 'Balance-ISP1-Franco',
+          rx_mbps: 1.5,
+          tx_mbps: 0.4,
+          bytes_in: 1024,
+          bytes_out: 2048,
+          packets_in: 100,
+          packets_out: 80,
+          queues_in: 2,
+          queues_out: 0
+        }
+      ]
+    };
+    const panel = document.createElement('div');
+    appendDetailSections(panel, router);
+    expect(panel.textContent).toContain('Queues');
+    expect(panel.textContent).toContain('Balance-ISP1-Franco');
+    expect(panel.textContent).toContain('1.5/0.4');
+    expect(panel.textContent).toContain('100/80');
+    expect(panel.textContent).toContain('2/0');
+
+    const gauges = nodeGauges(router);
+    expect(gauges).toEqual([]);
+    const expandedSvg = renderStandaloneNodeCardSvg(router);
+    expect(expandedSvg.querySelector('.sb-queues-toggle')?.textContent).toContain('QUEUES (1)');
+    expect(expandedSvg.textContent).toContain('Balance-ISP1-Franco');
+    expect(expandedSvg.textContent).toContain('1.5/0.4M');
+
+    expect(toggleQueuesCollapsed(router.id)).toBe(true);
+    const collapsedSvg = renderStandaloneNodeCardSvg(router);
+    expect(collapsedSvg.querySelector('.sb-queues-toggle')?.textContent).toContain('QUEUES (1)');
+    expect(collapsedSvg.textContent).not.toContain('Balance-ISP1-Franco');
+    expect(toggleQueuesCollapsed(router.id)).toBe(false);
   });
 });

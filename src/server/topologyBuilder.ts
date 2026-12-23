@@ -71,6 +71,7 @@ export interface TopologyBuildInput {
 
 export function buildTopologyPayload(input: TopologyBuildInput): {
   payload: TopologyPayload;
+  json: Buffer;
   etag: string;
 } {
   const routers = [...input.devices.values()].filter((d) => d.role === 'router');
@@ -157,6 +158,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     generated_at:
       input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
   };
-  const etag = `"${createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, ETAG_HEX_LEN)}"`;
-  return { payload, etag };
+  const serialized = JSON.stringify(payload);
+  const etag = `"${createHash('sha256').update(serialized).digest('hex').slice(0, ETAG_HEX_LEN)}"`;
+  return { payload, json: Buffer.from(serialized, 'utf8'), etag };
 }

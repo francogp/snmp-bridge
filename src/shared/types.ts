@@ -9,6 +9,17 @@ export type NodeZone = 'lan' | 'public';
 export type WifiBand = '2.4G' | '5G' | '6G' | 'wired' | 'backhaul' | 'unknown';
 export type HubKind = 'virtual_host' | 'multi_nic' | 'hub' | 'pending';
 
+export interface BackhaulBandInfo {
+  readonly mbps: number | null;
+  readonly rssi: number | null;
+  readonly level: number | null;
+}
+
+export interface BackhaulInfo {
+  readonly g24?: BackhaulBandInfo | null;
+  readonly g5?: BackhaulBandInfo | null;
+}
+
 export interface MeshAp {
   readonly name: string;
   readonly model: string;
@@ -16,6 +27,12 @@ export interface MeshAp {
   readonly mac: string | null;
   readonly cpu_pct: number | null;
   readonly mem_used_pct: number | null;
+  readonly parent_mac?: string | null;
+  readonly location?: string | null;
+  readonly role?: string | null;
+  readonly firmware_version?: string | null;
+  readonly hardware_version?: string | null;
+  readonly backhaul?: BackhaulInfo | null;
 }
 
 export interface MeshClient {
@@ -25,6 +42,9 @@ export interface MeshClient {
   readonly band: WifiBand;
   readonly rssi: number | null;
   readonly ap_mac?: string | null;
+  readonly tx_rate_mbps?: number | null;
+  readonly rx_rate_mbps?: number | null;
+  readonly is_wired?: boolean;
 }
 
 export interface StorageVolume {
@@ -147,8 +167,21 @@ export interface WanNode extends BaseTopologyNode {
   readonly type: 'wan';
 }
 
+export interface RouterQueueMetric {
+  readonly name: string;
+  readonly rx_mbps: number | null;
+  readonly tx_mbps: number | null;
+  readonly bytes_in: number | null;
+  readonly bytes_out: number | null;
+  readonly packets_in: number | null;
+  readonly packets_out: number | null;
+  readonly queues_in: number | null;
+  readonly queues_out: number | null;
+}
+
 export interface RouterNode extends BaseTopologyNode {
   readonly type: 'router';
+  readonly queues?: readonly RouterQueueMetric[];
   readonly details?: {
     readonly interfaces?: readonly InterfaceDetail[];
   };
@@ -191,6 +224,7 @@ export interface ApNode extends BaseTopologyNode {
   readonly type: 'ap';
   readonly location?: string | null;
   readonly role?: string | null;
+  readonly hardware_version?: string | null;
   readonly details?: {
     readonly ports?: readonly ApPortDetail[];
     readonly mlo?: MloStatus;
@@ -234,6 +268,7 @@ export interface TopologyLink {
   readonly rssi?: number | null;
   readonly rx_mbps?: number | null;
   readonly tx_mbps?: number | null;
+  readonly backhaul?: BackhaulInfo | null;
 }
 
 export interface CollectorStatus {

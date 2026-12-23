@@ -45,6 +45,11 @@ export const FA_DEVICE_ICONS: Readonly<Record<DeviceKind, FaIconDef>> = {
     viewBox: '0 0 512 512',
     path: 'M64 32C28.7 32 0 60.7 0 96v64c0 35.3 28.7 64 64 64H448c35.3 0 64-28.7 64-64V96c0-35.3-28.7-64-64-64H64zm280 72a24 24 0 1 1 0 48 24 24 0 1 1 0-48zm48 24a24 24 0 1 1 48 0 24 24 0 1 1 -48 0zM64 288c-35.3 0-64 28.7-64 64v64c0 35.3 28.7 64 64 64H448c35.3 0 64-28.7 64-64V352c0-35.3-28.7-64-64-64H64zm280 72a24 24 0 1 1 0 48 24 24 0 1 1 0-48zm56 24a24 24 0 1 1 48 0 24 24 0 1 1 -48 0z'
   },
+  // fa-database (448x512)
+  nas: {
+    viewBox: '0 0 448 512',
+    path: 'M448 80v48c0 44.2-100.3 80-224 80S0 172.2 0 128V80C0 35.8 100.3 0 224 0S448 35.8 448 80zM393.2 214.7c20.8-7.4 39.9-16.9 54.8-28.6V288c0 44.2-100.3 80-224 80S0 332.2 0 288V186.1c14.9 11.8 34 21.2 54.8 28.6C99.7 230.7 159.5 240 224 240s124.3-9.3 169.2-25.3zM0 346.1c14.9 11.8 34 21.2 54.8 28.6C99.7 390.7 159.5 400 224 400s124.3-9.3 169.2-25.3c20.8-7.4 39.9-16.9 54.8-28.6V432c0 44.2-100.3 80-224 80S0 476.2 0 432V346.1z'
+  },
   // fa-cubes (576x512)
   vm: {
     viewBox: '0 0 576 512',
@@ -288,6 +293,15 @@ const PRINTER_VENDORS = [
   'konica'
 ] as const;
 const VM_VENDORS = ['vmware', 'proxmox', 'qemu', 'kvm', 'xen', 'hyper-v'] as const;
+const NAS_VENDORS = [
+  'qnap',
+  'synology',
+  'asustor',
+  'buffalo',
+  'drobo',
+  'wd my cloud',
+  'western digital'
+] as const;
 const SERVER_VENDORS = ['supermicro', 'hewlett packard enterprise', 'hpe'] as const;
 const IOT_VENDORS = ['espressif', 'tuya', 'sonoff', 'shelly', 'tasmota', 'aqara'] as const;
 const UPS_VENDORS = ['apc', 'american power conversion', 'eaton', 'cyberpower'] as const;
@@ -306,18 +320,8 @@ const AP_VENDORS = [
 
 const PRINTER_TEXT = ['imp-', 'print', 'laserjet', 'mfp'] as const;
 const VM_TEXT = ['vm-', 'esxi', 'proxmox', 'docker'] as const;
-const SERVER_TEXT = [
-  'nas',
-  'srv',
-  'server',
-  'linux',
-  'ubuntu',
-  'debian',
-  'truenas',
-  'qnap',
-  'synology',
-  'poweredge'
-] as const;
+const NAS_TEXT = ['nas', 'truenas', 'qnap', 'synology', 'diskstation', 'ts-x53'] as const;
+const SERVER_TEXT = ['srv', 'server', 'linux', 'ubuntu', 'debian', 'poweredge'] as const;
 const LAPTOP_TEXT = ['nb-', 'note', 'laptop', 'macbook', 'thinkpad'] as const;
 const TABLET_TEXT = ['ipad', 'tablet', 'tab-', 'galaxy-tab', 'kindle'] as const;
 const TV_TEXT = [
@@ -366,6 +370,7 @@ function matchKindFromText(text: string): DeviceKind | null {
   if (includesAny(text, TABLET_TEXT)) return 'tablet';
   if (includesAny(text, IOT_TEXT)) return 'iot';
   if (includesAny(text, AP_TEXT)) return 'ap';
+  if (includesAny(text, NAS_TEXT)) return 'nas';
   if (includesAny(text, SERVER_TEXT)) return 'server';
   if (includesAny(text, LAPTOP_TEXT)) return 'laptop';
   if (includesAny(text, PHONE_TEXT)) return 'phone';
@@ -393,6 +398,7 @@ export function resolveDeviceKind(node: TopologyNode): DeviceKind {
   if (vendor) {
     if (includesAny(vendor, PRINTER_VENDORS)) return 'printer';
     if (includesAny(vendor, VM_VENDORS)) return 'vm';
+    if (includesAny(vendor, NAS_VENDORS)) return 'nas';
     if (includesAny(vendor, SERVER_VENDORS)) return 'server';
     if (includesAny(vendor, UPS_VENDORS)) return 'ups';
     if (includesAny(vendor, IOT_VENDORS)) return 'iot';

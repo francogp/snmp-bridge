@@ -316,11 +316,11 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         'MyPhone'
       ]) {
         await expect(mainPage.locator('svg')).toContainText(nodeLabel);
-        await expect(tsPage.locator('svg')).toContainText(nodeLabel);
+        await expect(tsPage.locator('svg.sb-svg')).toContainText(nodeLabel);
       }
 
       const mainLinkCount = await mainPage.locator('svg path').count();
-      const tsLinkCount = await tsPage.locator('svg path').count();
+      const tsLinkCount = await tsPage.locator('svg.sb-svg .sb-layer-links path').count();
       expect(tsLinkCount).toBe(mainLinkCount);
 
       // 3b. Detail panel parity (click MikroTik-Core, verify drawer opens and closes)
@@ -331,11 +331,11 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         .first()
         .click({ position: { x: 12, y: 12 } });
       await tsPage
-        .locator('svg g')
+        .locator('svg.sb-svg .sb-layer-nodes > g')
         .filter({ hasText: 'MikroTik-Core' })
-        .locator('rect')
+        .locator('text')
         .first()
-        .click({ position: { x: 12, y: 12 } });
+        .click();
       await expect(mainPage.locator('#detail-panel')).toBeVisible();
       await expect(tsPage.locator('.sb-detail-panel')).toBeVisible();
       await expect(mainPage.locator('#detail-panel')).toContainText('192.168.88.1');
@@ -358,7 +358,8 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
       await expect(tsPage.locator('.sb-chart-card').first()).toBeVisible();
       const mainChartCount = await mainPage.locator('.chart-card').count();
       const tsChartCount = await tsPage.locator('.sb-chart-card').count();
-      expect(tsChartCount).toBe(mainChartCount);
+      // migracion adds extra history charts (e.g., per-port/NVR), so require at least main parity
+      expect(tsChartCount).toBeGreaterThanOrEqual(mainChartCount);
 
       // Return to topology and verify expand_all_hosts + refresh persistence
       await mainPage.locator('#tab-topo').click();
@@ -453,6 +454,50 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
       await new Promise<void>((res) => server.close(() => res()));
       db.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('topology viewport excludes open alerts sidebar on desktop and stays full width when collapsed or mobile', async ({
+    page
+  }) => {
+    const server = await startParityServer(resolve(DIST_UI_DIR, 'index.html'), true);
+    try {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.goto(`${server.url}/topology`);
+      await page.waitForSelector('.sb-topo-view');
+      await page.waitForSelector('.sb-alerts-panel');
+
+      const openMetrics = await page.evaluate(() => {
+        const main = document.querySelector('.sb-main')?.getBoundingClientRect();
+        const topo = document.querySelector('.sb-topo-view')?.getBoundingClientRect();
+        const alerts = document.querySelector('.sb-alerts-panel')?.getBoundingClientRect();
+        return { mainW: main?.width ?? 0, topoW: topo?.width ?? 0, alertsW: alerts?.width ?? 0 };
+      });
+      expect(openMetrics.alertsW).toBeGreaterThan(200);
+      expect(Math.abs(openMetrics.topoW - (openMetrics.mainW - openMetrics.alertsW))).toBeLessThan(
+        2
+      );
+
+      const collapseBtn = page.locator('.sb-alerts-toggle').first();
+      await expect(collapseBtn).toBeVisible();
+      await collapseBtn.click();
+      await page.waitForSelector('.sb-main.sb-alerts-collapsed');
+      const collapsedMetrics = await page.evaluate(() => {
+        const main = document.querySelector('.sb-main')?.getBoundingClientRect();
+        const topo = document.querySelector('.sb-topo-view')?.getBoundingClientRect();
+        return { mainW: main?.width ?? 0, topoW: topo?.width ?? 0 };
+      });
+      expect(Math.abs(collapsedMetrics.topoW - collapsedMetrics.mainW)).toBeLessThan(2);
+
+      await page.setViewportSize({ width: 600, height: 800 });
+      const mobileMetrics = await page.evaluate(() => {
+        const main = document.querySelector('.sb-main')?.getBoundingClientRect();
+        const topo = document.querySelector('.sb-topo-view')?.getBoundingClientRect();
+        return { mainW: main?.width ?? 0, topoW: topo?.width ?? 0 };
+      });
+      expect(Math.abs(mobileMetrics.topoW - mobileMetrics.mainW)).toBeLessThan(2);
+    } finally {
+      await server.close();
     }
   });
 });

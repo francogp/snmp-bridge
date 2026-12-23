@@ -1,6 +1,6 @@
 # snmp-bridge
 
-Lightweight FastAPI bridge that **zero-config auto-discovers N routers, N switches, and end-host telemetry** across one or more subnets (`LAN_CIDRS`), with zero hardcoded device lists or vendor tables:
+Lightweight Node.js 26 / TypeScript bridge (migrated from the legacy FastAPI reference) that **zero-config auto-discovers N routers, N switches, and end-host telemetry** across one or more subnets (`LAN_CIDRS`), with zero hardcoded device lists or vendor tables:
 
 - **Multi-router & multi-switch auto-discovery** (`SNMPv3 authPriv` SHA/AES + `SNMPv2c`): discovers devices via ARP + bounded sweep (`<= 1024` hosts), deduplicates by chassis MAC, infers parent-child links using **LLDP** (filtering flooded L2 ports) + **downlink-only FDB rooted BFS** from WAN-backed routers, and parses SwOS port layouts dynamically from `sysDescr`.
 - **Dynamic multi-MAC port classifier** (`app/port_classifier.py`): distinguishes **`virtual_host` (`Hipervisor / VMs`)**, **`multi_nic` (`Multi-interfaz`)**, **`hub` (`No admin`)**, and provisional **`pending` (`Escaneando…`)** during the initial sweep using a **SQLite-cached IEEE OUI database** (with offline fallback), IEEE 802 **LAA (`U/L`)** bit, `/40` prefix/sequence clustering, and LLDP `sysCapEnabled` bitmask. Includes a `node_overrides` SQLite table ready for future UI annotations.
@@ -9,7 +9,7 @@ Lightweight FastAPI bridge that **zero-config auto-discovers N routers, N switch
 - **Rich naming hierarchy**: prioritizes `custom_name` → `real_name` (live `sysName` / Linux hostname / DHCP hostname) → `alias` (`.env` / DHCP comment) → `parent_tag` (parent port label) → `ip` → `mac`. Tooltip and side panel expose all distinct names and `Otras IPs`.
 - **Alternative SNMP ports**: `SNMP_DEFAULT_PORT` and per-host `SNMP_PORT_OVERRIDES` (e.g. `192.168.1.253:1161` when `161/udp` is occupied by OpenCanary).
 - **Windows hosts** (optional, auto-discovered): `windows_exporter v0.32.2` (`:9182`) with `performancecounter` (`Thermal Zone Information`) + optional `:9888` (`HardwareExporterWindows`).
-- **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, `tplinkrouterc6u`), and **RouterOS v7 REST API** (optional, DHCP comments/hostnames).
+- **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, native modular TypeScript port of [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U) / [PyPI](https://pypi.org/project/tplinkrouterc6u/) supporting `TplinkRouterSG`, `AX`, and `classic` dialects), and **RouterOS v7 REST API** (optional, DHCP comments/hostnames).
 
 Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + 24h charts UI (`/topology?embed=1`).
 
@@ -52,7 +52,7 @@ services:
         max-size: ${LOG_MAX_SIZE:-10m}
         max-file: '${LOG_MAX_FILE:-3}'
     healthcheck:
-      test: ['CMD', 'python', '-m', 'app.healthcheck']
+      test: ['CMD', 'node', 'dist/server/healthcheck.js']
       interval: ${HEALTHCHECK_INTERVAL:-30s}
       timeout: 5s
       retries: 3
@@ -98,7 +98,7 @@ OUI_SOURCE_URL=https://standards-oui.ieee.org/oui/oui.txt
 OUI_FETCH_TIMEOUT_SECONDS=15
 
 # Offline node retention & daily cleanup schedule
-OFFLINE_RETENTION_HOURS=72
+OFFLINE_RETENTION_HOURS=336
 DB_CLEANUP_HOUR=0
 
 # SNMPv3 authPriv credentials (routers + Linux/QNAP hosts)
@@ -124,15 +124,16 @@ See [.env.example](.env.example) for the complete list (TP-Link EasyMesh, Hikvis
 docker compose up -d
 # Or build locally:
 docker compose -f compose.dev.yaml up -d --build
-# Run unit tests (legacy Python reference):
-python3 -m unittest discover -s tests -v
-# TypeScript / Node.js 26 build and verification:
+# TypeScript / Node.js 26 build and full verification (Vitest + Playwright E2E):
 npm run build
+npm test
 npm run test:coverage
 # Extended topology PBT, stateful MBT, metamorphic, and layout suites (PBT_RUNS=500):
 npm run test:matrix:deep
-# Playwright E2E parity (supports optional PARITY_MAIN_URL and PARITY_TS_URL):
+# Playwright E2E parity standalone (requires Chromium via `playwright install chromium`):
 npm run test:e2e
+# Legacy Python reference unit tests:
+python3 -m unittest discover -s tests -v
 ```
 
 SQLite data lives in the named Docker volume `snmp-bridge-data` (no manual `mkdir`/`chown` needed). With `latest` + `pull_policy: always`, redeploying automatically pulls the newest CI-tested image.

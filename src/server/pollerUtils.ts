@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 
 import { normalizeMac } from '../shared/mac.ts';
-import type { MeshAp, MeshClient, TopologyPayload } from '../shared/types.ts';
+import type { MeshAp, MeshClient, RouterQueueMetric, TopologyPayload } from '../shared/types.ts';
 import type { DbNodeOverride } from './db.ts';
 import type { SnmpInterfaceMetric, SnmpSwitchPortMetric } from './snmpTypes.ts';
 
@@ -52,6 +52,7 @@ export interface ManagedDevice {
     storage_used_pct?: number | null;
     interfaces?: Array<SnmpInterfaceMetric & { rx_mbps?: number | null; tx_mbps?: number | null }>;
     ports?: Array<SnmpSwitchPortMetric & { rx_mbps?: number | null; tx_mbps?: number | null }>;
+    queues?: readonly RouterQueueMetric[];
   } | null;
   topo: {
     router_macs?: string[];

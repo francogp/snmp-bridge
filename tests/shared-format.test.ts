@@ -28,10 +28,12 @@ describe('shared/format', () => {
   });
 
   it('shortens port labels cleanly', () => {
-    expect(shortPortLabel('Port 4 (Franco-PC)')).toBe('Port4');
+    expect(shortPortLabel('Port 4 (Franco-PC)')).toBe('Ether 4');
+    expect(shortPortLabel('Port6 (MikroTik-Franco)')).toBe('Ether 6');
     expect(shortPortLabel('SFP 1 uplink')).toBe('SFP1');
     expect(shortPortLabel('SFP+ 1 (Core)')).toBe('SFP+1');
-    expect(shortPortLabel('ether1-ISP1-franco')).toBe('ether1');
+    expect(shortPortLabel('ether1-ISP1-franco')).toBe('Ether 1');
+    expect(shortPortLabel('ether4-LAN')).toBe('Ether 4');
     expect(shortPortLabel('LAN AP')).toBe('LAN');
     expect(shortPortLabel('')).toBe('');
   });

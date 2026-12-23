@@ -11,6 +11,8 @@ import type {
 import { buildNodeFields } from './detailFields.ts';
 import { renderNodeHistorySparklines } from './historyView.ts';
 import { computeLayout, type NodePosition } from './layout.ts';
+import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
+import { nodeSize } from './nodeGeometry.ts';
 import { renderTopologyNode, type NodeCardCallbacks } from './rendererCards.ts';
 import { renderTopologyLink } from './rendererLinks.ts';
 import { hEl, svgEl } from './svgDom.ts';
@@ -107,9 +109,51 @@ interface TooltipCache {
   historyRef: HistoryPayload | null | undefined;
   ttW: number;
   ttH: number;
+  hostContainer: HTMLElement;
+  hostRect: DOMRect | null;
+  rafId: number | null;
+  resizeObserver: ResizeObserver | null;
+  onInvalidate: () => void;
 }
 
 const tooltipCaches = new WeakMap<HTMLElement, TooltipCache>();
+
+function attachTooltipHostListeners(cache: TooltipCache): void {
+  if (typeof globalThis.ResizeObserver === 'function') {
+    const ro = new globalThis.ResizeObserver(() => {
+      cache.hostRect = null;
+    });
+    ro.observe(cache.hostContainer);
+    cache.resizeObserver = ro;
+  }
+  globalThis.window?.addEventListener('resize', cache.onInvalidate, { passive: true });
+  globalThis.window?.addEventListener('scroll', cache.onInvalidate, {
+    capture: true,
+    passive: true
+  });
+}
+
+export function cancelTooltip(tooltip: HTMLElement): void {
+  const cache = tooltipCaches.get(tooltip);
+  if (cache?.rafId !== null && cache?.rafId !== undefined) {
+    globalThis.cancelAnimationFrame?.(cache.rafId);
+    cache.rafId = null;
+  }
+  tooltip.style.display = 'none';
+}
+
+export function destroyTooltipCache(tooltip: HTMLElement): void {
+  const cache = tooltipCaches.get(tooltip);
+  if (!cache) return;
+  if (cache.rafId !== null) {
+    globalThis.cancelAnimationFrame?.(cache.rafId);
+    cache.rafId = null;
+  }
+  cache.resizeObserver?.disconnect();
+  globalThis.window?.removeEventListener('resize', cache.onInvalidate);
+  globalThis.window?.removeEventListener('scroll', cache.onInvalidate, true);
+  tooltipCaches.delete(tooltip);
+}
 
 export function showTooltip(
   tooltip: HTMLElement,
@@ -139,38 +183,71 @@ export function showTooltip(
     tooltip.style.visibility = 'hidden';
     tooltip.style.display = 'block';
     tooltip.style.transform = 'translate3d(0, 0, 0)';
-    activeCache = {
+    if (existing && existing.hostContainer !== hostContainer) {
+      destroyTooltipCache(tooltip);
+    }
+    const reused = tooltipCaches.get(tooltip);
+    activeCache = reused ?? {
       node,
       linkInfo,
       historyRef: history,
       ttW: tooltip.offsetWidth,
-      ttH: tooltip.offsetHeight
+      ttH: tooltip.offsetHeight,
+      hostContainer,
+      hostRect: null,
+      rafId: null,
+      resizeObserver: null,
+      onInvalidate: () => {
+        activeCache.hostRect = null;
+      }
     };
-    tooltipCaches.set(tooltip, activeCache);
+    activeCache.node = node;
+    activeCache.linkInfo = linkInfo;
+    activeCache.historyRef = history;
+    activeCache.ttW = tooltip.offsetWidth;
+    activeCache.ttH = tooltip.offsetHeight;
+    activeCache.hostRect = null;
+    if (!reused) {
+      tooltipCaches.set(tooltip, activeCache);
+      attachTooltipHostListeners(activeCache);
+    }
   } else {
     activeCache = existing;
     tooltip.style.display = 'block';
   }
 
-  const rect = hostContainer.getBoundingClientRect();
-  const mouseX = event.clientX - rect.left;
-  const mouseY = event.clientY - rect.top;
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  const applyPosition = (): void => {
+    activeCache.rafId = null;
+    const rect = activeCache.hostRect ?? hostContainer.getBoundingClientRect();
+    activeCache.hostRect = rect;
+    const mouseX = clientX - rect.left;
+    const mouseY = clientY - rect.top;
 
-  let left = mouseX + TOOLTIP_OFFSET;
-  if (left + activeCache.ttW + TOOLTIP_PAD > rect.width) {
-    left = mouseX - activeCache.ttW - TOOLTIP_OFFSET;
-  }
-  let top = mouseY + TOOLTIP_OFFSET;
-  if (top + activeCache.ttH + TOOLTIP_PAD > rect.height) {
-    top = mouseY - activeCache.ttH - TOOLTIP_OFFSET;
-  }
+    let left = mouseX + TOOLTIP_OFFSET;
+    if (left + activeCache.ttW + TOOLTIP_PAD > rect.width) {
+      left = mouseX - activeCache.ttW - TOOLTIP_OFFSET;
+    }
+    let top = mouseY + TOOLTIP_OFFSET;
+    if (top + activeCache.ttH + TOOLTIP_PAD > rect.height) {
+      top = mouseY - activeCache.ttH - TOOLTIP_OFFSET;
+    }
 
-  const maxLeft = Math.max(TOOLTIP_PAD, rect.width - activeCache.ttW - TOOLTIP_PAD);
-  const maxTop = Math.max(TOOLTIP_PAD, rect.height - activeCache.ttH - TOOLTIP_PAD);
-  const clampedX = Math.round(Math.max(TOOLTIP_PAD, Math.min(maxLeft, left)));
-  const clampedY = Math.round(Math.max(TOOLTIP_PAD, Math.min(maxTop, top)));
-  tooltip.style.transform = `translate3d(${String(clampedX)}px, ${String(clampedY)}px, 0)`;
-  tooltip.style.visibility = 'visible';
+    const maxLeft = Math.max(TOOLTIP_PAD, rect.width - activeCache.ttW - TOOLTIP_PAD);
+    const maxTop = Math.max(TOOLTIP_PAD, rect.height - activeCache.ttH - TOOLTIP_PAD);
+    const clampedX = Math.round(Math.max(TOOLTIP_PAD, Math.min(maxLeft, left)));
+    const clampedY = Math.round(Math.max(TOOLTIP_PAD, Math.min(maxTop, top)));
+    tooltip.style.transform = `translate3d(${String(clampedX)}px, ${String(clampedY)}px, 0)`;
+    tooltip.style.visibility = 'visible';
+  };
+
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    if (activeCache.rafId !== null) globalThis.cancelAnimationFrame(activeCache.rafId);
+    activeCache.rafId = globalThis.requestAnimationFrame(applyPosition);
+  } else {
+    applyPosition();
+  }
 }
 
 export function renderTopologySvg(
@@ -181,10 +258,18 @@ export function renderTopologySvg(
   nodeById: Map<string, TopologyNode>;
   incomingLink: Map<string, TopologyLink>;
   positions: Map<string, NodePosition>;
+  alertsById: Map<string, NodeAlert[]>;
 } {
   svg.textContent = '';
   const nodes = data.nodes ?? [];
   const links = data.links ?? [];
+  const sizeById = new Map<string, { w: number; h: number }>();
+  const alertsById = new Map<string, NodeAlert[]>();
+  for (const n of nodes) {
+    sizeById.set(n.id, nodeSize(n));
+    alertsById.set(n.id, getNodeAlerts(n));
+  }
+  const enrichedCb: RenderCallbacks = { ...cb, sizeById, alertsById };
   const { positions, hiddenHostCounts, collapsibleHostCounts, bounds } = computeLayout(
     nodes,
     links,
@@ -199,9 +284,9 @@ export function renderTopologySvg(
   const hiddenMap = new Map(Object.entries(hiddenHostCounts));
   const collapsibleMap = new Map(Object.entries(collapsibleHostCounts));
 
-  const linkLayer = svgEl('g');
+  const linkLayer = svgEl('g', { class: 'sb-layer-links' });
   const labelLayer = svgEl('g');
-  const nodeLayer = svgEl('g');
+  const nodeLayer = svgEl('g', { class: 'sb-layer-nodes' });
   svg.appendChild(linkLayer);
   svg.appendChild(labelLayer);
   svg.appendChild(nodeLayer);
@@ -231,9 +316,9 @@ export function renderTopologySvg(
         incomingLink.get(n.id),
         hiddenMap.get(n.id) ?? 0,
         collapsibleMap.get(n.id) ?? 0,
-        cb
+        enrichedCb
       );
     }
   }
-  return { nodeById, incomingLink, positions: positionsMap };
+  return { nodeById, incomingLink, positions: positionsMap, alertsById };
 }

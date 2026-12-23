@@ -32,6 +32,16 @@ export interface SnmpInterfaceMetric {
   readonly out_octets: number | null;
 }
 
+export interface SnmpQueueMetric {
+  readonly name: string;
+  readonly bytes_in: number | null;
+  readonly bytes_out: number | null;
+  readonly packets_in: number | null;
+  readonly packets_out: number | null;
+  readonly queues_in: number | null;
+  readonly queues_out: number | null;
+}
+
 export interface SnmpSwitchPortMetric {
   readonly if_index: number;
   readonly port: string;

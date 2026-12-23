@@ -2,7 +2,16 @@
  * Pure parsers and type definitions for net-snmp table and scalar outputs.
  */
 import { normalizeMac } from '../shared/mac.ts';
-import type { DeviceCapabilities, KvRow, LldpNeighbor } from './snmpTypes.ts';
+import {
+  OID_MT_QUEUE_SIMPLE_BYTES_IN,
+  OID_MT_QUEUE_SIMPLE_BYTES_OUT,
+  OID_MT_QUEUE_SIMPLE_NAME,
+  OID_MT_QUEUE_SIMPLE_PACKETS_IN,
+  OID_MT_QUEUE_SIMPLE_PACKETS_OUT,
+  OID_MT_QUEUE_SIMPLE_QUEUES_IN,
+  OID_MT_QUEUE_SIMPLE_QUEUES_OUT
+} from './snmpOids.ts';
+import type { DeviceCapabilities, KvRow, LldpNeighbor, SnmpQueueMetric } from './snmpTypes.ts';
 
 const SNMP_SENTINELS = [
   'no such object',
@@ -258,4 +267,58 @@ export function parseLldpRemRows(
   }
 
   return [...entries.values()].filter((e) => Boolean(e.rem_chassis_mac || e.rem_sys_name));
+}
+
+function matchOidPrefix(oid: string, prefix: string): string | null {
+  const normOid = oid.startsWith('.') ? oid : `.${oid}`;
+  const fullPrefix = `${prefix}.`;
+  return normOid.startsWith(fullPrefix) ? normOid.slice(fullPrefix.length) : null;
+}
+
+export function parseSimpleQueues(rows: readonly KvRow[]): SnmpQueueMetric[] {
+  const names = new Map<string, string>();
+  const bytesIn = new Map<string, number | null>();
+  const bytesOut = new Map<string, number | null>();
+  const packetsIn = new Map<string, number | null>();
+  const packetsOut = new Map<string, number | null>();
+  const queuesIn = new Map<string, number | null>();
+  const queuesOut = new Map<string, number | null>();
+  const numericCols: ReadonlyArray<readonly [string, Map<string, number | null>]> = [
+    [OID_MT_QUEUE_SIMPLE_BYTES_IN, bytesIn],
+    [OID_MT_QUEUE_SIMPLE_BYTES_OUT, bytesOut],
+    [OID_MT_QUEUE_SIMPLE_PACKETS_IN, packetsIn],
+    [OID_MT_QUEUE_SIMPLE_PACKETS_OUT, packetsOut],
+    [OID_MT_QUEUE_SIMPLE_QUEUES_IN, queuesIn],
+    [OID_MT_QUEUE_SIMPLE_QUEUES_OUT, queuesOut]
+  ];
+
+  for (const [k, raw] of rows) {
+    const nameIdx = matchOidPrefix(k, OID_MT_QUEUE_SIMPLE_NAME);
+    if (nameIdx !== null) {
+      const name = unquote(raw).trim();
+      if (name) names.set(nameIdx, name);
+      continue;
+    }
+    for (const [prefix, target] of numericCols) {
+      const idx = matchOidPrefix(k, prefix);
+      if (idx !== null) {
+        target.set(idx, parseIntVal(raw));
+        break;
+      }
+    }
+  }
+
+  const byName = new Map<string, SnmpQueueMetric>();
+  for (const [idx, name] of names) {
+    byName.set(name, {
+      name,
+      bytes_in: bytesIn.get(idx) ?? null,
+      bytes_out: bytesOut.get(idx) ?? null,
+      packets_in: packetsIn.get(idx) ?? null,
+      packets_out: packetsOut.get(idx) ?? null,
+      queues_in: queuesIn.get(idx) ?? null,
+      queues_out: queuesOut.get(idx) ?? null
+    });
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

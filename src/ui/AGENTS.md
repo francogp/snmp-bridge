@@ -13,6 +13,9 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - Keep styling scoped under `src/ui/styles/` using design tokens.
 - Defer `svg.setPointerCapture(pointerId)` until pointer movement exceeds the drag threshold (`>= 5px`) inside `pointermove`, and handle node selection on `click` so Chromium does not hijack node click events when opening the detail panel.
 - Keep `LEGEND_ITEMS` labels verbatim in sync with `app/static/topology.html`, and guard `data-refresh-seconds` parsing against empty or whitespace-only strings before calling `Number(...)`.
+- **Offline retained quiet state vs critical nodes**: Render `source === 'offline_retained' && !critical` with `#64748b` slate stroke (`stroke-dasharray="2,3"`) and the discreet `.sb-ghost-badge` without emitting a red alert or Alerts sidebar entry; keep red `Offline (Crítico)` alerts exclusively for `critical: true` nodes.
+- **Collapsible router simple queues**: Render real queue names in the expanded `QUEUES (N)` card section using an SVG `<path>` chevron, real bandwidth scaling (`QUEUE_REF_MBPS = 100`), and persistent `globalThis.localStorage` collapse state keyed by `sb_queues_collapsed:<nodeId>`.
+- **SVG, tooltip & layout performance**: Avoid per-card `<defs><clipPath>` (use rounded-left `<path class="sb-card-stripe">`), memoize `sizeById`/`alertsById` per topology payload, cache tooltip `hostRect` via `ResizeObserver` with cancelable `rAF`, pause polling on `visibilitychange`, and compute real asymmetric `fitsBesideSingleInfra` spacing without artificial mirror padding.
 
 ## Key Files
 

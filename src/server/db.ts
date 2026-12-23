@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS interface_samples (
   PRIMARY KEY (device, if_name, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_if_ts ON interface_samples(ts);
+CREATE INDEX IF NOT EXISTS idx_if_dev_ts ON interface_samples(device, ts);
 CREATE TABLE IF NOT EXISTS nvr_camera_state (
   camera_id TEXT PRIMARY KEY,
   name TEXT,
@@ -261,6 +262,10 @@ export class MetricsDB {
   public readonly dbPath: string;
   public readonly retentionDays: number;
   private conn: Database | null = null;
+  private stmtWriteRouter: ReturnType<Database['prepare']> | null = null;
+  private stmtWriteIf: ReturnType<Database['prepare']> | null = null;
+  private stmtWriteDevice: ReturnType<Database['prepare']> | null = null;
+  private stmtWanByArity = new Map<number, ReturnType<Database['prepare']>>();
 
   public constructor(dbPath: string, retentionDays: number) {
     this.dbPath = dbPath;
@@ -321,6 +326,10 @@ export class MetricsDB {
   }
 
   public close(): void {
+    this.stmtWriteRouter = null;
+    this.stmtWriteIf = null;
+    this.stmtWriteDevice = null;
+    this.stmtWanByArity.clear();
     if (this.conn) {
       this.conn.close();
       this.conn = null;
@@ -345,15 +354,16 @@ export class MetricsDB {
     tempC: number | null = null
   ): void {
     const db = this.requireConn();
-    db.prepare(
+    this.stmtWriteRouter ??= db.prepare(
       'INSERT OR REPLACE INTO router_samples (ts, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?)'
-    ).run(ts, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
+    );
+    this.stmtWriteRouter.run(ts, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
   }
 
   public writeInterfaceSamples(rows: readonly InterfaceSampleRow[]): void {
     if (!rows.length) return;
     const db = this.requireConn();
-    const stmt = db.prepare(
+    this.stmtWriteIf ??= db.prepare(
       `INSERT OR REPLACE INTO interface_samples
          (ts, device, if_name, status, speed_mbps, rx_mbps, tx_mbps)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -361,7 +371,7 @@ export class MetricsDB {
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const r of rows) {
-        stmt.run(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
+        this.stmtWriteIf.run(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
       }
       db.exec('COMMIT');
     } catch (err) {
@@ -379,9 +389,10 @@ export class MetricsDB {
     tempC: number | null = null
   ): void {
     const db = this.requireConn();
-    db.prepare(
+    this.stmtWriteDevice ??= db.prepare(
       'INSERT OR REPLACE INTO device_samples (ts, device, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(ts, device, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
+    );
+    this.stmtWriteDevice.run(ts, device, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
   }
 
   public cleanupOld(
@@ -465,36 +476,45 @@ export class MetricsDB {
 
     const router: HistorySampleRouter[] = routerRows.map((r) => mapRouterHistoryRow(r));
 
-    const wanStmt = db.prepare(
-      `SELECT (ts / ?) * ? AS bts,
-              ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
-              ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg,
-              ROUND(MAX(rx_mbps), 2) AS rx_mbps_max,
-              ROUND(MAX(tx_mbps), 2) AS tx_mbps_max
-       FROM interface_samples
-       WHERE device = ? AND if_name = ? AND ts >= ?
-       GROUP BY bts
-       ORDER BY bts ASC`
-    );
     const wans = new Map<string, HistorySampleWan[]>();
-    for (const ifName of wanIfaces) {
+    if (wanIfaces.length > 0) {
+      for (const ifName of wanIfaces) wans.set(ifName, []);
+      let wanStmt = this.stmtWanByArity.get(wanIfaces.length);
+      if (!wanStmt) {
+        const placeholders = wanIfaces.map(() => '?').join(', ');
+        wanStmt = db.prepare(
+          `SELECT if_name,
+                  (ts / ?) * ? AS bts,
+                  ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
+                  ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg,
+                  ROUND(MAX(rx_mbps), 2) AS rx_mbps_max,
+                  ROUND(MAX(tx_mbps), 2) AS tx_mbps_max
+           FROM interface_samples
+           WHERE device = ? AND if_name IN (${placeholders}) AND ts >= ?
+           GROUP BY if_name, bts
+           ORDER BY if_name ASC, bts ASC`
+        );
+        this.stmtWanByArity.set(wanIfaces.length, wanStmt);
+      }
       const rows = wanStmt.all(
         HISTORY_BUCKET_SECONDS,
         HISTORY_BUCKET_SECONDS,
         routerDevice,
-        ifName,
+        ...wanIfaces,
         since
       ) as Array<Record<string, unknown>>;
-      wans.set(
-        ifName,
-        rows.map((r) => ({
+      for (const r of rows) {
+        const ifName = asText(r.if_name);
+        const list = wans.get(ifName);
+        if (!list) continue;
+        list.push({
           ts: Number(r.bts ?? 0),
           rx_mbps_avg: numOrNull(r.rx_mbps_avg),
           tx_mbps_avg: numOrNull(r.tx_mbps_avg),
           rx_mbps_max: numOrNull(r.rx_mbps_max),
           tx_mbps_max: numOrNull(r.tx_mbps_max)
-        }))
-      );
+        });
+      }
     }
 
     const devRows = db
@@ -913,11 +933,24 @@ export class MetricsDB {
   ): number {
     const db = this.requireConn();
     if (retentionHours <= 0) {
-      return Number(db.prepare('DELETE FROM offline_nodes').run().changes);
+      return Number(
+        db
+          .prepare(
+            `DELETE FROM offline_nodes
+             WHERE node_id NOT IN (SELECT node_id FROM node_overrides WHERE critical = 1)`
+          )
+          .run().changes
+      );
     }
     const cutoff = nowSec - retentionHours * SECONDS_PER_HOUR;
     return Number(
-      db.prepare('DELETE FROM offline_nodes WHERE offline_since_ts < ?').run(cutoff).changes
+      db
+        .prepare(
+          `DELETE FROM offline_nodes
+           WHERE offline_since_ts < ?
+             AND node_id NOT IN (SELECT node_id FROM node_overrides WHERE critical = 1)`
+        )
+        .run(cutoff).changes
     );
   }
 

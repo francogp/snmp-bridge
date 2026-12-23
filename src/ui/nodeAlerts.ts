@@ -210,6 +210,9 @@ export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
     return alerts;
   }
   if (node.status === 'down') {
+    if (node.source === 'offline_retained' && !node.critical) {
+      return alerts;
+    }
     alerts.push({
       icon: 'offline',
       level: 'crit',

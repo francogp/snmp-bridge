@@ -46,6 +46,13 @@ import {
   OID_MT_BOARD_TEMP,
   OID_MT_CPU_TEMP,
   OID_MT_FAN_RPM,
+  OID_MT_QUEUE_SIMPLE_BYTES_IN,
+  OID_MT_QUEUE_SIMPLE_BYTES_OUT,
+  OID_MT_QUEUE_SIMPLE_NAME,
+  OID_MT_QUEUE_SIMPLE_PACKETS_IN,
+  OID_MT_QUEUE_SIMPLE_PACKETS_OUT,
+  OID_MT_QUEUE_SIMPLE_QUEUES_IN,
+  OID_MT_QUEUE_SIMPLE_QUEUES_OUT,
   OID_QBRIDGE_FDB_PORT,
   OID_QNAP_CPU_TEMP,
   OID_QNAP_FAN_RPM,
@@ -69,6 +76,7 @@ import {
   oidTail,
   parseIntVal,
   parseLldpRemRows,
+  parseSimpleQueues,
   parseSizeKb,
   parseTimeticksSec,
   readInterfaceRowFields,
@@ -83,6 +91,7 @@ import type {
   LldpNeighbor,
   SnmpInterfaceMetric,
   SnmpProbedDevice,
+  SnmpQueueMetric,
   SnmpSensorResult,
   SnmpSwitchPortMetric
 } from './snmpTypes.ts';
@@ -665,13 +674,17 @@ export class SnmpClient {
     };
   }
 
-  public async collectRouterMetrics(host?: string): Promise<{
+  public async collectRouterMetrics(
+    host?: string,
+    sysDescr = ''
+  ): Promise<{
     uptime_sec: number | null;
     cpu_pct: number | null;
     mem_used_pct: number | null;
     temp_c: number | null;
     fan_rpm: number | null;
     interfaces: SnmpInterfaceMetric[];
+    queues: SnmpQueueMetric[];
     storage?: StorageVolume[];
     storage_used_pct?: number;
   }> {
@@ -724,6 +737,23 @@ export class SnmpClient {
       };
     });
     const sensors = await this.probeSensors('3', d, h);
+    let queues: SnmpQueueMetric[] = [];
+    if (/mikrotik|routeros/i.test(sysDescr)) {
+      try {
+        const queueRows = await Promise.all([
+          this.walk('3', d, h, OID_MT_QUEUE_SIMPLE_NAME),
+          this.walk('3', d, h, OID_MT_QUEUE_SIMPLE_BYTES_IN),
+          this.walk('3', d, h, OID_MT_QUEUE_SIMPLE_BYTES_OUT),
+          this.walk('3', d, h, OID_MT_QUEUE_SIMPLE_PACKETS_IN),
+          this.walk('3', d, h, OID_MT_QUEUE_SIMPLE_PACKETS_OUT),
+          this.walk('3', d, h, OID_MT_QUEUE_SIMPLE_QUEUES_IN),
+          this.walk('3', d, h, OID_MT_QUEUE_SIMPLE_QUEUES_OUT)
+        ]);
+        queues = parseSimpleQueues(queueRows.flat());
+      } catch {
+        queues = [];
+      }
+    }
     return {
       uptime_sec: parseTimeticksSec(uptimeRaw),
       cpu_pct: parseAvgCpuPct(cpuRows),
@@ -731,6 +761,7 @@ export class SnmpClient {
       temp_c: sensors.temp_c,
       fan_rpm: sensors.fan_rpm,
       interfaces,
+      queues,
       ...(storage.length && storageUsedPct !== null
         ? { storage, storage_used_pct: storageUsedPct }
         : {})
@@ -741,6 +772,7 @@ export class SnmpClient {
     router_macs: string[];
     arp: Array<{ if_index: number; ip: string; mac: string }>;
     default_wan_if_indices: number[];
+    fdb: Array<{ mac: string; bridge_port: number; if_index: number; status: number | null }>;
   }> {
     if (!this.v3Dir) throw new Error('SNMPv3 not configured');
     const h = host ?? this.s.routerHost;
@@ -777,10 +809,17 @@ export class SnmpClient {
         if (idx !== null && idx > 0) defaultWanIf.add(idx);
       }
     }
+    let fdb: Array<{ mac: string; bridge_port: number; if_index: number; status: number | null }>;
+    try {
+      fdb = await this.collectFdbRows('3', d, h, true);
+    } catch {
+      fdb = [];
+    }
     return {
       router_macs: [...routerMacs].sort(),
       arp,
-      default_wan_if_indices: [...defaultWanIf].sort((a, b) => a - b)
+      default_wan_if_indices: [...defaultWanIf].sort((a, b) => a - b),
+      fdb
     };
   }
 
@@ -918,6 +957,34 @@ export class SnmpClient {
     return out;
   }
 
+  private async collectFdbRows(
+    version: '3' | '2c',
+    confDir: string,
+    host: string,
+    bulk: boolean
+  ): Promise<Array<{ mac: string; bridge_port: number; if_index: number; status: number | null }>> {
+    const [basePorts, fdbAddrs, fdbPorts, fdbStatus] = await Promise.all([
+      this.walk(version, confDir, host, OID_BASE_PORT_IFINDEX, bulk),
+      this.walk(version, confDir, host, OID_FDB_ADDR, bulk, ['-Ox']),
+      this.walk(version, confDir, host, OID_FDB_PORT, bulk),
+      this.walk(version, confDir, host, OID_FDB_STATUS, bulk)
+    ]);
+    const { portToIf, fdb } = this.parseBridgeFdb(basePorts, fdbAddrs, fdbPorts, fdbStatus);
+    if (!fdb.length) {
+      try {
+        fdb.push(
+          ...this.parseQbridgeFdb(
+            await this.walk(version, confDir, host, OID_QBRIDGE_FDB_PORT, bulk),
+            portToIf
+          )
+        );
+      } catch {
+        // Optional Q-BRIDGE fallback
+      }
+    }
+    return fdb;
+  }
+
   public async collectSwitchTopo(
     host?: string,
     version: '3' | '2c' = '2c'
@@ -935,25 +1002,7 @@ export class SnmpClient {
     } catch {
       bridgeMac = null;
     }
-    const [basePorts, fdbAddrs, fdbPorts, fdbStatus] = await Promise.all([
-      this.walk(version, d, h, OID_BASE_PORT_IFINDEX, bulk),
-      this.walk(version, d, h, OID_FDB_ADDR, bulk, ['-Ox']),
-      this.walk(version, d, h, OID_FDB_PORT, bulk),
-      this.walk(version, d, h, OID_FDB_STATUS, bulk)
-    ]);
-    const { portToIf, fdb } = this.parseBridgeFdb(basePorts, fdbAddrs, fdbPorts, fdbStatus);
-    if (!fdb.length) {
-      try {
-        fdb.push(
-          ...this.parseQbridgeFdb(
-            await this.walk(version, d, h, OID_QBRIDGE_FDB_PORT, bulk),
-            portToIf
-          )
-        );
-      } catch {
-        // Optional Q-BRIDGE fallback
-      }
-    }
+    const fdb = await this.collectFdbRows(version, d, h, bulk);
     return { bridge_mac: bridgeMac, fdb };
   }
 

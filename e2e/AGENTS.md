@@ -14,6 +14,7 @@ QA and repository maintainers verifying visual, behavioral, and HTTP API parity 
 
 ## Key Files
 
+- [mobile.spec.ts](mobile.spec.ts) — Playwright mobile/tablet E2E suite verifying collapsible legend, touch pan, pinch-to-zoom, and tap-to-open detail drawer.
 - [parity.spec.ts](parity.spec.ts) — Playwright parity suite comparing `main` and `migracion` UI controls, SVG graph, detail panels, history charts, prefs persistence, refresh endpoint, and API contracts.
 
 ## Work Guidance

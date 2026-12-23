@@ -59,25 +59,33 @@ function isValidCategory(value: unknown): value is AlertCategory {
   return typeof value === 'string' && ALERT_CATEGORY_META.has(value as AlertCategory);
 }
 
+function detectCompactAlertsViewport(): boolean {
+  if (typeof globalThis.matchMedia !== 'function') return false;
+  return globalThis.matchMedia('(max-width: 720px), (pointer: coarse)').matches;
+}
+
 function loadState(storageKey: string): AlertsPanelState {
+  const defaultCollapsed = detectCompactAlertsViewport();
   try {
     const raw = globalThis.localStorage?.getItem(storageKey);
-    if (!raw) return DEFAULT_STATE;
+    if (!raw) return { ...DEFAULT_STATE, collapsed: defaultCollapsed };
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return DEFAULT_STATE;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_STATE, collapsed: defaultCollapsed };
+    }
     const obj = parsed as Record<string, unknown>;
     const hidden = Array.isArray(obj.hiddenCategories)
       ? obj.hiddenCategories.filter(isValidCategory)
       : [];
     return {
-      collapsed: typeof obj.collapsed === 'boolean' ? obj.collapsed : false,
+      collapsed: typeof obj.collapsed === 'boolean' ? obj.collapsed : defaultCollapsed,
       filtersCollapsed: typeof obj.filtersCollapsed === 'boolean' ? obj.filtersCollapsed : true,
       showCrit: typeof obj.showCrit === 'boolean' ? obj.showCrit : true,
       showWarn: typeof obj.showWarn === 'boolean' ? obj.showWarn : true,
       hiddenCategories: hidden
     };
   } catch {
-    return DEFAULT_STATE;
+    return { ...DEFAULT_STATE, collapsed: defaultCollapsed };
   }
 }
 
@@ -329,7 +337,6 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
       const summary = visibleAlerts.map((a) => a.label).join(' · ');
       const btn = hEl('button', `sb-alert-item sb-alert-${itemLevel}`);
       btn.type = 'button';
-      btn.setAttribute('aria-label', `${title}: ${summary}`);
       btn.title = `${title} — ${summary}`;
       btn.addEventListener('click', () => options.onSelectNode(entry.node));
       btn.appendChild(renderStandaloneNodeCardSvg(entry.node));

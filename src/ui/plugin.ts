@@ -20,6 +20,7 @@ import {
   renderNodeHistoryCharts
 } from './historyView.ts';
 import type { NodePosition } from './layout.ts';
+import { createLegendPanel, type LegendItem } from './legendPanel.ts';
 import { nodeSize } from './nodeGeometry.ts';
 import {
   cancelTooltip,
@@ -28,6 +29,7 @@ import {
   renderTopologySvg,
   showTooltip
 } from './renderer.ts';
+import { attachSvgCamera } from './svgCamera.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
 export type { TopologyNode, TopologyPayload, TopologyPrefs, HistoryPayload };
@@ -49,7 +51,7 @@ export interface TopologyWidgetHandle {
   destroy: () => void;
 }
 
-const LEGEND_ITEMS: ReadonlyArray<{ label: string; border: string; style?: string }> = [
+const LEGEND_ITEMS: readonly LegendItem[] = [
   { label: 'WAN / ISP', border: '#0ea5e9' },
   { label: 'Router', border: '#2563eb' },
   { label: 'Switch', border: '#7c3aed' },
@@ -135,28 +137,26 @@ export function mountTopologyWidget(
   const statusBar = hEl('div', 'sb-status-row');
   header.append(headerLeft, statusBar);
 
-  const main = hEl('div', 'sb-main');
+  const main = hEl('main', 'sb-main');
   const topoView = hEl('div', 'sb-topo-view');
-  const legend = hEl('div', 'sb-legend');
-  legend.setAttribute('aria-label', 'Leyenda de colores');
-  for (const li of LEGEND_ITEMS) {
-    const row = hEl('div', 'sb-lg-item');
-    const sw = hEl('span', `sb-lg-swatch${li.style ? ` ${li.style}` : ''}`);
-    sw.style.borderColor = li.border;
-    row.append(sw, globalThis.document.createTextNode(li.label));
-    legend.appendChild(row);
-  }
+  const legendPanel = createLegendPanel(LEGEND_ITEMS, {
+    storageKey: `sb_legend_collapsed:${baseUrl}`
+  });
   const svg = svgEl('svg', { class: 'sb-svg', viewBox: '0 0 1320 760' });
-  topoView.append(legend, svg);
+  topoView.append(legendPanel.element, svg);
 
   const histView = hEl('div', 'sb-hist-view');
   const histToolbar = hEl('div', 'sb-hist-toolbar');
   const histFilter = globalThis.document.createElement('input');
+  histFilter.id = 'sb-hist-filter';
+  histFilter.name = 'sb-hist-filter';
   histFilter.type = 'search';
   histFilter.className = 'sb-hist-filter';
   histFilter.placeholder = 'Filtrar gráficas por nombre, IP o puerto...';
   histFilter.setAttribute('aria-label', 'Filtrar gráficas de historial');
   const histSwitchSelect = globalThis.document.createElement('select');
+  histSwitchSelect.id = 'sb-hist-switch-select';
+  histSwitchSelect.name = 'sb-hist-switch-select';
   histSwitchSelect.className = 'sb-hist-switch-select';
   histSwitchSelect.setAttribute('aria-label', 'Filtrar por switch');
   const makeAllDevicesOption = (): HTMLOptionElement => {
@@ -517,15 +517,6 @@ export function mountTopologyWidget(
   let vb = savedVb ?? { x: DEFAULT_VB_X, y: 0, w: DEFAULT_VB_W, h: DEFAULT_VB_H };
   let lastBounds: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
   let lastNodeById = new Map<string, TopologyNode>();
-  let dragging: {
-    id: number;
-    x: number;
-    y: number;
-    vbX: number;
-    vbY: number;
-    rect: DOMRect;
-  } | null = null;
-  let dragStart: { x: number; y: number } | null = null;
   let destroyed = false;
   let vbRafId: number | null = null;
 
@@ -583,9 +574,8 @@ export function mountTopologyWidget(
         if (lastData) renderGraph(lastData);
       },
       selectedNodeId,
-      isDragging: () => dragging !== null,
-      shouldSelect: (cx, cy) =>
-        dragStart !== null && Math.hypot(cx - dragStart.x, cy - dragStart.y) < 5,
+      isDragging: () => camera.isDragging(),
+      shouldSelect: (cx, cy) => camera.shouldSelect(cx, cy),
       onSelectNode: (node, inc) => {
         openDetailPanel(node, inc);
         options.onNodeSelect?.(node);
@@ -709,15 +699,6 @@ export function mountTopologyWidget(
     el.addEventListener(type, handler, opts);
     cleanups.push(() => el.removeEventListener(type, handler, opts));
   };
-  const bindSvg = <K extends keyof SVGElementEventMap>(
-    el: SVGSVGElement,
-    type: K,
-    handler: (ev: SVGElementEventMap[K]) => void,
-    opts?: AddEventListenerOptions
-  ): void => {
-    el.addEventListener(type, handler, opts);
-    cleanups.push(() => el.removeEventListener(type, handler, opts));
-  };
 
   let histFilterTimer: ReturnType<typeof setTimeout> | null = null;
   bind(histFilter, 'input', () => {
@@ -750,104 +731,23 @@ export function mountTopologyWidget(
     }
   };
 
-  let capturedPointerId: number | null = null;
-  bindSvg(svg, 'pointerdown', (e) => {
-    if (e.target instanceof Element && e.target.closest('[data-no-pan]')) return;
-    if (e.button === 0) {
-      dragStart = { x: e.clientX, y: e.clientY };
-      return;
-    }
-    if (e.button !== 1) return;
-    e.preventDefault();
-    dragging = {
-      id: e.pointerId,
-      x: e.clientX,
-      y: e.clientY,
-      vbX: vb.x,
-      vbY: vb.y,
-      rect: svg.getBoundingClientRect()
-    };
-  });
-  bindSvg(svg, 'auxclick', (e) => {
-    if (e.button === 1) e.preventDefault();
-  });
-  bindSvg(svg, 'pointermove', (e) => {
-    if (!dragging || e.pointerId !== dragging.id) return;
-    if (
-      capturedPointerId === null &&
-      Math.hypot(e.clientX - dragging.x, e.clientY - dragging.y) >= 5
-    ) {
-      svg.setPointerCapture?.(e.pointerId);
-      capturedPointerId = e.pointerId;
-    }
-    const { rect } = dragging;
-    if (rect.width <= 0 || rect.height <= 0) return;
-    vb.x = dragging.vbX - ((e.clientX - dragging.x) / rect.width) * vb.w;
-    vb.y = dragging.vbY - ((e.clientY - dragging.y) / rect.height) * vb.h;
-    userMoved = true;
-    applyVb();
-    scheduleSaveVb();
-  });
-  const endDrag = (e: PointerEvent): void => {
-    if (dragging && e.pointerId === dragging.id) {
-      if (capturedPointerId === e.pointerId) {
-        svg.releasePointerCapture?.(e.pointerId);
-        capturedPointerId = null;
-      }
-      dragging = null;
-    }
-  };
-  bindSvg(svg, 'pointerup', endDrag);
-  bindSvg(svg, 'pointercancel', endDrag);
-  bindSvg(svg, 'click', (e) => {
-    if (!selectedNodeId) return;
-    if (e.target !== svg) return;
-    if (dragStart !== null && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) >= 5) {
-      return;
-    }
-    closeDetailPanel();
-  });
-  let cachedSvgRect: DOMRect | null = null;
-  const invalidateSvgRect = (): void => {
-    cachedSvgRect = null;
-  };
-  let svgResizeObserver: ResizeObserver | null = null;
-  if (typeof globalThis.ResizeObserver === 'function') {
-    svgResizeObserver = new globalThis.ResizeObserver(invalidateSvgRect);
-    svgResizeObserver.observe(svg);
-  }
-  globalThis.window?.addEventListener('resize', invalidateSvgRect, { passive: true });
-  globalThis.window?.addEventListener('scroll', invalidateSvgRect, {
-    capture: true,
-    passive: true
-  });
-  cleanups.push(() => {
-    svgResizeObserver?.disconnect();
-    globalThis.window?.removeEventListener('resize', invalidateSvgRect);
-    globalThis.window?.removeEventListener('scroll', invalidateSvgRect, true);
-  });
-  bindSvg(
+  const camera = attachSvgCamera({
     svg,
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      const factor = e.deltaY > 0 ? 1.12 : 0.89;
-      const rect = cachedSvgRect ?? svg.getBoundingClientRect();
-      cachedSvgRect = rect;
-      const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
-      const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
-      const newW = Math.max(240, Math.min(8000, vb.w * factor));
-      const newH = Math.max(160, Math.min(6000, vb.h * factor));
-      vb.x += (vb.w - newW) * rx;
-      vb.y += (vb.h - newH) * ry;
-      vb.w = newW;
-      vb.h = newH;
-      userMoved = true;
+    getVb: () => vb,
+    setVb: (next) => {
+      vb = next;
       applyVb();
+    },
+    onUserMove: () => {
+      userMoved = true;
       scheduleSaveVb();
     },
-    { passive: false }
-  );
+    onFitAll: () => fitAll(),
+    onClickBackground: () => {
+      if (selectedNodeId) closeDetailPanel();
+    }
+  });
+  cleanups.push(() => camera.destroy());
 
   bind(tabTopo, 'click', showTopoTab);
   bind(tabHist, 'click', () => {
@@ -966,6 +866,7 @@ export function mountTopologyWidget(
       }
       destroyTooltipCache(tooltip);
       destroyDetailPanel(detailPanel);
+      legendPanel.destroy();
       alertsPanel.destroy();
       for (const cleanup of cleanups) cleanup();
       if (timer !== null) {

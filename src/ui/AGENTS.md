@@ -19,6 +19,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - **Collapsible router simple queues**: Render real queue names in the expanded `QUEUES (N)` card section using an SVG `<path>` chevron, real bandwidth scaling (`QUEUE_REF_MBPS = 100`), persistent `globalThis.localStorage` collapse state keyed by `sb_queues_collapsed:<nodeId>`, hierarchical `depth` indentation with SVG `L`-connectors, and dimmed `[X]`/`[I]` markers for disabled/invalid queues (mirrored in `detailTables.ts`).
 - **Router child port pills**: `drawLinkLabel()` in `rendererLinks.ts` must render port/rate pills for `tgtType === 'router'` alongside `tgtType === 'switch'`.
 - **SVG, tooltip & layout performance**: Avoid per-card `<defs><clipPath>` (use rounded-left `<path class="sb-card-stripe">`), memoize `sizeById`/`alertsById` per topology payload, cache tooltip `hostRect` via `ResizeObserver` with cancelable `rAF`, pause polling on `visibilitychange`, and compute real asymmetric `fitsBesideSingleInfra` spacing without artificial mirror padding.
+- **Collapsible legend & touch camera**: `legendPanel.ts` defaults collapsed on `(max-width: 720px), (pointer: coarse)` and persists state via `sb_legend_collapsed:<baseUrl>`. `svgCamera.ts` handles unified Pointer Events (1-finger/primary drag pan past `5px`, 2-finger pinch-to-zoom + pan with re-anchor on release, double-tap zoom/fitAll, mouse `wheel`, and `data-no-pan` guards).
 - **Bottom IP standardization & expand pill clearance**: Render IP pills/chips at the bottom of cards (excluding `wan` and `camera`) via `nodeIpChips.ts`, and anchor expand pills (`+N hosts` / `− hosts`) strictly below `h / 2` so they never overlap bottom IP chips.
 - **Left icon stripe & VM card line invariant**: Preserve the full-height `path.sb-card-stripe` Font Awesome device-icon stripe on every node card, render `Host:`/`Puerto:` via the shared `vmHostLine()` helper in both `gaugeSubtitle()` and `cardLine()` (before the `'ARP'` fallback), and keep `MULTI_IP_SIDE_MARGIN = 22` aligned with `GAUGE_PAD_X * 2`.
 - **Hypervisor card styling & router FDB port pills**: Promoted SNMP hypervisors (`is_hypervisor: true`) use `#06b6d4` with the subtle `.sb-hv-ring` outer halo, are treated as non-collapsible infra children in `partitionTopologyLinks()` (so collapsed switches never orphan them to the top row), and hide redundant `Host:` lines when already nested (`node.hypervisor_id`). `drawLinkLabel()` renders port pills on router FDB access links too while excluding fallback labels (`Caché ARP`, `SNMPv3`, `WAN / SNMPv3`, `Pública / DMZ`).
@@ -37,6 +38,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [layout.ts](layout.ts) — Deterministic hierarchical topology node layout calculator.
 - [layoutAnchors.ts](layoutAnchors.ts) — WAN uplink and external/public host anchor placement helpers.
 - [layoutSort.ts](layoutSort.ts) — Deterministic sibling ordering by physical port (`Ether < SFP / SFP+ / SFP28 < QSFP < wlan/band`), then immutable `mac` → numeric `ip` → `id`.
+- [legendPanel.ts](legendPanel.ts) — Collapsible top-left color legend panel defaulting collapsed on mobile/coarse viewports.
 - [metricThresholds.ts](metricThresholds.ts) — Shared metric thresholds, severity colors, and fan evaluation helpers.
 - [nodeAlerts.ts](nodeAlerts.ts) — Threshold-based alert evaluation for topology nodes.
 - [nodeColors.ts](nodeColors.ts) — Semantic border and accent color mapping for topology node cards.
@@ -50,6 +52,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [rendererLinks.ts](rendererLinks.ts) — SVG link path routing and link label rendering helpers.
 - [rendererPills.ts](rendererPills.ts) — SVG pill and signal-bar badge helpers for topology links.
 - [scss.d.ts](scss.d.ts) — Ambient module declaration for SCSS side-effect imports.
+- [svgCamera.ts](svgCamera.ts) — Unified Pointer Events camera controller for SVG pan, pinch-to-zoom, wheel zoom, and double-tap.
 - [svgDom.ts](svgDom.ts) — Shared SVG and HTML DOM element creation helpers.
 
 ## Work Guidance

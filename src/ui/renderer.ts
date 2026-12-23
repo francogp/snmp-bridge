@@ -10,7 +10,14 @@ import type {
 } from '../shared/types.ts';
 import { buildNodeFields } from './detailFields.ts';
 import { renderNodeHistorySparklines } from './historyView.ts';
-import { computeLayout, type NodePosition } from './layout.ts';
+import {
+  ARP_HEADER_H,
+  type ArpSectionLayout,
+  computeLayout,
+  type NodePosition,
+  TRUNK_OFFSET_Y
+} from './layout.ts';
+import { isInactiveOrArpHost } from './layoutSort.ts';
 import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
 import { nodeSize } from './nodeGeometry.ts';
 import { renderTopologyNode, type NodeCardCallbacks } from './rendererCards.ts';
@@ -95,6 +102,8 @@ export function renderStatusBar(container: HTMLElement, collectors?: CollectorsM
 }
 
 export interface RenderCallbacks extends NodeCardCallbacks {
+  readonly collapsedArpParents?: ReadonlySet<string>;
+  readonly onToggleArpSection?: (parentId: string) => void;
   readonly onFitBounds: (bounds: {
     minX: number;
     minY: number;
@@ -250,6 +259,103 @@ export function showTooltip(
   }
 }
 
+const ARP_HDR_RX = 6;
+const ARP_HDR_PAD_X = 10;
+const ARP_HDR_CHEVRON_X = 10;
+const ARP_HDR_TEXT_X = 24;
+const ARP_HDR_TEXT_Y = 17;
+const ARP_HDR_FONT_SIZE = 11;
+
+function renderArpSectionHeaders(
+  layer: SVGGElement,
+  linkLayer: SVGGElement,
+  sections: readonly ArpSectionLayout[],
+  positions: ReadonlyMap<string, NodePosition>,
+  sizeById: ReadonlyMap<string, { readonly w: number; readonly h: number }>,
+  onToggle?: (parentId: string) => void
+): void {
+  for (const sec of sections) {
+    const parentPos = positions.get(sec.parentId);
+    const parentSz = sizeById.get(sec.parentId);
+    if (parentPos && parentSz) {
+      const parentBottomY = parentPos.y + parentSz.h / 2;
+      const trunkY = parentBottomY + TRUNK_OFFSET_Y;
+      const targetX = sec.x;
+      const targetY = sec.y + ARP_HEADER_H / 2;
+      const d = `M ${String(parentPos.x)} ${String(parentBottomY)} V ${String(trunkY)} H ${String(targetX)} V ${String(targetY)}`;
+      linkLayer.appendChild(
+        svgEl('path', {
+          d,
+          fill: 'none',
+          stroke: '#475569',
+          'stroke-width': '1.25',
+          'stroke-dasharray': '3,3',
+          class: 'sb-arp-section-link'
+        })
+      );
+    }
+    const g = svgEl('g', {
+      class: 'sb-arp-section-hdr',
+      transform: `translate(${String(sec.x)},${String(sec.y)})`,
+      role: 'button',
+      tabindex: '0',
+      'aria-expanded': String(!sec.collapsed)
+    });
+    g.appendChild(
+      svgEl('rect', {
+        width: String(sec.width),
+        height: String(ARP_HEADER_H),
+        rx: String(ARP_HDR_RX),
+        fill: '#18181b',
+        stroke: '#475569',
+        'stroke-dasharray': '4,3',
+        'stroke-width': '1'
+      })
+    );
+    g.appendChild(
+      svgEl('path', {
+        d: sec.collapsed ? 'M0,-4 L4,0 L0,4 Z' : 'M-4,-2 L4,-2 L0,3 Z',
+        fill: '#94a3b8',
+        transform: `translate(${String(ARP_HDR_CHEVRON_X)},${String(ARP_HEADER_H / 2)})`
+      })
+    );
+    const label = svgEl('text', {
+      x: String(ARP_HDR_TEXT_X),
+      y: String(ARP_HDR_TEXT_Y),
+      fill: '#cbd5e1',
+      'font-size': String(ARP_HDR_FONT_SIZE),
+      'font-weight': '600'
+    });
+    label.textContent = `Caché ARP / Desconectados (${String(sec.count)})`;
+    g.appendChild(label);
+
+    const action = svgEl('text', {
+      x: String(sec.width - ARP_HDR_PAD_X),
+      y: String(ARP_HDR_TEXT_Y),
+      'text-anchor': 'end',
+      fill: '#94a3b8',
+      'font-size': String(ARP_HDR_FONT_SIZE)
+    });
+    action.textContent = sec.collapsed ? 'Mostrar' : 'Ocultar';
+    g.appendChild(action);
+
+    if (onToggle) {
+      g.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onToggle(sec.parentId);
+      });
+      g.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onToggle(sec.parentId);
+        }
+      });
+    }
+    layer.appendChild(g);
+  }
+}
+
 export function renderTopologySvg(
   svg: SVGSVGElement,
   data: TopologyPayload,
@@ -270,11 +376,12 @@ export function renderTopologySvg(
     alertsById.set(n.id, getNodeAlerts(n));
   }
   const enrichedCb: RenderCallbacks = { ...cb, sizeById, alertsById };
-  const { positions, hiddenHostCounts, collapsibleHostCounts, bounds } = computeLayout(
+  const { positions, hiddenHostCounts, collapsibleHostCounts, arpSections, bounds } = computeLayout(
     nodes,
     links,
     cb.expandedParents,
-    cb.expandAllHosts
+    cb.expandAllHosts,
+    cb.collapsedArpParents
   );
   cb.onFitBounds(bounds);
 
@@ -291,10 +398,15 @@ export function renderTopologySvg(
   svg.appendChild(labelLayer);
   svg.appendChild(nodeLayer);
 
+  const arpSectionByParent = new Map(arpSections.map((sec) => [sec.parentId, sec]));
   for (const l of links) {
     const a = positionsMap.get(l.source);
     const b = positionsMap.get(l.target);
     if (a && b) {
+      const tgt = nodeById.get(l.target);
+      const sec = tgt && isInactiveOrArpHost(tgt) ? arpSectionByParent.get(l.source) : undefined;
+      const arpHeaderAnchor =
+        sec && !sec.collapsed ? { x: sec.x, bottomY: sec.y + ARP_HEADER_H } : undefined;
       renderTopologyLink(
         linkLayer,
         labelLayer,
@@ -302,10 +414,19 @@ export function renderTopologySvg(
         a,
         b,
         nodeById.get(l.source),
-        nodeById.get(l.target)
+        tgt,
+        arpHeaderAnchor
       );
     }
   }
+  renderArpSectionHeaders(
+    nodeLayer,
+    linkLayer,
+    arpSections,
+    positionsMap,
+    sizeById,
+    cb.onToggleArpSection
+  );
   for (const n of nodes) {
     const p = positionsMap.get(n.id);
     if (p) {

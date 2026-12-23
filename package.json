@@ -1,6 +1,6 @@
 {
   "name": "snmp-bridge",
-  "version": "2.0.6-build.20261223-151007",
+  "version": "2.0.7-build.20261223-163656",
   "description": "TypeScript SNMP/EasyMesh/ISAPI network monitoring bridge and embeddable topology widget",
   "license": "MIT",
   "type": "module",
@@ -158,7 +158,7 @@
     "undici": "^8.14.1"
   },
   "devDependencies": {
-    "@francogp/auditor": "github:francogp/auditor#v10.25.0",
+    "@francogp/auditor": "github:francogp/auditor#v10.25.1",
     "@playwright/test": "^1.66.1",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.12",

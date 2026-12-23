@@ -420,6 +420,34 @@ export function mountTopologyWidget(
   container.appendChild(root);
 
   const expandedParents = new Set<string>();
+  const ARP_COLLAPSED_PREFIX = 'sb_arp_collapsed:';
+  const collapsedArpParents = new Set<string>();
+  const hydratedArpParents = new Set<string>();
+  const isArpCollapsed = (parentId: string): boolean => {
+    try {
+      return globalThis.localStorage.getItem(`${ARP_COLLAPSED_PREFIX}${parentId}`) === '1';
+    } catch {
+      return false;
+    }
+  };
+  const toggleArpCollapsed = (parentId: string): void => {
+    const next = !collapsedArpParents.has(parentId);
+    hydratedArpParents.add(parentId);
+    if (next) collapsedArpParents.add(parentId);
+    else collapsedArpParents.delete(parentId);
+    try {
+      globalThis.localStorage.setItem(`${ARP_COLLAPSED_PREFIX}${parentId}`, next ? '1' : '0');
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+  };
+  const syncCollapsedArpFromStorage = (data: TopologyPayload): void => {
+    for (const n of data.nodes ?? []) {
+      if (hydratedArpParents.has(n.id)) continue;
+      hydratedArpParents.add(n.id);
+      if (isArpCollapsed(n.id)) collapsedArpParents.add(n.id);
+    }
+  };
   let expandAllHosts = false;
   let lastEtag: string | null = null;
   let lastData: TopologyPayload | null = null;
@@ -543,11 +571,17 @@ export function mountTopologyWidget(
   const renderGraph = (data: TopologyPayload, forceDetailRefresh = false): void => {
     tooltip.style.display = 'none';
     lastData = data;
+    syncCollapsedArpFromStorage(data);
     renderStatusBar(statusBar, data.collectors);
     scheduleFastScanPoll(data);
     const { nodeById, incomingLink, positions, alertsById } = renderTopologySvg(svg, data, {
       expandedParents,
       expandAllHosts,
+      collapsedArpParents,
+      onToggleArpSection: (parentId) => {
+        toggleArpCollapsed(parentId);
+        if (lastData) renderGraph(lastData);
+      },
       selectedNodeId,
       isDragging: () => dragging !== null,
       shouldSelect: (cx, cy) =>

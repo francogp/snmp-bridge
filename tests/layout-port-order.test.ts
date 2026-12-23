@@ -126,4 +126,80 @@ describe('Deterministic port-based horizontal layout ordering', () => {
       'w1' // 6G
     ]);
   });
+
+  it('places confirmed online hosts before ARP/offline hosts and supports collapsible ARP section keeping critical visible', () => {
+    const router = makeRouter('router', 'MikroTik-Franco');
+    const nodes: TopologyNode[] = [
+      router,
+      {
+        id: 'h-arp-1',
+        name: 'Notebook-Omar',
+        type: 'host',
+        status: 'arp',
+        source: 'arp_fallback',
+        ip: '192.168.88.36',
+        mac: '00:45:E2:02:64:57'
+      },
+      {
+        id: 'h-arp-2',
+        name: 'Tablet-E-Ink',
+        type: 'host',
+        status: 'arp',
+        source: 'arp_fallback',
+        ip: '192.168.88.239',
+        mac: '3C:DC:03:30:1E:9C'
+      },
+      {
+        id: 'h-crit',
+        name: 'Critical-Offline',
+        type: 'host',
+        status: 'down',
+        source: 'critical_retained',
+        critical: true,
+        ip: '192.168.88.250',
+        mac: 'AA:BB:CC:00:00:FA'
+      },
+      {
+        id: 'h-live',
+        name: 'Redmi-Note-14-Pro-5G',
+        type: 'host',
+        status: 'up',
+        source: 'fdb+arp',
+        ip: '192.168.88.26',
+        mac: 'A2:17:1B:DE:4C:3F'
+      }
+    ];
+    const links: TopologyLink[] = [
+      { source: 'router', target: 'h-arp-1', status: 'up' },
+      { source: 'router', target: 'h-arp-2', status: 'up' },
+      { source: 'router', target: 'h-crit', status: 'down' },
+      { source: 'router', target: 'h-live', label: 'WIFI-2Ghtz', status: 'up' }
+    ];
+
+    const expanded = computeLayout(nodes, links, new Set(['router']), true, new Set());
+    expect(expanded.arpSections).toHaveLength(1);
+    expect(expanded.arpSections[0]).toMatchObject({
+      parentId: 'router',
+      count: 2,
+      collapsed: false
+    });
+    const liveY = expanded.positions['h-live']?.y ?? Infinity;
+    const critY = expanded.positions['h-crit']?.y ?? Infinity;
+    const arp1Y = expanded.positions['h-arp-1']?.y ?? -Infinity;
+    const arp2Y = expanded.positions['h-arp-2']?.y ?? -Infinity;
+    expect(liveY).toBeLessThan(arp1Y);
+    expect(liveY).toBeLessThan(arp2Y);
+    expect(critY).toBeLessThan(arp1Y);
+
+    const collapsed = computeLayout(nodes, links, new Set(['router']), true, new Set(['router']));
+    expect(collapsed.arpSections[0]).toMatchObject({
+      parentId: 'router',
+      count: 2,
+      collapsed: true
+    });
+    expect(collapsed.positions['h-live']).toBeDefined();
+    expect(collapsed.positions['h-crit']).toBeDefined();
+    expect(collapsed.positions['h-arp-1']).toBeUndefined();
+    expect(collapsed.positions['h-arp-2']).toBeUndefined();
+  });
 });

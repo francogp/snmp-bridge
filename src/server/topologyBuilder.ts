@@ -18,6 +18,7 @@ import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import type { NvrPayload } from './nvrClient.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import type { OuiResolver } from './portClassifier.ts';
+import type { RouterWifiClient } from './routerWifi.ts';
 import type { LldpNeighbor } from './snmpTypes.ts';
 import {
   collectLanArp,
@@ -61,6 +62,7 @@ export interface TopologyBuildInput {
     readonly stale: boolean;
   };
   readonly dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>;
+  readonly routerWifiClients?: ReadonlyMap<string, RouterWifiClient>;
   readonly hostSnmpStats?: ReadonlyMap<string, Record<string, unknown>>;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
   readonly lastKnownNodes?: ReadonlyMap<string, TopologyNode>;
@@ -137,6 +139,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     defaultParentId: routers[0]?.id
   };
   appendRouterNodes(routers, parentMap, ctx, pushNode, links);
+  appendWifiNodes(input, wifiLinkCtx, lanArpByIp, placedMacs, nodes, pushNode, links);
   appendSwitchNodes(
     switches,
     routers,
@@ -149,7 +152,6 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     links
   );
   appendNvrNodes(input, nvrLinkCtx, lanArpByIp, placedMacs, pushNode, links);
-  appendWifiNodes(input, wifiLinkCtx, lanArpByIp, placedMacs, nodes, pushNode, links);
   appendArpFallbackHosts(routers, ctx, placedMacs, pushNode, links);
   appendRetainedCriticalNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);
   appendRetainedOfflineNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);

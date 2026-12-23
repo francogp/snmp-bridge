@@ -852,6 +852,35 @@
   gap: var(--sb-gap-xs);
 }
 
+.sb-dp-hv {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-xs);
+
+  .sb-dp-alias-input {
+    width: 100%;
+    flex: 0 0 auto;
+    box-sizing: border-box;
+  }
+}
+
+.sb-dp-hv-actions {
+  justify-content: flex-end;
+}
+
+.sb-arp-section-hdr {
+  cursor: pointer;
+
+  &:hover rect {
+    stroke: var(--sb-muted);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--sb-blue);
+    outline-offset: 2px;
+  }
+}
+
 .sb-dp-alias-input {
   min-width: 0;
   padding: var(--sb-gap-2xs) var(--sb-gap-sm-plus);

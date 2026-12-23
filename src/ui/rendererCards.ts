@@ -158,15 +158,21 @@ function formatSwitchCardLine(node: Extract<TopologyNode, { type: 'switch' }>): 
 }
 
 const MAX_VENDOR_LEN = 22;
+const VENDOR_CHAR_W = 4.15;
+const VENDOR_SIDE_PAD = 18;
 
-function shortVendor(vendor: string | null | undefined): string | null {
+function shortVendor(vendor: string | null | undefined, innerW?: number): string | null {
   if (!vendor) return null;
   const cleaned = vendor
     .trim()
     .replace(/,?\s+\b(inc|corp|corporation|ltd|limited|llc|co|gmbh|s\.?a\.?|plc)\.?$/i, '')
     .trim();
   if (!cleaned) return null;
-  return cleaned.length > MAX_VENDOR_LEN ? `${cleaned.slice(0, MAX_VENDOR_LEN - 1)}…` : cleaned;
+  const maxLen =
+    innerW === undefined
+      ? MAX_VENDOR_LEN
+      : Math.max(MAX_VENDOR_LEN, Math.floor((innerW - VENDOR_SIDE_PAD) / VENDOR_CHAR_W));
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
 function cardLine(node: TopologyNode): string {
@@ -239,7 +245,7 @@ function renderGaugeBars(
     lineH,
     cx
   );
-  const vendor = node.type === 'wan' ? null : shortVendor(node.vendor);
+  const vendor = node.type === 'wan' ? null : shortVendor(node.vendor, w - stripeW);
   const vendorOffset = vendor ? VENDOR_LINE_STEP : 0;
   g.appendChild(
     svgEl(
@@ -709,26 +715,35 @@ function renderCardText(
   n: TopologyNode,
   titleLines: readonly string[],
   isCam: boolean,
-  stripeW: number
+  stripeW: number,
+  cardW: number
 ): void {
   const cx = stripeW / DOUBLE;
   const lineH = titleLineHeight(isCam);
   const extraTitleH = Math.max(0, titleLines.length - 1) * lineH;
   const line = cardLine(n);
   const hasLine = line.length > 0;
-  const vendor = n.type === 'wan' || (isCam && n.status !== 'up') ? null : shortVendor(n.vendor);
-  const lineShift = hasLine && vendor ? VENDOR_LINE_STEP / DOUBLE : 0;
-  const multiIpShift = ipChipRowHeight(n) / DOUBLE;
+  const vendor =
+    n.type === 'wan' || (isCam && n.status !== 'up')
+      ? null
+      : shortVendor(n.vendor, cardW - stripeW);
+  const multiIpH = ipChipRowHeight(n);
+  const bodyCenterY = -multiIpH / DOUBLE;
+  const hasSecondary = hasLine || vendor !== null;
+  const subBlockShift = hasLine && vendor ? VENDOR_LINE_STEP / DOUBLE : 0;
+  const titleBaseY = hasSecondary
+    ? (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE - subBlockShift + bodyCenterY
+    : bodyCenterY + BADGE_BASELINE_OFFSET - extraTitleH / DOUBLE;
   appendWrappedTitle(
     g,
     titleLines,
-    (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE - lineShift - multiIpShift,
+    titleBaseY,
     isCam ? CAM_TITLE_FONT_SIZE : STD_TITLE_FONT_SIZE,
     FONT_WEIGHT_SEMIBOLD,
     lineH,
     cx
   );
-  const subY = (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE - lineShift - multiIpShift;
+  const subY = (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE - subBlockShift + bodyCenterY;
   if (hasLine) {
     g.appendChild(
       svgEl(
@@ -1066,10 +1081,10 @@ function renderNodeCardGraphic(
   g.appendChild(svgEl('rect', { ...rectAttrs, fill: 'none' }));
 
   const isCam = n.type === 'camera';
-  const titleLines = wrapNodeTitle(resolveNodeTitleText(n), isCam);
+  const titleLines = wrapNodeTitle(resolveNodeTitleText(n), isCam, w - stripeW);
   const gauges = nodeGauges(n);
   if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h, stripeW);
-  else renderCardText(g, n, titleLines, isCam, stripeW);
+  else renderCardText(g, n, titleLines, isCam, stripeW, w);
   renderRouterQueuesSection(g, n, w, h, stripeW, cb);
   renderMultiIpChips(g, n, w, h, stripeW);
 

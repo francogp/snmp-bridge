@@ -3,7 +3,7 @@
  */
 import { shortPortLabel } from '../shared/format.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
-import { TRUNK_OFFSET_Y, type NodePosition } from './layout.ts';
+import { ARP_SECTION_GAP_Y, TRUNK_OFFSET_Y, type NodePosition } from './layout.ts';
 import { nodeSize } from './nodeGeometry.ts';
 import { drawPill, drawSignalPill, formatRateCompact } from './rendererPills.ts';
 import { svgEl, type SvgAttrKey } from './svgDom.ts';
@@ -39,12 +39,22 @@ function resolveLinkStroke(link: TopologyLink): string {
   return '#52525b';
 }
 
+export interface ArpHeaderAnchor {
+  readonly x: number;
+  readonly bottomY: number;
+}
+
+function isWirelessBand(band: TopologyLink['band']): boolean {
+  return band === '2.4G' || band === '5G' || band === '6G';
+}
+
 export function buildLinkPath(
   a: NodePosition,
   b: NodePosition,
   srcNode: TopologyNode | undefined,
   tgtNode: TopologyNode | undefined,
-  isPublicLink: boolean
+  isPublicLink: boolean,
+  arpHeaderAnchor?: ArpHeaderAnchor
 ): { pathD: string; srcH: number; tgtH: number } {
   const srcW = srcNode ? nodeSize(srcNode).w : DEFAULT_NODE_W;
   const srcH = srcNode ? nodeSize(srcNode).h : DEFAULT_NODE_H;
@@ -55,6 +65,27 @@ export function buildLinkPath(
   const tx = b.x;
   const ty = b.y - tgtH / DOUBLE;
   const tgtType = tgtNode?.type;
+
+  if (arpHeaderAnchor && b.railX !== undefined) {
+    const startX = arpHeaderAnchor.x;
+    const startY = arpHeaderAnchor.bottomY;
+    const subBusY = startY + ARP_SECTION_GAP_Y / DOUBLE;
+    const cardLeftX = b.x - tgtW / DOUBLE;
+    const dx = Math.abs(b.railX - startX);
+    if (dx < SNAP_PX) {
+      return {
+        pathD: `M ${startX},${startY} V ${b.y - CORNER_R} Q ${startX},${b.y} ${startX + CORNER_R},${b.y} H ${cardLeftX}`,
+        srcH,
+        tgtH
+      };
+    }
+    const r = Math.min(CORNER_R, dx / DOUBLE);
+    return {
+      pathD: `M ${startX},${startY} V ${subBusY - r} Q ${startX},${subBusY} ${startX + r},${subBusY} H ${b.railX - r} Q ${b.railX},${subBusY} ${b.railX},${subBusY + r} V ${b.y - CORNER_R} Q ${b.railX},${b.y} ${b.railX + CORNER_R},${b.y} H ${cardLeftX}`,
+      srcH,
+      tgtH
+    };
+  }
 
   if (isPublicLink && b.lateralPublic) {
     const rxStart = a.x + srcW / DOUBLE;
@@ -116,7 +147,7 @@ function drawWifiClientLabel(
   b: NodePosition,
   tgtH: number,
   link: TopologyLink,
-  tgtNode: Extract<TopologyNode, { type: 'wifi_client' }>,
+  tgtNode: Extract<TopologyNode, { type: 'wifi_client' | 'host' }>,
   stroke: string
 ): void {
   const parts: string[] = [];
@@ -273,13 +304,17 @@ function drawLinkLabel(
       drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, link, '#22c55e', FONT_LG);
     }
   } else if (
+    tgtNode &&
+    (tgtType === 'wifi_client' ||
+      (tgtType === 'host' && (isWirelessBand(link.band) || link.rssi !== undefined)))
+  ) {
+    drawWifiClientLabel(labelLayer, b, tgtH, link, tgtNode, stroke);
+  } else if (
     (srcType === 'switch' || isRouterAccessPortLink(srcType, link)) &&
     (tgtType === 'host' || tgtType === 'hub' || tgtType === 'nvr' || tgtType === 'ap')
   ) {
     const pill = resolveSwitchChildPill(link, tgtNode);
     drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, pill.link, pill.color, FONT_MD);
-  } else if (tgtType === 'wifi_client' && tgtNode) {
-    drawWifiClientLabel(labelLayer, b, tgtH, link, tgtNode, stroke);
   }
 }
 
@@ -290,13 +325,21 @@ export function renderTopologyLink(
   a: NodePosition,
   b: NodePosition,
   srcNode: TopologyNode | undefined,
-  tgtNode: TopologyNode | undefined
+  tgtNode: TopologyNode | undefined,
+  arpHeaderAnchor?: ArpHeaderAnchor
 ): void {
   const stroke = resolveLinkStroke(link);
-  const isWireless = link.band === '2.4G' || link.band === '5G' || link.band === 'backhaul';
+  const isWireless = isWirelessBand(link.band) || link.band === 'backhaul';
   const isPublicLink = tgtNode?.zone === 'public';
   const isArpFallback = link.status === 'arp' && !isPublicLink;
-  const { pathD, srcH, tgtH } = buildLinkPath(a, b, srcNode, tgtNode, isPublicLink);
+  const { pathD, srcH, tgtH } = buildLinkPath(
+    a,
+    b,
+    srcNode,
+    tgtNode,
+    isPublicLink,
+    arpHeaderAnchor
+  );
 
   const attrs: Record<SvgAttrKey, string | number> = {
     d: pathD,

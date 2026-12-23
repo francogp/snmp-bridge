@@ -50,6 +50,11 @@ import {
   mergeQueueHierarchy,
   type SimpleQueueRestEntry
 } from './routerQueues.ts';
+import {
+  collectRouterWifiClients,
+  mergeRouterWifiMaps,
+  type RouterWifiClient
+} from './routerWifi.ts';
 import type { SnmpClient } from './snmpClient.ts';
 import type { LldpNeighbor } from './snmpTypes.ts';
 import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
@@ -82,6 +87,8 @@ export class BridgeState {
   public lastParents = new Map<string, readonly [string, string | null, string | null]>();
   public dhcpLeases = new Map<string, DhcpLeaseEntry>();
   public routerQueuesByHost = new Map<string, SimpleQueueRestEntry[]>();
+  public routerWifiByHost = new Map<string, Map<string, RouterWifiClient>>();
+  public routerWifiClients = new Map<string, RouterWifiClient>();
   private routerLeasesByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
   private routerArpByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
   private routerNamesByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
@@ -811,10 +818,11 @@ export class BridgeState {
     if (!this.s.routerRestEnabled || !targets.length) return;
     await Promise.allSettled(
       targets.map(async (target) => {
-        const [leasesRes, arpRes, queuesRes] = await Promise.allSettled([
+        const [leasesRes, arpRes, queuesRes, wifiRes] = await Promise.allSettled([
           collectDhcpLeases(target),
           collectArpComments(target),
-          collectSimpleQueuesRest(target)
+          collectSimpleQueuesRest(target),
+          collectRouterWifiClients(target)
         ]);
         if (leasesRes.status === 'fulfilled') {
           this.routerLeasesByHost.set(target.hostname, leasesRes.value);
@@ -832,15 +840,24 @@ export class BridgeState {
         if (queuesRes.status === 'fulfilled') {
           this.routerQueuesByHost.set(target.hostname, queuesRes.value);
         }
+        if (wifiRes.status === 'fulfilled') {
+          this.routerWifiByHost.set(target.hostname, wifiRes.value);
+        }
       })
     );
     const orderedMaps: ReadonlyMap<string, DhcpLeaseEntry>[] = [];
+    const orderedWifiMaps: ReadonlyMap<string, RouterWifiClient>[] = [];
     for (const target of targets) {
       const m = this.routerNamesByHost.get(target.hostname);
       if (m) orderedMaps.push(m);
+      const wm = this.routerWifiByHost.get(target.hostname);
+      if (wm) orderedWifiMaps.push(wm);
     }
     if (orderedMaps.length > 0) {
       this.dhcpLeases = mergeMultiRouterNameEntries(orderedMaps);
+    }
+    if (orderedWifiMaps.length > 0) {
+      this.routerWifiClients = mergeRouterWifiMaps(orderedWifiMaps);
     }
   }
 
@@ -1074,6 +1091,7 @@ export class BridgeState {
       nvrLastErr: this.nvrLastErr,
       wifiData: this.wifiData,
       dhcpLeases: this.dhcpLeases,
+      routerWifiClients: this.routerWifiClients,
       hostSnmpStats: this.hostSnmpStats,
       nodeOverrides: this.nodeOverrides,
       lastKnownNodes: this.lastKnownNodes,

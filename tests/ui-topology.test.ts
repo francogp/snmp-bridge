@@ -19,6 +19,7 @@ import { computeLayout, TRUNK_OFFSET_Y } from '../src/ui/layout.ts';
 import { getNodeAlerts } from '../src/ui/nodeAlerts.ts';
 import { nodeSize } from '../src/ui/nodeGeometry.ts';
 import { mountTopologyWidget } from '../src/ui/plugin.ts';
+import { renderTopologySvg } from '../src/ui/renderer.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
 
 const ROUTER: TopologyNode = {
@@ -1150,5 +1151,45 @@ describe('ui/plugin', () => {
     expect(collapsedSvg.querySelector('.sb-queues-toggle')?.textContent).toContain('QUEUES (1)');
     expect(collapsedSvg.textContent).not.toContain('Balance-ISP1-Franco');
     expect(toggleQueuesCollapsed(router.id)).toBe(false);
+  });
+
+  it('renders collapsible ARP section header and triggers onToggleArpSection on click', () => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const toggled: string[] = [];
+    renderTopologySvg(
+      svg,
+      {
+        nodes: [
+          { id: 'router', name: 'MikroTik', type: 'router', status: 'up' },
+          { id: 'h-live', name: 'Live', type: 'host', status: 'up', source: 'fdb+arp' },
+          { id: 'h-arp', name: 'ArpOnly', type: 'host', status: 'up', source: 'arp' }
+        ],
+        links: [
+          { source: 'router', target: 'h-live', label: 'WIFI-2Ghtz', status: 'up' },
+          { source: 'router', target: 'h-arp', status: 'up' }
+        ],
+        collectors: {},
+        generated_at: 1000
+      },
+      {
+        expandedParents: new Set(['router']),
+        expandAllHosts: true,
+        collapsedArpParents: new Set(),
+        onToggleArpSection: (parentId) => toggled.push(parentId),
+        isDragging: () => false,
+        shouldSelect: () => true,
+        onSelectNode: () => {},
+        onToggleExpand: () => {},
+        onHoverNode: () => {},
+        onLeaveNode: () => {},
+        onFitBounds: () => {}
+      }
+    );
+    const hdr = svg.querySelector('.sb-arp-section-hdr');
+    expect(hdr).not.toBeNull();
+    expect(hdr?.textContent).toContain('Caché ARP / Desconectados (1)');
+    expect(hdr?.textContent).toContain('Ocultar');
+    hdr?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(toggled).toEqual(['router']);
   });
 });

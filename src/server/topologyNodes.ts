@@ -436,28 +436,36 @@ function appendSwitchAccessHosts(
     mac: string,
     sourceId: string,
     linkLabel: string | undefined,
-    parentTag: string | null
+    parentTag: string | null,
+    isRouterSource = false
   ): void => {
     const { ip, stats, allIps } = pickHostIpAndStats(ctx, mac);
     const hasStats = Object.keys(stats).length > 0;
     const nid = `host:${mac}`;
+    const rw = isRouterSource ? ctx.input.routerWifiClients?.get(mac) : undefined;
+    const baseNode = buildHostNode(ctx, {
+      id: nid,
+      mac,
+      ip,
+      stats,
+      allIps,
+      status: 'up',
+      source: hasStats ? 'fdb+arp+snmpv3' : ip ? 'fdb+arp' : 'fdb',
+      parentTag
+    });
     pushNode(
-      buildHostNode(ctx, {
-        id: nid,
-        mac,
-        ip,
-        stats,
-        allIps,
-        status: 'up',
-        source: hasStats ? 'fdb+arp+snmpv3' : ip ? 'fdb+arp' : 'fdb',
-        parentTag
-      })
+      rw && baseNode.type === 'host' ? { ...baseNode, band: rw.band, rssi: rw.rssi } : baseNode
     );
-    links.push(
-      linkLabel !== undefined
-        ? { source: sourceId, target: nid, label: linkLabel, status: 'up' }
-        : { source: sourceId, target: nid, status: 'up' }
-    );
+    const wifiLabel = rw ? formatWifiClientLinkLabel(rw.band, rw.rssi) : undefined;
+    const finalLabel = wifiLabel ?? linkLabel;
+    links.push({
+      source: sourceId,
+      target: nid,
+      status: 'up',
+      ...(rw ? { band: rw.band } : {}),
+      ...(rw && rw.rssi !== null ? { rssi: rw.rssi } : {}),
+      ...(finalLabel !== undefined ? { label: finalLabel } : {})
+    });
     hostSeenOnAccess.add(mac);
     placedMacs.add(mac);
   };
@@ -478,18 +486,31 @@ function appendSwitchAccessHosts(
         ? portInfo.label
         : null;
 
-    if (leafMacs.length === 1) {
-      const singleMac = leafMacs[0];
+    const placeRouterWifi = (): string[] => {
+      if (sw.role !== 'router' || !ctx.input.routerWifiClients?.size) return leafMacs;
+      const nonWifi: string[] = [];
+      for (const m of leafMacs) {
+        if (ctx.input.routerWifiClients.has(m)) {
+          placeAccessHost(m, sw.id, plbl, pCustomLbl, true);
+        } else {
+          nonWifi.push(m);
+        }
+      }
+      return nonWifi;
+    };
+    const remainingMacs = placeRouterWifi();
+    if (remainingMacs.length === 1) {
+      const singleMac = remainingMacs[0];
       if (!singleMac) continue;
-      placeAccessHost(singleMac, sw.id, plbl, pCustomLbl);
+      placeAccessHost(singleMac, sw.id, plbl, pCustomLbl, sw.role === 'router');
       continue;
     }
-    if (leafMacs.length < HUB_MIN_MACS) continue;
-    const hvMac = findPromotableHypervisorMac(leafMacs, ctx);
+    if (remainingMacs.length < HUB_MIN_MACS) continue;
+    const hvMac = findPromotableHypervisorMac(remainingMacs, ctx);
     if (hvMac) {
       placeAccessHost(hvMac, sw.id, plbl, pCustomLbl);
       const hvNodeId = `host:${hvMac}`;
-      for (const m of leafMacs) {
+      for (const m of remainingMacs) {
         if (m === hvMac) continue;
         placeAccessHost(m, hvNodeId, undefined, null);
       }
@@ -497,19 +518,19 @@ function appendSwitchAccessHosts(
     }
     const hubId = `hub:${sw.id}:if${String(ifIdx)}`;
     const hubOv = ctx.input.nodeOverrides?.get(hubId);
-    const cls = classifyMultiMacPort(leafMacs, oui, null, hubOv ?? null, discoveryPending);
+    const cls = classifyMultiMacPort(remainingMacs, oui, null, hubOv ?? null, discoveryPending);
     pushNode({
       id: hubId,
       name: hubOv?.display_name ?? pCustomLbl ?? plbl,
       type: 'hub',
       hub_kind: cls.kind as HubKind,
-      mac_count: leafMacs.length,
+      mac_count: remainingMacs.length,
       status: 'up',
       source: 'fdb',
       classification: classificationToJson(cls)
     });
     links.push({ source: sw.id, target: hubId, label: plbl, status: 'up' });
-    for (const m of leafMacs) placeAccessHost(m, hubId, undefined, null);
+    for (const m of remainingMacs) placeAccessHost(m, hubId, undefined, null);
   }
 }
 

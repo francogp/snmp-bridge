@@ -31,7 +31,7 @@ const IPV4_BASE = 256;
 const IPV4_OCTET_RE = /^\d{1,3}$/;
 
 const PORT_TOKEN_RE =
-  /^(ether|eth|gi|fa|te|sfp-sfpplus|sfp\+|sfp28|sfp|qsfp\+|qsfp28|qsfp|wlan|wifi)\s*(\d+)/i;
+  /^(ether|eth|gi|fa|te|sfp-sfpplus|sfp\+|sfp28|sfp|qsfp\+|qsfp28|qsfp|wlan|wifi)[\s-]*(\d+)/i;
 
 function classifyPortFamily(prefix: string): PortFamilyRank {
   const lower = prefix.toLowerCase();
@@ -120,4 +120,22 @@ export function compareRootNodes(a: TopologyNode, b: TopologyNode): number {
   if (a.type === 'router' && b.type !== 'router') return -1;
   if (b.type === 'router' && a.type !== 'router') return 1;
   return compareStableNodeIdentity(a, b);
+}
+
+/**
+ * Classifies unconfirmed ARP-cache and offline/stale hosts so confirmed online devices
+ * always render first and inactive hosts group into the collapsible ARP section.
+ * Critical nodes always stay in the primary visible group.
+ */
+export function isInactiveOrArpHost(node: TopologyNode): boolean {
+  if (node.critical) return false;
+  if (
+    node.source === 'arp' ||
+    node.source === 'arp_fallback' ||
+    node.source === 'offline_retained' ||
+    node.source === 'critical_retained'
+  ) {
+    return true;
+  }
+  return node.status === 'arp' || node.status === 'down' || node.status === 'stale';
 }

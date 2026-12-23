@@ -260,8 +260,8 @@ describe('topologySnapshot serialization and validation', () => {
 
   it('persists and clears runtime snapshot via MetricsDB meta helpers', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-snap-'));
+    const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     try {
-      const db = new MetricsDB(join(dir, 'metrics.db'), 7);
       db.open();
       openDbs.push(db);
       expect(db.loadRuntimeSnapshot()).toBeNull();
@@ -270,26 +270,27 @@ describe('topologySnapshot serialization and validation', () => {
       db.clearRuntimeSnapshot();
       expect(db.loadRuntimeSnapshot()).toBeNull();
     } finally {
+      db.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it('skips clean flushSnapshot calls and restores ipToDevId and initialDiscoveryDone on load', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-snap-poller-'));
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-snapshot-unit-tests-123456',
+      DB_PATH: join(dir, 'metrics.db'),
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'true'
+    });
+    const db = new MetricsDB(settings.dbPath, 7);
     try {
-      const settings = loadSettings({
-        SITE_NAME: 'CEVT',
-        BRIDGE_API_KEY: 'test-key-for-snapshot-unit-tests-123456',
-        DB_PATH: join(dir, 'metrics.db'),
-        ROUTER_ENABLED: 'false',
-        SWITCH_ENABLED: 'false',
-        TPLINK_ENABLED: 'false',
-        NVR_ENABLED: 'false',
-        WIN_EXPORTER_ENABLED: 'false',
-        ROUTER_REST_ENABLED: 'false',
-        SNMP_DISCOVERY_ENABLED: 'true'
-      });
-      const db = new MetricsDB(settings.dbPath, 7);
       db.open();
       openDbs.push(db);
       const saveSpy = vi.spyOn(db, 'saveRuntimeSnapshot');
@@ -353,6 +354,7 @@ describe('topologySnapshot serialization and validation', () => {
         vi.useRealTimers();
       }
     } finally {
+      db.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

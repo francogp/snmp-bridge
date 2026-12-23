@@ -3,7 +3,7 @@
  */
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { placePublicHosts, placeWanNodes } from './layoutAnchors.ts';
-import { compareRootNodes, compareTopologySiblings } from './layoutSort.ts';
+import { compareRootNodes, compareTopologySiblings, isInactiveOrArpHost } from './layoutSort.ts';
 import { nodeSize } from './nodeGeometry.ts';
 
 export interface NodePosition {
@@ -15,6 +15,15 @@ export interface NodePosition {
 
 export type LayoutNodeId = string & { readonly __layoutNodeId?: 'LayoutNodeId' };
 
+export interface ArpSectionLayout {
+  readonly parentId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly count: number;
+  readonly collapsed: boolean;
+}
+
 export interface LayoutResult {
   readonly positions: Record<LayoutNodeId, NodePosition>;
   readonly bounds: {
@@ -25,6 +34,7 @@ export interface LayoutResult {
   };
   readonly hiddenHostCounts: Record<LayoutNodeId, number>;
   readonly collapsibleHostCounts: Record<LayoutNodeId, number>;
+  readonly arpSections: readonly ArpSectionLayout[];
 }
 
 export const TRUNK_OFFSET_Y = 28;
@@ -37,6 +47,10 @@ const SUBTREE_GAP = 32;
 const HOST_RAIL_W = 22;
 const HOST_GAP_X = 36;
 const HOST_GAP_Y = 34;
+const PARENT_TRUNK_CLEARANCE_Y = 26;
+export const ARP_HEADER_H = 26;
+const ARP_HEADER_MIN_W = 280;
+export const ARP_SECTION_GAP_Y = 18;
 const HOST_COLS = 3;
 const MIN_HOST_COL_W = 132;
 const MIN_HOST_ROW_H = 46;
@@ -150,26 +164,41 @@ function computeHostGridMetrics(hosts: readonly TopologyNode[]): HostGridMetrics
 
 function computeBounds(
   nodes: readonly TopologyNode[],
-  positions: ReadonlyMap<string, NodePosition>
+  positions: ReadonlyMap<string, NodePosition>,
+  arpSections: readonly ArpSectionLayout[]
 ): LayoutResult['bounds'] {
   const placedNodes = nodes.filter((n) => positions.has(n.id));
-  const xs = placedNodes.flatMap((n) => {
-    const p = positions.get(n.id);
-    if (!p) return [];
-    const halfW = nodeSize(n).w / DOUBLE;
-    return [p.x - halfW, p.x + halfW];
-  });
-  const ys = placedNodes.flatMap((n) => {
-    const p = positions.get(n.id);
-    if (!p) return [];
-    const halfH = nodeSize(n).h / DOUBLE;
-    return [p.y - halfH, p.y + halfH];
-  });
+  if (placedNodes.length === 0 && arpSections.length === 0) {
+    return {
+      minX: -DEFAULT_HALF_SPAN_X - BOUNDS_PAD_X,
+      maxX: DEFAULT_HALF_SPAN_X + BOUNDS_PAD_X,
+      minY: -BOUNDS_PAD_TOP,
+      maxY: DEFAULT_MAX_Y + BOUNDS_PAD_BOTTOM
+    };
+  }
+  const xs = [
+    ...placedNodes.flatMap((n) => {
+      const p = positions.get(n.id);
+      if (!p) return [];
+      const halfW = nodeSize(n).w / DOUBLE;
+      return [p.x - halfW, p.x + halfW];
+    }),
+    ...arpSections.flatMap((sec) => [sec.x, sec.x + sec.width])
+  ];
+  const ys = [
+    ...placedNodes.flatMap((n) => {
+      const p = positions.get(n.id);
+      if (!p) return [];
+      const halfH = nodeSize(n).h / DOUBLE;
+      return [p.y - halfH, p.y + halfH];
+    }),
+    ...arpSections.flatMap((sec) => [sec.y, sec.y + ARP_HEADER_H])
+  ];
   return {
-    minX: Math.min(...xs, -DEFAULT_HALF_SPAN_X) - BOUNDS_PAD_X,
-    maxX: Math.max(...xs, DEFAULT_HALF_SPAN_X) + BOUNDS_PAD_X,
-    minY: Math.min(...ys, 0) - BOUNDS_PAD_TOP,
-    maxY: Math.max(...ys, DEFAULT_MAX_Y) + BOUNDS_PAD_BOTTOM
+    minX: Math.min(...xs) - BOUNDS_PAD_X,
+    maxX: Math.max(...xs) + BOUNDS_PAD_X,
+    minY: Math.min(...ys) - BOUNDS_PAD_TOP,
+    maxY: Math.max(...ys) + BOUNDS_PAD_BOTTOM
   };
 }
 
@@ -201,13 +230,72 @@ function placeHostGrid(
   }
 }
 
+interface HostSectionsMetrics {
+  readonly live: HostGridMetrics;
+  readonly inactive: HostGridMetrics;
+  readonly inactiveCount: number;
+  readonly arpCollapsed: boolean;
+  readonly w: number;
+  readonly h: number;
+  readonly headerOffsetY: number;
+  readonly inactiveOffsetY: number;
+}
+
+function splitHostGroups(
+  hosts: readonly TopologyNode[],
+  parentId: string,
+  collapsedArpParents: ReadonlySet<string>
+): {
+  liveHosts: TopologyNode[];
+  inactiveHosts: TopologyNode[];
+  metrics: HostSectionsMetrics;
+} {
+  const liveHosts: TopologyNode[] = [];
+  const inactiveHosts: TopologyNode[] = [];
+  for (const h of hosts) {
+    if (isInactiveOrArpHost(h)) inactiveHosts.push(h);
+    else liveHosts.push(h);
+  }
+  const live = computeHostGridMetrics(liveHosts);
+  const arpCollapsed = collapsedArpParents.has(parentId);
+  const inactive =
+    inactiveHosts.length > 0 && !arpCollapsed
+      ? computeHostGridMetrics(inactiveHosts)
+      : { w: 0, h: 0, cols: 0, colW: 0, rowHs: [] };
+  const hasInactive = inactiveHosts.length > 0;
+  const headerOffsetY = live.h > 0 ? live.h + ARP_SECTION_GAP_Y : 0;
+  const inactiveOffsetY = hasInactive ? headerOffsetY + ARP_HEADER_H + ARP_SECTION_GAP_Y : 0;
+  const w = Math.max(live.w, inactive.w, hasInactive ? ARP_HEADER_MIN_W : 0);
+  const h = hasInactive
+    ? arpCollapsed
+      ? headerOffsetY + ARP_HEADER_H
+      : inactiveOffsetY + inactive.h
+    : live.h;
+  return {
+    liveHosts,
+    inactiveHosts,
+    metrics: {
+      live,
+      inactive,
+      inactiveCount: inactiveHosts.length,
+      arpCollapsed,
+      w,
+      h,
+      headerOffsetY,
+      inactiveOffsetY
+    }
+  };
+}
+
 export function computeLayout(
   nodes: readonly TopologyNode[],
   links: readonly TopologyLink[],
   expandedParents: ReadonlySet<string>,
-  expandAllHosts: boolean
+  expandAllHosts: boolean,
+  collapsedArpParents: ReadonlySet<string> = new Set()
 ): LayoutResult {
   const positionsMap = new Map<string, NodePosition>();
+  const arpSections: ArpSectionLayout[] = [];
   const routers = nodes.filter((n) => n.type === 'router');
   const wans = nodes.filter((n) => n.type === 'wan');
   const graph = partitionTopologyLinks(nodes, links, expandedParents, expandAllHosts);
@@ -230,7 +318,7 @@ export function computeLayout(
     const infraW = infra.length
       ? infra.reduce((sum, c) => sum + computeSpan(c), 0) + (infra.length - 1) * SUBTREE_GAP
       : 0;
-    const hg = computeHostGridMetrics(hosts);
+    const hg = splitHostGroups(hosts, node.id, collapsedArpParents).metrics;
     const singleInfra = infra.length === 1 ? infra[0] : undefined;
     const fitsBesideSingleInfra = canFitBesideSingleInfra(singleInfra, hg.h);
     const total =
@@ -254,7 +342,11 @@ export function computeLayout(
     const sz = nodeSize(node);
     const mySpan = spanW.get(node.id) ?? sz.w;
     const { infra, hosts } = splitChildren(graph.childrenByParent, graph.linkByTarget, node.id);
-    const hg = computeHostGridMetrics(hosts);
+    const {
+      liveHosts,
+      inactiveHosts,
+      metrics: hg
+    } = splitHostGroups(hosts, node.id, collapsedArpParents);
     const infraW = infra.length
       ? infra.reduce((sum, c) => sum + (spanW.get(c.id) ?? nodeSize(c).w), 0) +
         (infra.length - 1) * SUBTREE_GAP
@@ -278,15 +370,38 @@ export function computeLayout(
       cursorX += cw + SUBTREE_GAP;
     }
     if (hosts.length) {
-      if (fitsBesideSingleInfra && singleInfra) {
-        const infraPos = positionsMap.get(singleInfra.id);
-        const hostStartX = infraPos
-          ? infraPos.x + nodeSize(singleInfra).w / DOUBLE + SUBTREE_GAP
+      const hostStartX =
+        fitsBesideSingleInfra && singleInfra
+          ? (positionsMap.get(singleInfra.id)?.x ?? cursorX) +
+            nodeSize(singleInfra).w / DOUBLE +
+            SUBTREE_GAP
           : cursorX;
-        const hostTopY = Math.min(childTopY, childTopY + nodeSize(singleInfra).h - hg.h);
-        placeHostGrid(hosts, hg, hostStartX, hostTopY, positionsMap);
-      } else {
-        placeHostGrid(hosts, hg, cursorX, childTopY, positionsMap);
+      const minHostTopY = topY + sz.h + TRUNK_OFFSET_Y + PARENT_TRUNK_CLEARANCE_Y;
+      const hostTopY =
+        fitsBesideSingleInfra && singleInfra
+          ? Math.max(minHostTopY, Math.min(childTopY, childTopY + nodeSize(singleInfra).h - hg.h))
+          : childTopY;
+      if (liveHosts.length > 0) {
+        placeHostGrid(liveHosts, hg.live, hostStartX, hostTopY, positionsMap);
+      }
+      if (inactiveHosts.length > 0) {
+        arpSections.push({
+          parentId: node.id,
+          x: hostStartX,
+          y: hostTopY + hg.headerOffsetY,
+          width: hg.w,
+          count: inactiveHosts.length,
+          collapsed: hg.arpCollapsed
+        });
+        if (!hg.arpCollapsed) {
+          placeHostGrid(
+            inactiveHosts,
+            hg.inactive,
+            hostStartX,
+            hostTopY + hg.inactiveOffsetY,
+            positionsMap
+          );
+        }
       }
     }
   };
@@ -322,6 +437,7 @@ export function computeLayout(
     positions: Object.fromEntries(positionsMap),
     hiddenHostCounts: Object.fromEntries(graph.hiddenHostCounts),
     collapsibleHostCounts: Object.fromEntries(graph.collapsibleHostCounts),
-    bounds: computeBounds(nodes, positionsMap)
+    arpSections,
+    bounds: computeBounds(nodes, positionsMap, arpSections)
   };
 }

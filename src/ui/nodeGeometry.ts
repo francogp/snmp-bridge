@@ -3,89 +3,55 @@
  */
 import type { TopologyNode } from '../shared/types.ts';
 import { iconStripeWidth } from './deviceIcons.ts';
-import {
-  isQueuesCollapsed,
-  MAX_ROUTER_QUEUE_ROWS,
-  nodeGauges,
-  QUEUES_HEADER_H,
-  QUEUES_MIN_INNER_W,
-  QUEUES_ROW_H
-} from './gauges.ts';
+import { nodeGauges } from './gauges.ts';
 import { computeMultiIpChipLayout } from './nodeIpChips.ts';
+import {
+  hasVendorLine,
+  hasVmLine,
+  INFRA_W,
+  queueSizing,
+  resolveBaseInnerW
+} from './nodeSizeParts.ts';
 import { resolveNodeTitleText, titleLineHeight, wrapNodeTitle } from './nodeTitle.ts';
 
-const CAM_W = 102;
 const CAM_H = 36;
-const WAN_W = 132;
 const WAN_H = 42;
 const WIDE_TEXT_LEN = 7;
-const GAUGE_WIDE_W = 186;
-const GAUGE_STD_W = 168;
 const GAUGE_BASE_H = 38;
 const GAUGE_ROW_H = 13;
-const INFRA_W = 162;
 const INFRA_H = 52;
-const DEFAULT_W = 146;
-const DEFAULT_H = 46;
+const DEFAULT_H = 34;
 const VENDOR_LINE_H = 11;
 const MULTI_IP_SIDE_MARGIN = 22;
 
-function hasVendorLine(node: TopologyNode): boolean {
-  return node.type !== 'wan' && typeof node.vendor === 'string' && node.vendor.trim().length > 0;
-}
-
 export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: number } {
   const isCam = node.type === 'camera';
-  const titleLines = wrapNodeTitle(resolveNodeTitleText(node), isCam);
-  const extraH = Math.max(0, titleLines.length - 1) * titleLineHeight(isCam);
-  const hasVmLine =
-    node.type === 'host' &&
-    !node.hypervisor_id &&
-    Boolean(
-      node.hypervisor_name ||
-      (node.vm_nic_vendor && node.vm_nic_vendor !== 'unknown' && node.uplink_port)
-    );
-  const vendorH =
-    (hasVendorLine(node) && !(isCam && node.status !== 'up') ? VENDOR_LINE_H : 0) +
-    (hasVmLine ? VENDOR_LINE_H : 0);
-  const chipLayout = computeMultiIpChipLayout(node);
-  const multiIpH = chipLayout ? chipLayout.rowH : 0;
-  const multiIpMinInnerW = chipLayout ? chipLayout.totalW + MULTI_IP_SIDE_MARGIN : 0;
-
+  const isWan = node.type === 'wan';
+  const showVendor = hasVendorLine(node) && !(isCam && node.status !== 'up');
+  const vendorH = (showVendor ? VENDOR_LINE_H : 0) + (hasVmLine(node) ? VENDOR_LINE_H : 0);
+  const chip = computeMultiIpChipLayout(node);
   const stripeW = iconStripeWidth(node);
-  if (isCam) return { w: CAM_W + stripeW, h: CAM_H + extraH + vendorH };
-  if (node.type === 'wan') return { w: WAN_W + stripeW, h: WAN_H + extraH };
-  const qCount =
-    node.type === 'router' && node.queues?.length
-      ? Math.min(node.queues.length, MAX_ROUTER_QUEUE_ROWS)
-      : 0;
-  const qCollapsed = qCount > 0 && isQueuesCollapsed(node.id);
-  const qExtraH = qCount > 0 ? QUEUES_HEADER_H + (qCollapsed ? 0 : qCount * QUEUES_ROW_H) : 0;
-  const qMinInnerW = qCount > 0 && !qCollapsed ? QUEUES_MIN_INNER_W : 0;
-  const minInnerW = Math.max(qMinInnerW, multiIpMinInnerW);
-  const gauges = nodeGauges(node);
+  const gauges = isCam || isWan ? [] : nodeGauges(node);
+  const q = queueSizing(node);
+  const baseW = resolveBaseInnerW(node.type, {
+    hasGauges: gauges.length > 0,
+    hasWideVal: gauges.some((g) => g.text.length >= WIDE_TEXT_LEN)
+  });
+  const minW = Math.max(q.minInnerW, chip ? chip.totalW + MULTI_IP_SIDE_MARGIN : 0);
+  const innerW = isCam || isWan ? baseW : Math.max(baseW, minW);
+  const extraH =
+    Math.max(0, wrapNodeTitle(resolveNodeTitleText(node), isCam, innerW).length - 1) *
+    titleLineHeight(isCam);
+  const w = innerW + stripeW;
+  const multiIpH = chip ? chip.rowH : 0;
+  if (isCam) return { w, h: CAM_H + extraH + vendorH };
+  if (isWan) return { w, h: WAN_H + extraH };
   if (gauges.length > 0) {
-    const hasWideVal = gauges.some((g) => g.text.length >= WIDE_TEXT_LEN);
-    const baseW = (hasWideVal ? GAUGE_WIDE_W : GAUGE_STD_W) + stripeW;
     return {
-      w: Math.max(baseW, minInnerW + stripeW),
-      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH + multiIpH + qExtraH
+      w,
+      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH + multiIpH + q.extraH
     };
   }
-  if (
-    node.type === 'router' ||
-    node.type === 'switch' ||
-    node.type === 'ap' ||
-    node.type === 'nvr'
-  ) {
-    const baseW = INFRA_W + stripeW;
-    return {
-      w: Math.max(baseW, minInnerW + stripeW),
-      h: INFRA_H + extraH + vendorH + multiIpH + qExtraH
-    };
-  }
-  return {
-    w: Math.max(DEFAULT_W + stripeW, minInnerW + stripeW),
-    h: DEFAULT_H + extraH + vendorH + multiIpH
-  };
+  const baseH = baseW === INFRA_W ? INFRA_H : DEFAULT_H;
+  return { w, h: baseH + extraH + vendorH + multiIpH + (baseW === INFRA_W ? q.extraH : 0) };
 }

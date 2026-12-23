@@ -27,7 +27,7 @@ export function appendHypervisorEditor(
   node: TopologyNode,
   onSave: SaveHypervisorHandler
 ): () => void {
-  const wrap = hEl('div', 'sb-dp-alias');
+  const wrap = hEl('div', 'sb-dp-alias sb-dp-hv');
   const label = hEl('label', 'sb-dp-k', 'Hipervisor / Notas VM');
   const hvInput = globalThis.document.createElement('input');
   hvInput.type = 'text';
@@ -45,7 +45,7 @@ export function appendHypervisorEditor(
   notesInput.value = node.vm_notes ?? '';
   notesInput.setAttribute('aria-label', 'Notas de virtualización');
 
-  const row = hEl('div', 'sb-dp-alias-row');
+  const row = hEl('div', 'sb-dp-alias-row sb-dp-hv-actions');
   const saveBtn = hEl('button', 'sb-dp-alias-btn', 'Guardar');
   saveBtn.type = 'button';
   saveBtn.disabled = true;

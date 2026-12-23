@@ -7,9 +7,20 @@ const STD_TITLE_MAX_CHARS = 21;
 const CAM_TITLE_MAX_CHARS = 16;
 const STD_TITLE_LINE_H = 12;
 const CAM_TITLE_LINE_H = 10;
+const STD_TITLE_CHAR_W = 5.7;
+const STD_TITLE_SIDE_PAD = 18;
 
 export function titleLineHeight(isCam: boolean): number {
   return isCam ? CAM_TITLE_LINE_H : STD_TITLE_LINE_H;
+}
+
+function resolveTitleMaxChars(isCam: boolean, innerW?: number): number {
+  if (isCam) return CAM_TITLE_MAX_CHARS;
+  if (innerW === undefined) return STD_TITLE_MAX_CHARS;
+  return Math.max(
+    STD_TITLE_MAX_CHARS,
+    Math.floor((innerW - STD_TITLE_SIDE_PAD) / STD_TITLE_CHAR_W)
+  );
 }
 
 export function resolveNodeTitleText(node: TopologyNode): string {
@@ -20,8 +31,8 @@ export function resolveNodeTitleText(node: TopologyNode): string {
   return rawTitle;
 }
 
-export function wrapNodeTitle(rawTitle: string, isCam: boolean): string[] {
-  const maxChars = isCam ? CAM_TITLE_MAX_CHARS : STD_TITLE_MAX_CHARS;
+export function wrapNodeTitle(rawTitle: string, isCam: boolean, innerW?: number): string[] {
+  const maxChars = resolveTitleMaxChars(isCam, innerW);
   const cleaned = rawTitle.trim();
   if (!cleaned) return [''];
   const tokens = cleaned.split(/\s+/);

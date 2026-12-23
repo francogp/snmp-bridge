@@ -45,6 +45,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [routerQueues.ts](routerQueues.ts) — MikroTik RouterOS REST API Simple Queue hierarchy collector and merger.
 - [routerRestConfig.ts](routerRestConfig.ts) — Multi-router RouterOS v7 REST target and credential override parser.
 - [routerRestHttp.ts](routerRestHttp.ts) — Shared MikroTik RouterOS REST API HTTP and primitive parsing helpers.
+- [routerWifi.ts](routerWifi.ts) — MikroTik RouterOS REST API Wi-Fi registration table collector for direct-radio signal/band telemetry.
 - [snmpClient.ts](snmpClient.ts) — `net-snmp` CLI wrapper executing safe SNMPv2c/v3 walks and scalar gets.
 - [snmpOids.ts](snmpOids.ts) — Numeric SNMP OID constants used by collectors and parsers.
 - [snmpNeighborParsers.ts](snmpNeighborParsers.ts) — Pure parsers for LLDP remote neighbors and MikroTik Simple Queue SNMP tables.

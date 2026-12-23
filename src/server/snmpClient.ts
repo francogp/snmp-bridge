@@ -612,7 +612,7 @@ export class SnmpClient {
           host,
           probeOids,
           this.s.snmpDiscoveryTimeout,
-          0,
+          this.s.snmpDiscoveryRetries,
           this.discSem
         );
         return kv.size > 0 ? { ver, cdir, kv } : null;
@@ -647,6 +647,7 @@ export class SnmpClient {
     const bridgePorts = parseIntVal(hit.kv.get(OID_BRIDGE_NUM_PORTS));
 
     let hasDefaultRoute = false;
+    let defaultRouteKnown = ipFwd !== 1;
     if (ipFwd === 1) {
       try {
         const rrows = await this.walk(
@@ -656,20 +657,23 @@ export class SnmpClient {
           OID_CIDR_ROUTE_IFINDEX,
           false,
           [],
-          this.s.snmpDiscoveryTimeout,
-          0,
+          this.s.snmpTimeout,
+          this.s.snmpRetries,
           this.discSem
         );
         hasDefaultRoute = rrows.some(([k]) =>
           k.slice(OID_CIDR_ROUTE_IFINDEX.length + 1).startsWith('0.0.0.0.0.0.0.0.')
         );
+        defaultRouteKnown = true;
       } catch {
         hasDefaultRoute = false;
+        defaultRouteKnown = false;
       }
     }
     return {
       ip: host,
       version: hit.ver,
+      default_route_known: defaultRouteKnown,
       ...classifyDeviceCapabilities(sysName, sysDescr, ipFwd, bridgePorts, hasDefaultRoute)
     };
   }
@@ -1035,7 +1039,7 @@ export class SnmpClient {
           OID_SYS_DESCR,
           [],
           this.s.snmpDiscoveryTimeout,
-          0,
+          this.s.snmpDiscoveryRetries,
           this.discSem
         )
       );

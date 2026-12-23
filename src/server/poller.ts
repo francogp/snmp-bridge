@@ -309,7 +309,7 @@ export class BridgeState {
       if (info.sys_name.trim()) dev.name = info.sys_name.trim();
       if (info.sys_descr.trim()) dev.sys_descr = info.sys_descr.trim();
       if (dev.id === 'switch') this.switchLiveName = dev.name;
-      if (info.role === 'router' || info.role === 'switch') {
+      if (info.role === 'router' || (info.role === 'switch' && dev.role !== 'router')) {
         dev.role = info.role;
       }
       dev.version = info.version;
@@ -351,6 +351,9 @@ export class BridgeState {
       await runWithConcurrency(candidates, this.s.snmpDiscoveryConcurrency, async (ipStr) => {
         try {
           const info = await this.snmp.probeDevice(ipStr);
+          if (info && info.l3_forwarder && info.l2_bridge && !info.default_route_known) {
+            return;
+          }
           if (info && (info.role === 'router' || info.role === 'switch')) {
             const did = `${info.role}:${ipStr}`;
             const dev = this.ensureDevice(

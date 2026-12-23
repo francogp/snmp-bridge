@@ -203,7 +203,7 @@ describe('server/tplinkClient error path', () => {
   });
 });
 
-function createOfflineTestState() {
+function createOfflineTestState(snmpOverride?: Partial<SnmpClient>) {
   const dir = mkdtempSync(join(tmpdir(), 'poller-offline-'));
   tempDirs.push(dir);
   const db = new MetricsDB(join(dir, 'metrics.db'), 7);
@@ -224,7 +224,7 @@ function createOfflineTestState() {
     SNMP_DISCOVERY_ENABLED: 'false',
     OUI_LOOKUP_ENABLED: 'false'
   });
-  const fakeSnmp = {} as SnmpClient;
+  const fakeSnmp = (snmpOverride ?? {}) as SnmpClient;
   const fakeTplink = {
     poll: vi.fn(),
     shutdown: vi.fn(async () => {})
@@ -621,5 +621,106 @@ describe('server/poller offline transition semantics', () => {
     expect(state.topologyPayload.nodes.find((n) => n.id === 'host:crit-zero')?.source).toBe(
       'critical_retained'
     );
+  });
+
+  it('never downgrades an existing router to switch during refreshDeviceIdentities', async () => {
+    const probeMock = vi.fn(async () => ({
+      ip: '192.168.88.1',
+      version: '3' as const,
+      sys_name: 'MikroTik-Franco',
+      sys_descr: 'RouterOS C53UiG+5HPaxD2HPaxD 7.25.3',
+      l3_forwarder: true,
+      l2_bridge: true,
+      has_default_route: false,
+      default_route_known: false,
+      is_mikrotik: true,
+      role: 'switch' as const
+    }));
+    const { state } = createOfflineTestState({
+      probeDevice: probeMock
+    });
+
+    await state.refreshDeviceIdentities();
+    expect(state.devices.get('router')?.role).toBe('router');
+
+    // Even if a subsequent probe claims default_route_known=true, only deletion resets a router
+    probeMock.mockResolvedValueOnce({
+      ip: '192.168.88.1',
+      version: '3',
+      sys_name: 'MikroTik-Franco',
+      sys_descr: 'RouterOS C53UiG+5HPaxD2HPaxD 7.25.3',
+      l3_forwarder: true,
+      l2_bridge: true,
+      has_default_route: false,
+      default_route_known: true,
+      is_mikrotik: true,
+      role: 'switch'
+    });
+    await state.refreshDeviceIdentities();
+    expect(state.devices.get('router')?.role).toBe('router');
+  });
+
+  it('defers newly discovered bridged L3 forwarder when default_route_known is false', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'poller-disc-defer-'));
+    tempDirs.push(dir);
+    const db = new MetricsDB(join(dir, 'metrics.db'), 7);
+    db.open();
+    openDbs.push(db);
+    const settings = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: join(dir, 'metrics.db'),
+      LAN_CIDR: '192.168.88.0/24',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.88.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'true',
+      OUI_LOOKUP_ENABLED: 'false'
+    });
+    const probeMock = vi.fn(async () => ({
+      ip: '192.168.88.99',
+      version: '3' as const,
+      sys_name: 'Bridged-Router',
+      sys_descr: 'RouterOS C53UiG+5HPaxD2HPaxD 7.25.3',
+      l3_forwarder: true,
+      l2_bridge: true,
+      has_default_route: false,
+      default_route_known: false,
+      is_mikrotik: true,
+      role: 'switch' as const
+    }));
+    const state = new BridgeState(
+      settings,
+      db,
+      { probeDevice: probeMock, probeHostSnmpv3: vi.fn(async () => null) } as unknown as SnmpClient,
+      { poll: vi.fn(), shutdown: vi.fn(async () => {}) }
+    );
+    state.devices.set('router', {
+      id: 'router',
+      ip: '192.168.88.1',
+      name: 'Router',
+      role: 'router',
+      version: '3',
+      sys_descr: '',
+      macs: new Set(['AA:BB:CC:00:00:01']),
+      metrics: null,
+      topo: {
+        arp: [{ if_index: 1, ip: '192.168.88.99', mac: 'AA:BB:CC:00:00:99' }],
+        router_macs: ['AA:BB:CC:00:00:01'],
+        default_wan_if_indices: []
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    });
+
+    await state.discoverDevicesOnce();
+    expect(probeMock).toHaveBeenCalledWith('192.168.88.99');
+    expect(state.devices.has('switch:192.168.88.99')).toBe(false);
+    expect(state.devices.has('router:192.168.88.99')).toBe(false);
+    expect(
+      (state as unknown as { negCache: Map<string, unknown> }).negCache.has('192.168.88.99')
+    ).toBe(false);
   });
 });

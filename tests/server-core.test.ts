@@ -65,6 +65,31 @@ describe('server/config', () => {
     );
   });
 
+  it('loads SNMP_DISCOVERY_RETRIES with default 1 and honors explicit values', () => {
+    const defaults = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false'
+    });
+    expect(defaults.snmpDiscoveryRetries).toBe(1);
+    const custom = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      SNMP_DISCOVERY_TIMEOUT_SECONDS: '4',
+      SNMP_DISCOVERY_RETRIES: '3'
+    });
+    expect(custom.snmpDiscoveryTimeout).toBe(4);
+    expect(custom.snmpDiscoveryRetries).toBe(3);
+    const zero = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      SNMP_DISCOVERY_RETRIES: '0'
+    });
+    expect(zero.snmpDiscoveryRetries).toBe(0);
+  });
+
   it('validates BRIDGE_API_KEY and loads defaults cleanly', () => {
     expect(() => loadSettings({ BRIDGE_API_KEY: 'change-me' })).toThrow('BRIDGE_API_KEY');
     const s = loadSettings({

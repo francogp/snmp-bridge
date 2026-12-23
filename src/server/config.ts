@@ -25,6 +25,7 @@ const DEFAULT_TPLINK_INTERVAL = 60;
 const DEFAULT_UI_REFRESH = 30;
 const DEFAULT_SNMP_TIMEOUT = 5;
 const DEFAULT_SNMP_RETRIES = 1;
+const DEFAULT_SNMP_DISCOVERY_RETRIES = 1;
 const DEFAULT_BULK_MAX_REP = 15;
 const DEFAULT_RETENTION_DAYS = 7;
 const DEFAULT_OFFLINE_RETENTION_HOURS = 336;
@@ -128,6 +129,7 @@ export interface Settings {
   readonly snmpDiscoveryInterval: number;
   readonly snmpDiscoveryConcurrency: number;
   readonly snmpDiscoveryTimeout: number;
+  readonly snmpDiscoveryRetries: number;
   readonly snmpPollConcurrency: number;
   readonly ouiLookupEnabled: boolean;
   readonly ouiCacheTtlDays: number;
@@ -455,6 +457,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
       DEFAULT_DISCOVERY_TIMEOUT,
       1
     ),
+    snmpDiscoveryRetries: readInt(env, 'SNMP_DISCOVERY_RETRIES', DEFAULT_SNMP_DISCOVERY_RETRIES, 0),
     snmpPollConcurrency: readInt(env, 'SNMP_POLL_CONCURRENCY', DEFAULT_CONCURRENCY, 1),
     ouiLookupEnabled: readBool(env, 'OUI_LOOKUP_ENABLED', true),
     ouiCacheTtlDays: readInt(env, 'OUI_CACHE_TTL_DAYS', DEFAULT_OUI_TTL_DAYS, 1),

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { loadSettings } from '../src/server/config.ts';
 import {
@@ -97,15 +97,36 @@ const RESPONSES = new Map<string, string>([
   [OID_QNAP_VOL_STATUS, `${OID_QNAP_VOL_STATUS}.1 "Ready"`]
 ]);
 
+let routeWalkShouldFail = false;
+let bridgePortsOverride: string | null = null;
+const recordedCalls: Array<readonly string[]> = [];
+
 vi.mock('node:child_process', () => ({
   execFile: (_bin: string, args: readonly string[], _opts: unknown, cb: ExecCallback): void => {
+    recordedCalls.push(args);
     const oids = args.filter((a) => a.startsWith('.1.'));
-    const lines = oids.map((oid) => RESPONSES.get(oid) ?? '').filter(Boolean);
+    if (routeWalkShouldFail && oids.includes(OID_CIDR_ROUTE_IFINDEX)) {
+      cb(new Error('Timeout: No Response'), '', 'Timeout: No Response');
+      return;
+    }
+    const lines = oids
+      .map((oid) =>
+        oid === OID_BRIDGE_NUM_PORTS && bridgePortsOverride !== null
+          ? `${OID_BRIDGE_NUM_PORTS} ${bridgePortsOverride}`
+          : (RESPONSES.get(oid) ?? '')
+      )
+      .filter(Boolean);
     cb(null, lines.join('\n'), '');
   }
 }));
 
 import { SnmpClient } from '../src/server/snmpClient.ts';
+
+afterEach(() => {
+  routeWalkShouldFail = false;
+  bridgePortsOverride = null;
+  recordedCalls.length = 0;
+});
 
 describe('server/snmpClient', () => {
   it('sets up temp dirs, probes devices, collects router/switch metrics, topo, LLDP, and QNAP info', async () => {
@@ -126,6 +147,7 @@ describe('server/snmpClient', () => {
       const probed = await client.probeDevice('192.168.88.1');
       expect(probed?.role).toBe('router');
       expect(probed?.has_default_route).toBe(true);
+      expect(probed?.default_route_known).toBe(true);
 
       const rMetrics = await client.collectRouterMetrics('192.168.88.1');
       expect(rMetrics.cpu_pct).toBe(16);
@@ -151,6 +173,57 @@ describe('server/snmpClient', () => {
       const host = await client.probeHostSnmpv3('192.168.88.200');
       expect(host?.hdd_temp_c).toBe(39);
       expect(Array.isArray(host?.storage)).toBe(true);
+    } finally {
+      client.cleanup();
+    }
+  });
+
+  it('marks default_route_known=false and uses configured timeout/retries when route walk fails', async () => {
+    const settings = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.88.1',
+      ROUTER_SNMP_USER: 'monitor',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      SNMP_TIMEOUT_SECONDS: '7',
+      SNMP_RETRIES: '2',
+      SNMP_DISCOVERY_TIMEOUT_SECONDS: '3',
+      SNMP_DISCOVERY_RETRIES: '1'
+    });
+    const client = new SnmpClient(settings);
+    client.setup();
+    routeWalkShouldFail = true;
+    bridgePortsOverride = '4';
+    try {
+      const probed = await client.probeDevice('192.168.88.1');
+      expect(probed?.l3_forwarder).toBe(true);
+      expect(probed?.has_default_route).toBe(false);
+      expect(probed?.default_route_known).toBe(false);
+
+      const routeCall = recordedCalls.find((a) => a.includes(OID_CIDR_ROUTE_IFINDEX));
+      expect(routeCall).toBeDefined();
+      const tIdx = routeCall?.indexOf('-t') ?? -1;
+      const rIdx = routeCall?.indexOf('-r') ?? -1;
+      expect(routeCall?.[tIdx + 1]).toBe('7');
+      expect(routeCall?.[rIdx + 1]).toBe('2');
+
+      const probeCall = recordedCalls.find((a) => a.includes(OID_IP_FORWARDING));
+      expect(probeCall).toBeDefined();
+      const ptIdx = probeCall?.indexOf('-t') ?? -1;
+      const prIdx = probeCall?.indexOf('-r') ?? -1;
+      expect(probeCall?.[ptIdx + 1]).toBe('3');
+      expect(probeCall?.[prIdx + 1]).toBe('1');
+
+      recordedCalls.length = 0;
+      await client.probeHostSnmpv3('192.168.88.200');
+      const hostProbeCall = recordedCalls.find((a) => a.includes(OID_SYS_DESCR));
+      expect(hostProbeCall).toBeDefined();
+      const htIdx = hostProbeCall?.indexOf('-t') ?? -1;
+      const hrIdx = hostProbeCall?.indexOf('-r') ?? -1;
+      expect(hostProbeCall?.[htIdx + 1]).toBe('3');
+      expect(hostProbeCall?.[hrIdx + 1]).toBe('1');
     } finally {
       client.cleanup();
     }

@@ -67,4 +67,5 @@ export interface SnmpSensorResult {
 export interface SnmpProbedDevice extends DeviceCapabilities {
   readonly ip: string;
   readonly version: '3' | '2c';
+  readonly default_route_known: boolean;
 }

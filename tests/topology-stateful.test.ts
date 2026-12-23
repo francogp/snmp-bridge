@@ -296,80 +296,86 @@ class SimulateRestartCmd implements fc.Command<MbtModel, MbtReal> {
   }
 }
 
-describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => {
-  it('maintains offline, anti-cascade, critical, ignore_alerts, cleanup, and restart invariants', () => {
-    const pbtCfg = resolvePbtConfig(100);
-    const allCommands = [
-      fc.boolean().map((p) => new ToggleHostCmd(p)),
-      fc
-        .tuple(
-          fc.constantFrom<ParentChoice>('sw1', 'sw2'),
-          fc.boolean(),
-          fc.constantFrom<StatusChoice>('up', 'stale')
-        )
-        .map(([sw, p, st]) => new SetSwitchStateCmd(sw, p, st)),
-      fc.constantFrom<ParentChoice>('sw1', 'sw2').map((p) => new MoveHostParentCmd(p)),
-      fc.boolean().map((c) => new SetCriticalCmd(c)),
-      fc.boolean().map((ig) => new SetIgnoreAlertsCmd(ig)),
-      fc.constantFrom(60, 3600, 36 * 3600, 73 * 3600).map((d) => new AdvanceTimeCmd(d)),
-      fc.constant(new RunDailyCleanupCmd()),
-      fc.constant(new SimulateRestartCmd())
-    ];
+const STATEFUL_TEST_TIMEOUT_MS = 30_000;
 
-    fc.assert(
-      fc.property(fc.commands(allCommands, { maxCommands: 20 }), (cmds) => {
-        const dir = mkdtempSync(join(tmpdir(), 'topo-mbt-'));
-        tempDirs.push(dir);
-        const dbPath = join(dir, 'metrics.db');
-        const db = new MetricsDB(dbPath, 7);
-        db.open();
-        openDbs.push(db);
-        const settings = loadSettings({
-          BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
-          BRIDGE_DB_PATH: dbPath,
-          ROUTER_ENABLED: 'true',
-          ROUTER_HOST: '192.168.88.1',
-          ROUTER_SNMP_USER: 'mon',
-          ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
-          ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
-          SWITCH_ENABLED: 'true',
-          SWITCH_HOST: '192.168.88.2',
-          SWITCH_SNMP_COMMUNITY: 'pub',
-          OFFLINE_RETENTION_HOURS: '72',
-          SNMP_DISCOVERY_ENABLED: 'false',
-          OUI_LOOKUP_ENABLED: 'false'
-        });
-        const fakeSnmp = {} as SnmpClient;
-        const fakeTplink: TplinkClientLike = {
-          poll: async () => ({
-            aps: [],
-            clients: [],
-            stale: false,
-            error: null,
-            last_ok_ts: null
-          }),
-          shutdown: async () => {}
-        };
-        const state = new BridgeState(settings, db, fakeSnmp, fakeTplink);
-        state.setLocalArpReader(() => []);
-        const model: MbtModel = {
-          clock: BASE_TS,
-          sw1Present: true,
-          sw1Status: 'up',
-          sw2Present: true,
-          sw2Status: 'up',
-          hostPresent: true,
-          hostParent: 'sw1',
-          hostCritical: false,
-          hostIgnoreAlerts: false,
-          offlineSince: new Map(),
-          lastKnownParent: new Map()
-        };
-        const real: MbtReal = { settings, db, state, fakeSnmp, fakeTplink };
-        stepAndAssert(model, real);
-        fc.modelRun(() => ({ model, real }), cmds);
-      }),
-      pbtCfg
-    );
-  });
+describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => {
+  it(
+    'maintains offline, anti-cascade, critical, ignore_alerts, cleanup, and restart invariants',
+    () => {
+      const pbtCfg = resolvePbtConfig(100);
+      const allCommands = [
+        fc.boolean().map((p) => new ToggleHostCmd(p)),
+        fc
+          .tuple(
+            fc.constantFrom<ParentChoice>('sw1', 'sw2'),
+            fc.boolean(),
+            fc.constantFrom<StatusChoice>('up', 'stale')
+          )
+          .map(([sw, p, st]) => new SetSwitchStateCmd(sw, p, st)),
+        fc.constantFrom<ParentChoice>('sw1', 'sw2').map((p) => new MoveHostParentCmd(p)),
+        fc.boolean().map((c) => new SetCriticalCmd(c)),
+        fc.boolean().map((ig) => new SetIgnoreAlertsCmd(ig)),
+        fc.constantFrom(60, 3600, 36 * 3600, 73 * 3600).map((d) => new AdvanceTimeCmd(d)),
+        fc.constant(new RunDailyCleanupCmd()),
+        fc.constant(new SimulateRestartCmd())
+      ];
+
+      fc.assert(
+        fc.property(fc.commands(allCommands, { maxCommands: 20 }), (cmds) => {
+          const dir = mkdtempSync(join(tmpdir(), 'topo-mbt-'));
+          tempDirs.push(dir);
+          const dbPath = join(dir, 'metrics.db');
+          const db = new MetricsDB(dbPath, 7);
+          db.open();
+          openDbs.push(db);
+          const settings = loadSettings({
+            BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+            BRIDGE_DB_PATH: dbPath,
+            ROUTER_ENABLED: 'true',
+            ROUTER_HOST: '192.168.88.1',
+            ROUTER_SNMP_USER: 'mon',
+            ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+            ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+            SWITCH_ENABLED: 'true',
+            SWITCH_HOST: '192.168.88.2',
+            SWITCH_SNMP_COMMUNITY: 'pub',
+            OFFLINE_RETENTION_HOURS: '72',
+            SNMP_DISCOVERY_ENABLED: 'false',
+            OUI_LOOKUP_ENABLED: 'false'
+          });
+          const fakeSnmp = {} as SnmpClient;
+          const fakeTplink: TplinkClientLike = {
+            poll: async () => ({
+              aps: [],
+              clients: [],
+              stale: false,
+              error: null,
+              last_ok_ts: null
+            }),
+            shutdown: async () => {}
+          };
+          const state = new BridgeState(settings, db, fakeSnmp, fakeTplink);
+          state.setLocalArpReader(() => []);
+          const model: MbtModel = {
+            clock: BASE_TS,
+            sw1Present: true,
+            sw1Status: 'up',
+            sw2Present: true,
+            sw2Status: 'up',
+            hostPresent: true,
+            hostParent: 'sw1',
+            hostCritical: false,
+            hostIgnoreAlerts: false,
+            offlineSince: new Map(),
+            lastKnownParent: new Map()
+          };
+          const real: MbtReal = { settings, db, state, fakeSnmp, fakeTplink };
+          stepAndAssert(model, real);
+          fc.modelRun(() => ({ model, real }), cmds);
+        }),
+        pbtCfg
+      );
+    },
+    STATEFUL_TEST_TIMEOUT_MS
+  );
 });

@@ -11,6 +11,7 @@ import {
   QUEUES_MIN_INNER_W,
   QUEUES_ROW_H
 } from './gauges.ts';
+import { computeMultiIpChipLayout } from './nodeIpChips.ts';
 import { resolveNodeTitleText, titleLineHeight, wrapNodeTitle } from './nodeTitle.ts';
 
 const CAM_W = 102;
@@ -27,6 +28,7 @@ const INFRA_H = 52;
 const DEFAULT_W = 146;
 const DEFAULT_H = 46;
 const VENDOR_LINE_H = 11;
+const MULTI_IP_SIDE_MARGIN = 12;
 
 function hasVendorLine(node: TopologyNode): boolean {
   return node.type !== 'wan' && typeof node.vendor === 'string' && node.vendor.trim().length > 0;
@@ -37,6 +39,9 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
   const titleLines = wrapNodeTitle(resolveNodeTitleText(node), isCam);
   const extraH = Math.max(0, titleLines.length - 1) * titleLineHeight(isCam);
   const vendorH = hasVendorLine(node) && !(isCam && node.status !== 'up') ? VENDOR_LINE_H : 0;
+  const chipLayout = computeMultiIpChipLayout(node);
+  const multiIpH = chipLayout ? chipLayout.rowH : 0;
+  const multiIpMinInnerW = chipLayout ? chipLayout.totalW + MULTI_IP_SIDE_MARGIN : 0;
 
   const stripeW = iconStripeWidth(node);
   if (isCam) return { w: CAM_W + stripeW, h: CAM_H + extraH + vendorH };
@@ -47,13 +52,15 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
       : 0;
   const qCollapsed = qCount > 0 && isQueuesCollapsed(node.id);
   const qExtraH = qCount > 0 ? QUEUES_HEADER_H + (qCollapsed ? 0 : qCount * QUEUES_ROW_H) : 0;
+  const qMinInnerW = qCount > 0 && !qCollapsed ? QUEUES_MIN_INNER_W : 0;
+  const minInnerW = Math.max(qMinInnerW, multiIpMinInnerW);
   const gauges = nodeGauges(node);
   if (gauges.length > 0) {
     const hasWideVal = gauges.some((g) => g.text.length >= WIDE_TEXT_LEN);
     const baseW = (hasWideVal ? GAUGE_WIDE_W : GAUGE_STD_W) + stripeW;
     return {
-      w: qCount > 0 && !qCollapsed ? Math.max(baseW, QUEUES_MIN_INNER_W + stripeW) : baseW,
-      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH + qExtraH
+      w: Math.max(baseW, minInnerW + stripeW),
+      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH + multiIpH + qExtraH
     };
   }
   if (
@@ -64,11 +71,14 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
   ) {
     const baseW = INFRA_W + stripeW;
     return {
-      w: qCount > 0 && !qCollapsed ? Math.max(baseW, QUEUES_MIN_INNER_W + stripeW) : baseW,
-      h: INFRA_H + extraH + vendorH + qExtraH
+      w: Math.max(baseW, minInnerW + stripeW),
+      h: INFRA_H + extraH + vendorH + multiIpH + qExtraH
     };
   }
-  return { w: DEFAULT_W + stripeW, h: DEFAULT_H + extraH + vendorH };
+  return {
+    w: Math.max(DEFAULT_W + stripeW, minInnerW + stripeW),
+    h: DEFAULT_H + extraH + vendorH + multiIpH
+  };
 }
 
 export function nodeColor(node: TopologyNode): string {

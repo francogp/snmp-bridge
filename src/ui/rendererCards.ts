@@ -15,6 +15,7 @@ import {
   isQueuesCollapsed,
   MAX_ROUTER_QUEUE_ROWS,
   nodeGauges,
+  QUEUE_MAX_DEPTH,
   QUEUES_HEADER_H,
   QUEUES_ROW_H,
   type GaugeEntry
@@ -22,6 +23,12 @@ import {
 import type { NodePosition } from './layout.ts';
 import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
 import { nodeColor, nodeSize } from './nodeGeometry.ts';
+import {
+  computeMultiIpChipLayout,
+  hasMultiIpChips,
+  ipChipRowHeight,
+  MULTI_IP_CHIP_GAP
+} from './nodeIpChips.ts';
 import { resolveNodeTitleText, titleLineHeight, wrapNodeTitle } from './nodeTitle.ts';
 import { svgEl, type SvgAttrKey } from './svgDom.ts';
 
@@ -94,9 +101,15 @@ export interface NodeCardCallbacks {
   readonly signal?: AbortSignal;
 }
 
+function resolveCardIpLabel(node: TopologyNode): string | null {
+  if (hasMultiIpChips(node)) return null;
+  return node.ip ?? null;
+}
+
 function gaugeSubtitle(node: TopologyNode): string {
   const parts: string[] = [];
-  if (node.ip) parts.push(node.ip);
+  const ipLabel = resolveCardIpLabel(node);
+  if (ipLabel) parts.push(ipLabel);
   if (node.type === 'router' && node.uptime_sec !== null && node.uptime_sec !== undefined) {
     parts.push(`up ${fmtUptime(node.uptime_sec)}`);
   }
@@ -118,7 +131,8 @@ function gaugeSubtitle(node: TopologyNode): string {
 
 function formatSwitchCardLine(node: Extract<TopologyNode, { type: 'switch' }>): string {
   const parts: string[] = [];
-  if (node.ip) parts.push(node.ip);
+  const ipLabel = resolveCardIpLabel(node);
+  if (ipLabel) parts.push(ipLabel);
   if (node.ports_total !== null && node.ports_total !== undefined) {
     parts.push(`${node.ports_up ?? 0}/${node.ports_total} UP`);
   }
@@ -142,7 +156,8 @@ function shortVendor(vendor: string | null | undefined): string | null {
 
 function formatWifiClientCardLine(node: TopologyNode): string {
   const parts: string[] = [];
-  if (node.ip) parts.push(node.ip);
+  const ipLabel = resolveCardIpLabel(node);
+  if (ipLabel) parts.push(ipLabel);
   if (node.cpu_pct !== null && node.cpu_pct !== undefined) parts.push(`CPU ${node.cpu_pct}%`);
   if (node.temp_c !== null && node.temp_c !== undefined) parts.push(`${node.temp_c}°C`);
   return parts.join(' · ') || node.mac?.slice(-MAC_TAIL_LEN) || '';
@@ -161,8 +176,9 @@ function cardLine(node: TopologyNode): string {
     return `${kind} · ${node.mac_count ?? 0} MACs`;
   }
   if (node.type === 'wifi_client') return formatWifiClientCardLine(node);
-  if (node.status === 'arp') return node.ip ? `${node.ip} · ARP` : 'ARP';
-  return node.ip ?? node.mac?.slice(-MAC_TAIL_LEN) ?? node.type;
+  const ipLabel = resolveCardIpLabel(node);
+  if (node.status === 'arp') return ipLabel ? `${ipLabel} · ARP` : 'ARP';
+  return ipLabel ?? node.mac?.slice(-MAC_TAIL_LEN) ?? node.type;
 }
 
 function appendWrappedTitle(
@@ -332,12 +348,27 @@ function renderCriticalCrownBadge(g: SVGGElement, w: number, h: number): void {
   g.appendChild(badge);
 }
 
-function renderGhostBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
+const BADGE_STROKE_W = 1.4;
+const MULTI_IP_TEXT_BASELINE_OFFSET = 2.4;
+
+function renderCornerIconBadge(opts: {
+  readonly g: SVGGElement;
+  readonly w: number;
+  readonly h: number;
+  readonly stripeW: number;
+  readonly className: string;
+  readonly title: string;
+  readonly fill: string;
+  readonly stroke: string;
+  readonly strokeWidth: number;
+  readonly iconKey: keyof typeof FA_ALERT_ICONS;
+  readonly iconFill: string;
+}): void {
   const bw = ALERT_MIN_W;
-  const bx = -w / DOUBLE + stripeW / DOUBLE - ALERT_OFFSET_X;
-  const by = -h / DOUBLE - ALERT_OFFSET_Y;
-  const badge = svgEl('g', { class: 'sb-ghost-badge' });
-  badge.appendChild(svgEl('title', {}, 'Pendiente de limpieza (fuera de ARP)'));
+  const bx = -opts.w / DOUBLE + opts.stripeW / DOUBLE - ALERT_OFFSET_X;
+  const by = -opts.h / DOUBLE - ALERT_OFFSET_Y;
+  const badge = svgEl('g', { class: opts.className });
+  badge.appendChild(svgEl('title', {}, opts.title));
   badge.appendChild(
     svgEl('rect', {
       x: bx,
@@ -345,21 +376,123 @@ function renderGhostBadge(g: SVGGElement, w: number, h: number, stripeW: number)
       width: bw,
       height: ALERT_H,
       rx: ALERT_RX,
-      fill: '#334155',
-      stroke: '#64748b',
-      'stroke-width': 1
+      fill: opts.fill,
+      stroke: opts.stroke,
+      'stroke-width': opts.strokeWidth
     })
   );
   const iconY = by + (ALERT_H - ALERT_ICON_SIZE) / DOUBLE;
   badge.appendChild(
-    createFaIconSvg(FA_ALERT_ICONS.offline, {
+    createFaIconSvg(FA_ALERT_ICONS[opts.iconKey], {
       size: ALERT_ICON_SIZE,
-      fill: '#e2e8f0',
+      fill: opts.iconFill,
       x: bx + (bw - ALERT_ICON_SIZE) / DOUBLE,
       y: iconY
     })
   );
-  g.appendChild(badge);
+  opts.g.appendChild(badge);
+}
+
+function renderGhostBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
+  renderCornerIconBadge({
+    g,
+    w,
+    h,
+    stripeW,
+    className: 'sb-ghost-badge',
+    title: 'Pendiente de limpieza (fuera de ARP)',
+    fill: '#334155',
+    stroke: '#64748b',
+    strokeWidth: 1,
+    iconKey: 'offline',
+    iconFill: '#e2e8f0'
+  });
+}
+
+function renderScanningBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
+  renderCornerIconBadge({
+    g,
+    w,
+    h,
+    stripeW,
+    className: 'sb-scanning-badge',
+    title: 'Escaneando puertos y dispositivos…',
+    fill: '#18181b',
+    stroke: '#f59e0b',
+    strokeWidth: BADGE_STROKE_W,
+    iconKey: 'stale',
+    iconFill: '#fbbf24'
+  });
+}
+
+const MULTI_IP_CHIP_H = 12;
+const MULTI_IP_CHIP_RX = 4;
+const MULTI_IP_CHIP_FONT = 7.1;
+const MULTI_IP_BOTTOM_PAD = 4;
+const MULTI_IP_DEFAULT_W = 24;
+const MULTI_IP_PREFIX_FONT = 7.4;
+const MULTI_IP_PREFIX_OFFSET_Y = 4;
+const THIN_STROKE_W = 1;
+const QUEUE_INDENT_PX = 10;
+const QUEUE_TREE_OFFSET_X = 6;
+const QUEUE_TREE_CONN_INSET = 2;
+const QUEUE_NAME_DEPTH_STEP = 2;
+const QUEUE_MIN_NAME_LEN = 8;
+
+function renderMultiIpChips(g: SVGGElement, node: TopologyNode, h: number, stripeW: number): void {
+  const layout = computeMultiIpChipLayout(node);
+  if (!layout) return;
+  const { sharedPrefix, labels, widths, totalW } = layout;
+  let curX = stripeW / DOUBLE - totalW / DOUBLE;
+  const chipY = h / DOUBLE - MULTI_IP_CHIP_H - MULTI_IP_BOTTOM_PAD;
+  const chipsG = svgEl('g', { class: 'sb-multi-ip-chips' });
+  if (sharedPrefix) {
+    chipsG.appendChild(
+      svgEl(
+        'text',
+        {
+          x: stripeW / DOUBLE,
+          y: chipY - MULTI_IP_PREFIX_OFFSET_Y,
+          fill: '#a1a1aa',
+          'font-size': MULTI_IP_PREFIX_FONT,
+          'font-weight': FONT_WEIGHT_MEDIUM,
+          'text-anchor': 'middle'
+        },
+        `${sharedPrefix}.*`
+      )
+    );
+  }
+  labels.forEach((lbl, idx) => {
+    const cw = widths[idx] ?? MULTI_IP_DEFAULT_W;
+    chipsG.appendChild(
+      svgEl('rect', {
+        x: curX,
+        y: chipY,
+        width: cw,
+        height: MULTI_IP_CHIP_H,
+        rx: MULTI_IP_CHIP_RX,
+        fill: '#18181b',
+        stroke: '#3f3f46',
+        'stroke-width': THIN_STROKE_W
+      })
+    );
+    chipsG.appendChild(
+      svgEl(
+        'text',
+        {
+          x: curX + cw / DOUBLE,
+          y: chipY + MULTI_IP_CHIP_H / DOUBLE + MULTI_IP_TEXT_BASELINE_OFFSET,
+          fill: '#d4d4d8',
+          'font-size': MULTI_IP_CHIP_FONT,
+          'font-weight': FONT_WEIGHT_MEDIUM,
+          'text-anchor': 'middle'
+        },
+        lbl
+      )
+    );
+    curX += cw + MULTI_IP_CHIP_GAP;
+  });
+  g.appendChild(chipsG);
 }
 
 function renderAlertBadge(
@@ -388,9 +521,9 @@ function renderAlertBadge(
       width: bw,
       height: ALERT_H,
       rx: ALERT_RX,
-      fill: hasCrit ? '#7f1d1d' : '#78350f',
+      fill: '#18181b',
       stroke: borderStroke,
-      'stroke-width': 1
+      'stroke-width': BADGE_STROKE_W
     })
   );
   const iconY = by + (ALERT_H - ALERT_ICON_SIZE) / DOUBLE;
@@ -398,7 +531,7 @@ function renderAlertBadge(
     badge.appendChild(
       createFaIconSvg(FA_ALERT_ICONS[key], {
         size: ALERT_ICON_SIZE,
-        fill: '#ffffff',
+        fill: hasCrit ? '#fca5a5' : '#fcd34d',
         x: bx + ALERT_PILL_PAD + idx * (ALERT_ICON_SIZE + ALERT_ICON_GAP),
         y: iconY
       })
@@ -417,7 +550,10 @@ function renderExpandPill(
   const isExp = cb.expandedParents.has(nodeId);
   const btxt = isExp ? '− hosts' : `+${hiddenCount} hosts`;
   const bw = Math.max(EXPAND_MIN_W, btxt.length * EXPAND_CHAR_W + EXPAND_PAD_W);
-  const bg = svgEl('g', { transform: `translate(0, ${h / DOUBLE + 2})`, 'data-no-pan': '1' });
+  const bg = svgEl('g', {
+    transform: `translate(0, ${h / DOUBLE + EXPAND_H / DOUBLE + 2})`,
+    'data-no-pan': '1'
+  });
   bg.style.cursor = 'pointer';
   bg.appendChild(
     svgEl('rect', {
@@ -505,16 +641,17 @@ function renderCardText(
   const extraTitleH = Math.max(0, titleLines.length - 1) * lineH;
   const vendor = n.type === 'wan' || (isCam && n.status !== 'up') ? null : shortVendor(n.vendor);
   const vendorShift = vendor ? VENDOR_LINE_STEP / DOUBLE : 0;
+  const multiIpShift = ipChipRowHeight(n) / DOUBLE;
   appendWrappedTitle(
     g,
     titleLines,
-    (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE - vendorShift,
+    (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE - vendorShift - multiIpShift,
     isCam ? CAM_TITLE_FONT_SIZE : STD_TITLE_FONT_SIZE,
     FONT_WEIGHT_SEMIBOLD,
     lineH,
     cx
   );
-  const subY = (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE - vendorShift;
+  const subY = (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE - vendorShift - multiIpShift;
   g.appendChild(
     svgEl(
       'text',
@@ -633,7 +770,8 @@ function renderRouterQueuesSection(
   const visible = node.queues.slice(0, MAX_ROUTER_QUEUE_ROWS);
   const collapsed = isQueuesCollapsed(node.id);
   const sectionH = QUEUES_HEADER_H + (collapsed ? 0 : visible.length * QUEUES_ROW_H);
-  const topY = h / DOUBLE - sectionH - QUEUE_BOTTOM_PAD;
+  const multiIpOffset = ipChipRowHeight(node);
+  const topY = h / DOUBLE - sectionH - QUEUE_BOTTOM_PAD - multiIpOffset;
   const leftX = -w / DOUBLE + stripeW + GAUGE_PAD_X;
   const rightX = w / DOUBLE - GAUGE_PAD_X;
   const trackW = Math.max(GAUGE_MIN_TRACK_W, rightX - leftX);
@@ -693,35 +831,53 @@ function renderRouterQueuesSection(
   const scaleMax = Math.max(QUEUE_REF_MBPS, maxRate);
   visible.forEach((q, idx) => {
     const rowY = topY + QUEUES_HEADER_H + idx * QUEUES_ROW_H;
-    const shortName =
-      q.name.length > QUEUE_NAME_MAX_LEN ? `${q.name.slice(0, QUEUE_NAME_MAX_LEN - 1)}…` : q.name;
+    const depth = Math.max(0, Math.min(QUEUE_MAX_DEPTH, q.depth ?? 0));
+    const indentPx = depth * QUEUE_INDENT_PX;
+    const rowX = leftX + indentPx;
+    const rowTrackW = Math.max(GAUGE_MIN_TRACK_W, trackW - indentPx);
+    const isInactiveQueue = Boolean(q.disabled || q.invalid);
+    const flags = `${q.disabled ? 'X' : ''}${q.invalid ? 'I' : ''}`;
+    const maxLen = Math.max(QUEUE_MIN_NAME_LEN, QUEUE_NAME_MAX_LEN - depth * QUEUE_NAME_DEPTH_STEP);
+    const baseName = q.name.length > maxLen ? `${q.name.slice(0, maxLen - 1)}…` : q.name;
+    const displayName = flags ? `${baseName} [${flags}]` : baseName;
     const rateText = formatQueueRate(q.rx_mbps, q.tx_mbps, q.queues_in, q.queues_out);
     const total = (q.rx_mbps ?? 0) + (q.tx_mbps ?? 0);
     const pct =
       total > 0
         ? Math.max(QUEUE_MIN_PCT, Math.min(PERCENT_DIVISOR, (total / scaleMax) * PERCENT_DIVISOR))
         : 0;
-    g.appendChild(
+    const rowG = svgEl('g', isInactiveQueue ? { class: 'sb-queue-inactive' } : {});
+    if (depth > 0) {
+      rowG.appendChild(
+        svgEl('path', {
+          d: `M ${String(rowX - QUEUE_TREE_OFFSET_X)} ${String(rowY + QUEUE_TREE_CONN_INSET)} V ${String(rowY + QUEUE_ROW_BASELINE_Y - QUEUE_TREE_CONN_INSET)} H ${String(rowX - QUEUE_TREE_CONN_INSET)}`,
+          fill: 'none',
+          stroke: '#52525b',
+          'stroke-width': THIN_STROKE_W
+        })
+      );
+    }
+    rowG.appendChild(
       svgEl(
         'text',
         {
-          x: leftX,
+          x: rowX,
           y: rowY + QUEUE_ROW_BASELINE_Y,
-          fill: '#e4e4e7',
+          fill: isInactiveQueue ? '#a1a1aa' : '#e4e4e7',
           'font-size': QUEUE_ROW_FONT_SIZE,
           'font-weight': FONT_WEIGHT_MEDIUM,
           'text-anchor': 'start'
         },
-        shortName
+        displayName
       )
     );
-    g.appendChild(
+    rowG.appendChild(
       svgEl(
         'text',
         {
           x: rightX,
           y: rowY + QUEUE_ROW_BASELINE_Y,
-          fill: QUEUE_COLOR,
+          fill: isInactiveQueue ? '#71717a' : QUEUE_COLOR,
           'font-size': QUEUE_ROW_FONT_SIZE,
           'font-weight': FONT_WEIGHT_MEDIUM,
           'text-anchor': 'end'
@@ -729,28 +885,29 @@ function renderRouterQueuesSection(
         rateText
       )
     );
-    g.appendChild(
+    rowG.appendChild(
       svgEl('rect', {
-        x: leftX,
+        x: rowX,
         y: rowY + QUEUE_BAR_OFFSET_Y,
-        width: trackW,
+        width: rowTrackW,
         height: QUEUE_BAR_H,
         rx: QUEUE_BAR_RX,
         fill: '#3f3f46'
       })
     );
     if (pct > 0) {
-      g.appendChild(
+      rowG.appendChild(
         svgEl('rect', {
-          x: leftX,
+          x: rowX,
           y: rowY + QUEUE_BAR_OFFSET_Y,
-          width: Math.max(GAUGE_MIN_FILL_W, (trackW * pct) / PERCENT_DIVISOR),
+          width: Math.max(GAUGE_MIN_FILL_W, (rowTrackW * pct) / PERCENT_DIVISOR),
           height: QUEUE_BAR_H,
           rx: QUEUE_BAR_RX,
-          fill: QUEUE_COLOR
+          fill: isInactiveQueue ? '#71717a' : QUEUE_COLOR
         })
       );
     }
+    g.appendChild(rowG);
   });
 }
 
@@ -796,9 +953,11 @@ function renderNodeCardGraphic(
   if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h, stripeW);
   else renderCardText(g, n, titleLines, isCam, stripeW);
   renderRouterQueuesSection(g, n, w, h, stripeW, cb);
+  renderMultiIpChips(g, n, h, stripeW);
 
   if (n.critical) renderCriticalCrownBadge(g, w, h);
   if (alerts.length) renderAlertBadge(g, alerts, w, h, hasCrit, borderStroke, stripeW);
+  else if (n.type === 'hub' && n.hub_kind === 'pending') renderScanningBadge(g, w, h, stripeW);
   else if (isOfflineRetainedQuiet) renderGhostBadge(g, w, h, stripeW);
   return { group: g, width: w, height: h };
 }

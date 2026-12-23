@@ -14,8 +14,10 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - Defer `svg.setPointerCapture(pointerId)` until pointer movement exceeds the drag threshold (`>= 5px`) inside `pointermove`, and handle node selection on `click` so Chromium does not hijack node click events when opening the detail panel.
 - Keep `LEGEND_ITEMS` labels verbatim in sync with `app/static/topology.html`, and guard `data-refresh-seconds` parsing against empty or whitespace-only strings before calling `Number(...)`.
 - **Offline retained quiet state vs critical nodes**: Render `source === 'offline_retained' && !critical` with `#64748b` slate stroke (`stroke-dasharray="2,3"`) and the discreet `.sb-ghost-badge` without emitting a red alert or Alerts sidebar entry; keep red `Offline (Crítico)` alerts exclusively for `critical: true` nodes.
-- **Collapsible router simple queues**: Render real queue names in the expanded `QUEUES (N)` card section using an SVG `<path>` chevron, real bandwidth scaling (`QUEUE_REF_MBPS = 100`), and persistent `globalThis.localStorage` collapse state keyed by `sb_queues_collapsed:<nodeId>`.
+- **Collapsible router simple queues**: Render real queue names in the expanded `QUEUES (N)` card section using an SVG `<path>` chevron, real bandwidth scaling (`QUEUE_REF_MBPS = 100`), persistent `globalThis.localStorage` collapse state keyed by `sb_queues_collapsed:<nodeId>`, hierarchical `depth` indentation with SVG `L`-connectors, and dimmed `[X]`/`[I]` markers for disabled/invalid queues (mirrored in `detailTables.ts`).
+- **Router child port pills**: `drawLinkLabel()` in `rendererLinks.ts` must render port/rate pills for `tgtType === 'router'` alongside `tgtType === 'switch'`.
 - **SVG, tooltip & layout performance**: Avoid per-card `<defs><clipPath>` (use rounded-left `<path class="sb-card-stripe">`), memoize `sizeById`/`alertsById` per topology payload, cache tooltip `hostRect` via `ResizeObserver` with cancelable `rAF`, pause polling on `visibilitychange`, and compute real asymmetric `fitsBesideSingleInfra` spacing without artificial mirror padding.
+- **Bottom IP standardization & expand pill clearance**: Render IP pills/chips at the bottom of cards (excluding `wan` and `camera`) via `nodeIpChips.ts`, and anchor expand pills (`+N hosts` / `− hosts`) strictly below `h / 2` so they never overlap bottom IP chips.
 
 ## Key Files
 
@@ -32,6 +34,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [metricThresholds.ts](metricThresholds.ts) — Shared metric thresholds, severity colors, and fan evaluation helpers.
 - [nodeAlerts.ts](nodeAlerts.ts) — Threshold-based alert evaluation for topology nodes.
 - [nodeGeometry.ts](nodeGeometry.ts) — Node bounding box sizing and semantic border color helpers.
+- [nodeIpChips.ts](nodeIpChips.ts) — Bottom IP chip layout calculations shared between `nodeGeometry` and `rendererCards`.
 - [nodeTitle.ts](nodeTitle.ts) — Node title resolution and line-wrapping helpers for SVG topology cards.
 - [plugin.ts](plugin.ts) — Embeddable plugin entrypoint exported via `snmp-bridge/plugin`.
 - [renderer.ts](renderer.ts) — Topology SVG canvas coordinator, status bar, and tooltip rendering.

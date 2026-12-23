@@ -480,6 +480,94 @@ function appendIconKindSelector(
   };
 }
 
+export type DeleteNodeHandler = (nodeId: string) => Promise<boolean>;
+
+function appendDeleteSection(
+  panel: HTMLElement,
+  node: TopologyNode,
+  onDeleteNode: DeleteNodeHandler,
+  onClose: () => void,
+  runCleanups: () => void
+): () => void {
+  const wrap = hEl('div', 'sb-dp-delete-wrap');
+  const triggerBtn = hEl('button', 'sb-dp-danger', 'Eliminar nodo');
+  triggerBtn.type = 'button';
+  const errEl = hEl('div', 'sb-dp-error');
+  errEl.setAttribute('role', 'alert');
+
+  let disposed = false;
+  let activeDialog: HTMLElement | null = null;
+  const closeDialog = (): void => {
+    if (activeDialog) {
+      activeDialog.remove();
+      activeDialog = null;
+      if (!disposed) triggerBtn.focus();
+    }
+  };
+
+  const onTriggerClick = (): void => {
+    if (activeDialog || disposed) return;
+    const dialog = hEl('div', 'sb-confirm-dialog');
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.appendChild(
+      hEl(
+        'div',
+        'sb-confirm-msg',
+        `¿Seguro que querés eliminar "${node.name}"? Si el equipo sigue conectado, volverá a aparecer en el próximo escaneo.`
+      )
+    );
+    const actions = hEl('div', 'sb-confirm-actions');
+    const cancelBtn = hEl('button', 'sb-confirm-cancel', 'Cancelar');
+    cancelBtn.type = 'button';
+    const confirmBtn = hEl('button', 'sb-confirm-delete', 'Eliminar');
+    confirmBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeDialog);
+    confirmBtn.addEventListener('click', () => {
+      confirmBtn.disabled = true;
+      cancelBtn.disabled = true;
+      errEl.textContent = '';
+      void onDeleteNode(node.id)
+        .then((ok) => {
+          if (disposed) return;
+          if (ok) {
+            closeDialog();
+            runCleanups();
+            onClose();
+          } else {
+            errEl.textContent = 'No se pudo eliminar el nodo.';
+            closeDialog();
+          }
+        })
+        .catch(() => {
+          if (disposed) return;
+          errEl.textContent = 'Error de conexión al eliminar el nodo.';
+          closeDialog();
+        });
+    });
+    dialog.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        closeDialog();
+      }
+    });
+    actions.append(cancelBtn, confirmBtn);
+    dialog.appendChild(actions);
+    wrap.appendChild(dialog);
+    activeDialog = dialog;
+    cancelBtn.focus();
+  };
+
+  triggerBtn.addEventListener('click', onTriggerClick);
+  wrap.append(triggerBtn, errEl);
+  panel.appendChild(wrap);
+  return () => {
+    disposed = true;
+    triggerBtn.removeEventListener('click', onTriggerClick);
+    if (activeDialog) activeDialog.remove();
+  };
+}
+
 export function renderDetailPanel(
   panel: HTMLElement,
   node: TopologyNode,
@@ -488,7 +576,8 @@ export function renderDetailPanel(
   onToggleCritical?: ToggleCriticalHandler,
   onSaveAlias?: SaveAliasHandler,
   onToggleIgnoreAlerts?: ToggleIgnoreAlertsHandler,
-  onSaveIconKind?: SaveIconKindHandler
+  onSaveIconKind?: SaveIconKindHandler,
+  onDeleteNode?: DeleteNodeHandler
 ): void {
   panelCleanups.get(panel)?.();
   panelCleanups.delete(panel);
@@ -538,5 +627,8 @@ export function renderDetailPanel(
   }
   panel.appendChild(kv);
   appendDetailSections(panel, node);
+  if (onDeleteNode) {
+    cleanups.push(appendDeleteSection(panel, node, onDeleteNode, onClose, runCleanups));
+  }
   panel.style.display = 'block';
 }

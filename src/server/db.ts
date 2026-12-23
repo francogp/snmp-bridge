@@ -277,6 +277,10 @@ export class MetricsDB {
     if (dir && dir !== '.') {
       mkdirSync(dir, { recursive: true });
     }
+    const tmpDir = process.env.SQLITE_TMPDIR?.trim();
+    if (tmpDir) {
+      mkdirSync(tmpDir, { recursive: true });
+    }
     const db = new Database(this.dbPath, { timeout: BUSY_TIMEOUT_MS });
     db.exec('PRAGMA journal_mode=WAL;');
     db.exec(`PRAGMA busy_timeout=${String(BUSY_TIMEOUT_MS)};`);
@@ -960,6 +964,21 @@ export class MetricsDB {
       `INSERT INTO meta (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`
     ).run(key, value);
+  }
+
+  private static readonly RUNTIME_SNAPSHOT_META_KEY = 'runtime_snapshot_v1';
+
+  public loadRuntimeSnapshot(): string | null {
+    return this.getMeta(MetricsDB.RUNTIME_SNAPSHOT_META_KEY);
+  }
+
+  public saveRuntimeSnapshot(json: string): void {
+    this.setMeta(MetricsDB.RUNTIME_SNAPSHOT_META_KEY, json);
+  }
+
+  public clearRuntimeSnapshot(): void {
+    const db = this.requireConn();
+    db.prepare('DELETE FROM meta WHERE key = ?').run(MetricsDB.RUNTIME_SNAPSHOT_META_KEY);
   }
 
   private requireConn(): Database {

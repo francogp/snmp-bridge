@@ -20,6 +20,9 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - **Router FDB physical port resolution**: Resolve router child links via `resolveDevicePortLink()` skipping `down` and `/^bridge/i` interfaces, and track `:arp` and `:fdb` empty streaks independently in `collectSingleDeviceTopo()`.
 - **HTTP caching, compression & polling coalescing**: Precompress `topologyGzip` (`GZIP_LEVEL = 6`) on rebuild, bump `historyVersion` on cleanup/alias/refresh mutations, coalesce multi-step rebuilds with `opts?: { skipRebuild?: boolean }`, normalize `If-None-Match` (`W/"..."`, lists, `*`), and set `Cache-Control: public, max-age=31536000, immutable` strictly on content-hashed assets (`no-cache` on `index.html`/unhashed assets).
 - **Sticky router role & configurable discovery retries**: `probeDevice()` uses `SNMP_DISCOVERY_TIMEOUT_SECONDS`/`SNMP_DISCOVERY_RETRIES` for the initial probe (and `probeHostSnmpv3()` does too) and `SNMP_TIMEOUT_SECONDS`/`SNMP_RETRIES` for the `OID_CIDR_ROUTE_IFINDEX` walk, exposing required `default_route_known: boolean` to distinguish failed walks from missing default routes. `discoverDevicesOnce()` defers bridged L3 forwarders when `!default_route_known` (without registering or negative-caching them), and `refreshDeviceIdentities()` must never downgrade an existing `router` to `switch` (reclassification requires explicit deletion and re-discovery).
+- **SQLite temp directory & ephemeral hubs**: Honor `SQLITE_TMPDIR` (set to `/app/data/.tmp` in `Dockerfile`) inside `MetricsDB.open()` so index/sort spills land on the persistent volume disk instead of `tmpfs` (`16m`). Never persist ephemeral positional `type === 'hub'` nodes into `offline_nodes` (`pollerOffline.ts`), and skip any legacy retained `hub` rows in `appendRetainedOfflineNodes()`.
+- **Simple Queue order & REST hierarchy**: `parseSimpleQueues()` must preserve SNMP walk order (no alphabetical sort). When `ROUTER_REST_ENABLED=true`, `collectSimpleQueuesRest()` (`GET /rest/queue/simple`) and `mergeQueueHierarchy()` attach `parent`, `depth`, `order`, `disabled`, `invalid`, and `max_limit` with cycle-safe DFS ordering.
+- **Router REST scoping & ARP names**: `mergeQueueHierarchy()` applies `routerQueuesRest` strictly via `isRestQueueTarget(dev)` (`dev.id === 'router'` and matching `ROUTER_REST_URL` hostname); `collectDhcpOnce()` merges `/rest/ip/dhcp-server/lease` and `/rest/ip/arp` (`comment`), and `buildHostNode()` enforces `custom > router > switch port label > device hostname > IP > MAC`.
 
 ## Key Files
 
@@ -37,6 +40,9 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [pollerUtils.ts](pollerUtils.ts) — Shared polling types, CIDR host expansion, concurrency limiter, and rate helpers.
 - [pollerWinCollector.ts](pollerWinCollector.ts) — Windows Exporter and Hardware Exporter host polling coordinator with backoff.
 - [portClassifier.ts](portClassifier.ts) — Switch port and multi-MAC topology classification logic.
+- [routerArpComments.ts](routerArpComments.ts) — MikroTik RouterOS REST API static ARP comment collector and lease merger.
+- [routerQueues.ts](routerQueues.ts) — MikroTik RouterOS REST API Simple Queue hierarchy collector and merger.
+- [routerRestHttp.ts](routerRestHttp.ts) — Shared MikroTik RouterOS REST API HTTP and primitive parsing helpers.
 - [snmpClient.ts](snmpClient.ts) — `net-snmp` CLI wrapper executing safe SNMPv2c/v3 walks and scalar gets.
 - [snmpOids.ts](snmpOids.ts) — Numeric SNMP OID constants used by collectors and parsers.
 - [snmpParsers.ts](snmpParsers.ts) — Pure parsers for SNMP tables, LLDP, and ports.
@@ -48,6 +54,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [topologyBuilder.ts](topologyBuilder.ts) — Topology graph payload builder and ETag hashing.
 - [topologyNodes.ts](topologyNodes.ts) — Node builders for routers, switches, hosts, NVR cameras, and Wi-Fi devices.
 - [topologyRetained.ts](topologyRetained.ts) — Retained critical and offline node synthesis helpers.
+- [topologySnapshot.ts](topologySnapshot.ts) — Non-secret runtime topology snapshot serializer and parser for instant warm restarts.
 - [topologyTree.ts](topologyTree.ts) — Pure multi-device tree inference (LLDP/FDB/cache parent selection and depth computation).
 - [tplinkAxProtocol.ts](tplinkAxProtocol.ts) — AX (non-SG) TP-Link HTTP protocol adapter using RSA PKCS#1 v1.5 and AES-128-CBC.
 - [tplinkClassicProtocol.ts](tplinkClassicProtocol.ts) — Classic (`TplinkRouter` / `TplinkRouterC6U`) TP-Link HTTP protocol adapter using MD5/RSA login.

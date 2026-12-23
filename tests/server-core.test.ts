@@ -414,15 +414,6 @@ describe('server/poller helpers', () => {
     const parsed = parseSimpleQueues(rows);
     expect(parsed).toEqual([
       {
-        name: 'queue-admin',
-        bytes_in: 4096,
-        bytes_out: null,
-        packets_in: null,
-        packets_out: null,
-        queues_in: null,
-        queues_out: null
-      },
-      {
         name: 'queue-isp1',
         bytes_in: 100000,
         bytes_out: 200000,
@@ -430,6 +421,15 @@ describe('server/poller helpers', () => {
         packets_out: 600,
         queues_in: 1,
         queues_out: 2
+      },
+      {
+        name: 'queue-admin',
+        bytes_in: 4096,
+        bytes_out: null,
+        packets_in: null,
+        packets_out: null,
+        queues_in: null,
+        queues_out: null
       }
     ]);
 

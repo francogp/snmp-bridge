@@ -30,6 +30,7 @@ const MIN_ENV_PCT = 4;
 const MAX_PCT = 100;
 const QUEUES_STORAGE_PREFIX = 'sb_queues_collapsed:';
 export const MAX_ROUTER_QUEUE_ROWS = 4;
+export const QUEUE_MAX_DEPTH = 3;
 export const QUEUES_HEADER_H = 18;
 export const QUEUES_ROW_H = 22;
 export const QUEUES_MIN_INNER_W = 224;

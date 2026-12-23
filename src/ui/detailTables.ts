@@ -3,6 +3,7 @@
  */
 import { cleanDiskName, fmtGb } from '../shared/diskFormat.ts';
 import type { TopologyNode } from '../shared/types.ts';
+import { QUEUE_MAX_DEPTH } from './gauges.ts';
 import { hEl } from './svgDom.ts';
 
 const MB_PER_GB = 1024;
@@ -147,6 +148,8 @@ function appendRouterInterfaces(
   panel.appendChild(tbl);
 }
 
+const QUEUE_TABLE_INDENT_PX = 14;
+
 function appendRouterQueues(
   panel: HTMLElement,
   node: Extract<TopologyNode, { type: 'router' }>
@@ -156,8 +159,15 @@ function appendRouterQueues(
   panel.appendChild(hEl('div', 'sb-dp-sec', 'Queues'));
   const tbl = createDetailTable(['Queue', 'RX/TX Mbps', 'Paquetes (IN/OUT)', 'En cola (IN/OUT)']);
   for (const q of queues) {
-    const tr = hEl('tr');
-    tr.appendChild(hEl('td', '', q.name));
+    const tr = hEl('tr', q.disabled || q.invalid ? 'sb-queue-inactive' : '');
+    const depth = Math.max(0, Math.min(QUEUE_MAX_DEPTH, q.depth ?? 0));
+    const flags = `${q.disabled ? 'X' : ''}${q.invalid ? 'I' : ''}`;
+    const label = flags ? `${q.name} [${flags}]` : q.name;
+    const nameTd = hEl('td', '', label);
+    if (depth > 0) {
+      nameTd.style.paddingLeft = `${String(depth * QUEUE_TABLE_INDENT_PX)}px`;
+    }
+    tr.appendChild(nameTd);
     tr.appendChild(hEl('td', '', formatRatePair(q.rx_mbps, q.tx_mbps)));
     tr.appendChild(hEl('td', '', formatRatePair(q.packets_in, q.packets_out)));
     tr.appendChild(hEl('td', '', formatRatePair(q.queues_in, q.queues_out)));

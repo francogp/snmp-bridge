@@ -174,9 +174,25 @@ export function mountTopologyWidget(
   const detailPanel = hEl('aside', 'sb-detail-panel');
   detailPanel.setAttribute('aria-label', 'Detalle del nodo');
 
+  let layoutReady = false;
+  let alertsLayoutRafId: number | null = null;
   const syncAlertsLayout = (collapsed: boolean): void => {
     main.classList.toggle('sb-alerts-open', !collapsed);
     main.classList.toggle('sb-alerts-collapsed', collapsed);
+    if (
+      layoutReady &&
+      !userMoved &&
+      lastBounds &&
+      typeof globalThis.requestAnimationFrame === 'function'
+    ) {
+      if (alertsLayoutRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(alertsLayoutRafId);
+      }
+      alertsLayoutRafId = globalThis.requestAnimationFrame(() => {
+        alertsLayoutRafId = null;
+        if (!destroyed && !userMoved && lastBounds) applyBounds(lastBounds);
+      });
+    }
   };
 
   let lastPositions = new Map<string, NodePosition>();
@@ -306,6 +322,34 @@ export function mountTopologyWidget(
       false
     );
 
+  const deleteNode = async (nodeId: string): Promise<boolean> => {
+    detailMutationInFlight = true;
+    try {
+      const res = await fetchFn(`${baseUrl}/topology/node`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: nodeId })
+      });
+      if (!res.ok) {
+        reportError(new Error(`HTTP ${res.status} deleting node`), res.status);
+        return false;
+      }
+      const raw: unknown = await res.json();
+      if (!raw || typeof raw !== 'object') return false;
+      const body = raw as { topology?: TopologyPayload; etag?: string };
+      if (destroyed) return true;
+      if (typeof body.etag === 'string') lastEtag = body.etag;
+      if (selectedNodeId === nodeId) closeDetailPanel();
+      if (body.topology) renderGraph(body.topology, true);
+      return true;
+    } catch (err) {
+      reportError(err);
+      return false;
+    } finally {
+      detailMutationInFlight = false;
+    }
+  };
+
   const openDetailPanel = (node: TopologyNode, inc: TopologyLink | undefined): void => {
     selectedNodeId = node.id;
     main.classList.add('sb-detail-open');
@@ -320,7 +364,8 @@ export function mountTopologyWidget(
         toggleNodeCritical,
         saveNodeAlias,
         toggleNodeIgnoreAlerts,
-        saveNodeIconKind
+        saveNodeIconKind,
+        deleteNode
       );
       if (lastHistory) renderNodeHistoryCharts(detailPanel, node, lastHistory);
     }
@@ -461,9 +506,25 @@ export function mountTopologyWidget(
   applyVbNow();
 
   const applyBounds = (b: { minX: number; minY: number; maxX: number; maxY: number }): void => {
-    vb = { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
+    const bw = Math.max(1, b.maxX - b.minX);
+    const bh = Math.max(1, b.maxY - b.minY);
+    const rect = topoView.getBoundingClientRect();
+    const viewW = rect.width > 0 ? rect.width : DEFAULT_VB_W;
+    const viewH = rect.height > 0 ? rect.height : DEFAULT_VB_H;
+    const viewAspect = viewW / viewH;
+    const boundsAspect = bw / bh;
+    const cx = b.minX + bw / 2;
+    const cy = b.minY + bh / 2;
+    if (boundsAspect > viewAspect) {
+      const fitH = bw / viewAspect;
+      vb = { x: b.minX, y: cy - fitH / 2, w: bw, h: fitH };
+    } else {
+      const fitW = bh * viewAspect;
+      vb = { x: cx - fitW / 2, y: b.minY, w: fitW, h: bh };
+    }
     applyVbNow();
   };
+  layoutReady = true;
 
   const renderGraph = (data: TopologyPayload, forceDetailRefresh = false): void => {
     tooltip.style.display = 'none';
@@ -515,7 +576,8 @@ export function mountTopologyWidget(
           toggleNodeCritical,
           saveNodeAlias,
           toggleNodeIgnoreAlerts,
-          saveNodeIconKind
+          saveNodeIconKind,
+          deleteNode
         );
         if (lastHistory) renderNodeHistoryCharts(detailPanel, sel, lastHistory);
       }
@@ -848,6 +910,10 @@ export function mountTopologyWidget(
       if (vbRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
         globalThis.cancelAnimationFrame(vbRafId);
         vbRafId = null;
+      }
+      if (alertsLayoutRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(alertsLayoutRafId);
+        alertsLayoutRafId = null;
       }
       destroyTooltipCache(tooltip);
       destroyDetailPanel(detailPanel);

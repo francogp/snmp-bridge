@@ -195,8 +195,17 @@ function buildHostNode(
   const realNm = firstNonEmpty(linuxHostname(opts.stats), lease?.hostname);
   const aliasNm = firstNonEmpty(lease?.comment);
   const customNm = firstNonEmpty(ov?.display_name);
+  // Priority: 0 manual override > 1 router (comment/hostname) > 2 switch port label > 3 device > 4 IP > 5 MAC
   const primaryName =
-    firstNonEmpty(customNm, realNm, aliasNm, opts.parentTag, opts.ip, opts.mac) ?? opts.id;
+    firstNonEmpty(
+      customNm,
+      aliasNm,
+      lease?.hostname,
+      opts.parentTag,
+      linuxHostname(opts.stats),
+      opts.ip,
+      opts.mac
+    ) ?? opts.id;
   const rawTemp = numOrNull(opts.stats.temp_c);
   const cleanTemp = rawTemp !== null && rawTemp > 0 ? rawTemp : null;
   const isPub = isPublicIp(opts.ip);

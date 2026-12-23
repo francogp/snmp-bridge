@@ -459,6 +459,10 @@ async function handleTopologyRequest(
     await handleSetNodeIconKind(req, res, state);
     return;
   }
+  if (pathname === '/topology/node' && method === 'DELETE') {
+    await handleDeleteNode(req, res, state);
+    return;
+  }
   if (pathname === '/topology/history' && method === 'GET') {
     const entry = getOrBuildHistoryEntry(state, clampHours(url, settings.retentionDays));
     sendCachedBuffer(req, res, entry, 'application/json; charset=utf-8', 'no-store');
@@ -581,6 +585,16 @@ async function handleSetNodeAlias(
   sendNodeMutationResult(res, () => state.setNodeAlias(parsed.validId, normalizedAlias));
 }
 
+async function handleDeleteNode(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  sendNodeMutationResult(res, () => state.deleteNode(parsed.validId));
+}
+
 async function dispatchRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -602,7 +616,10 @@ async function dispatchRequest(
       'Content-Security-Policy',
       `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; ${frameDirective}`
     );
-    if ((method === 'POST' || method === 'PUT') && !isOriginAllowed(req, settings)) {
+    if (
+      (method === 'POST' || method === 'PUT' || method === 'DELETE') &&
+      !isOriginAllowed(req, settings)
+    ) {
       sendJson(res, HTTP_FORBIDDEN, { detail: 'Forbidden origin' });
       return;
     }

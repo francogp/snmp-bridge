@@ -177,6 +177,12 @@ export interface RouterQueueMetric {
   readonly packets_out: number | null;
   readonly queues_in: number | null;
   readonly queues_out: number | null;
+  readonly parent?: string | null;
+  readonly depth?: number;
+  readonly order?: number;
+  readonly disabled?: boolean;
+  readonly invalid?: boolean;
+  readonly max_limit?: string | null;
 }
 
 export interface RouterNode extends BaseTopologyNode {

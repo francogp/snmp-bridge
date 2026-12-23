@@ -41,7 +41,8 @@ RUN --mount=type=cache,target=/etc/apk/cache,sharing=locked \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 ENV MIBS="" \
-    NODE_ENV=production
+    NODE_ENV=production \
+    SQLITE_TMPDIR=/app/data/.tmp
 
 WORKDIR /app
 COPY --from=prod-deps --chown=${APP_UID}:${APP_GID} /app/package.json ./package.json
@@ -49,7 +50,7 @@ COPY --from=prod-deps --chown=${APP_UID}:${APP_GID} /app/node_modules ./node_mod
 COPY --from=build --chown=${APP_UID}:${APP_GID} /app/dist/ui ./dist/ui
 COPY --from=build --chown=${APP_UID}:${APP_GID} /app/dist/server ./dist/server
 COPY --from=build --chown=${APP_UID}:${APP_GID} /app/dist/shared ./dist/shared
-RUN install -d -o ${APP_UID} -g ${APP_GID} /app/data
+RUN install -d -o ${APP_UID} -g ${APP_GID} /app/data /app/data/.tmp
 
 USER ${APP_UID}:${APP_GID}
 LABEL org.opencontainers.image.source="https://github.com/francogp/snmp-bridge"

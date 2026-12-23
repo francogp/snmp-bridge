@@ -164,6 +164,7 @@ export function appendRetainedOfflineNodes(
 
   for (const [nodeId, off] of input.offlineNodes) {
     if (seen.has(nodeId) || off.offline_since_ts < cutoff) continue;
+    if (off.node_type === 'hub') continue;
     const offMac = normalizeMac(off.mac);
     if (offMac && seenMacs.has(offMac)) continue;
     const retainedNode = buildRetainedOfflineEntry(nodeId, off, input.nodeOverrides?.get(nodeId));

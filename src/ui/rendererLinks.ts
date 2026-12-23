@@ -246,7 +246,7 @@ function drawLinkLabel(
       '#e4e4e7',
       FONT_LG
     );
-  } else if (tgtType === 'switch') {
+  } else if (tgtType === 'switch' || tgtType === 'router') {
     drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_MD, link, stroke, FONT_LG);
   } else if (srcType === 'router' && (tgtType === 'ap' || tgtType === 'nvr')) {
     if (link.label) {

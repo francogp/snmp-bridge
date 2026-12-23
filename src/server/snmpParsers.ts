@@ -320,5 +320,5 @@ export function parseSimpleQueues(rows: readonly KvRow[]): SnmpQueueMetric[] {
       queues_out: queuesOut.get(idx) ?? null
     });
   }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return Array.from(byName.values());
 }

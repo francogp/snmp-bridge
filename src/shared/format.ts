@@ -6,7 +6,7 @@ const SECONDS_PER_HOUR = 3600;
 const SECONDS_PER_MINUTE = 60;
 
 const GENERIC_PORT_NUM_RE = /^(?:Port|ether|eth)\s*(\d+)/i;
-const PHYS_PORT_PREFIX_RE = /^((?:SFP\+?|gi|fa|te|wlan)\s*\d+)/i;
+const PHYS_PORT_PREFIX_RE = /^(QSFP(?:\+|28)?|SFP(?:\+|28)?|gi|fa|te|wlan)\s*(\d+)/i;
 
 export function shortPortLabel(label: string | null | undefined): string {
   if (!label) return '';
@@ -14,7 +14,7 @@ export function shortPortLabel(label: string | null | undefined): string {
   const portMatch = GENERIC_PORT_NUM_RE.exec(s);
   if (portMatch?.[1]) return `Ether ${portMatch[1]}`;
   const m = PHYS_PORT_PREFIX_RE.exec(s);
-  if (m?.[1]) return m[1].replaceAll(/\s+/g, '');
+  if (m?.[1] && m[2]) return `${m[1]} ${m[2]}`;
   return s.split(/\s+/)[0] ?? s;
 }
 

@@ -10,7 +10,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 
 - Must remain environment-agnostic with zero Node.js built-in or DOM imports.
 - Declare strict compile-time domain types with zero `any` or untyped string dictionaries.
-- **Unified port label format**: Format `Port`, `ether`, and `eth` interface labels uniformly as `Ether X` via `shortPortLabel()`, while keeping `SFP`/`SFP+` labels unchanged.
+- **Unified port label format**: Format `Port`, `ether`, and `eth` interface labels uniformly as `Ether X` via `shortPortLabel()`, and format `SFP`/`SFP+`/`QSFP`/`QSFP+`/`QSFP28`/`SFP28`/`gi`/`fa`/`te`/`wlan` labels with a single space before the port number (e.g., `SFP 9`, `SFP+ 1`).
 
 ## Key Files
 

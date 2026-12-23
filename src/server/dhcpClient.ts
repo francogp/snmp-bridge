@@ -3,19 +3,13 @@
  */
 import { normalizeMac } from '../shared/mac.ts';
 import type { Settings } from './config.ts';
-import { httpGetText } from './httpClient.ts';
-
-const HTTP_OK = 200;
+import { fetchRouterRestArray, toTrimmedOrNull } from './routerRestHttp.ts';
 
 export interface DhcpLeaseEntry {
   readonly ip: string | null;
   readonly hostname: string | null;
   readonly comment: string | null;
   readonly status: string;
-}
-
-function toTrimmedOrNull(value: unknown): string | null {
-  return typeof value === 'string' ? value.trim() || null : null;
 }
 
 function parseSingleLease(row: unknown): { mac: string; entry: DhcpLeaseEntry } | null {
@@ -62,23 +56,6 @@ export function parseDhcpLeases(rawLeases: readonly unknown[]): Map<string, Dhcp
 }
 
 export async function collectDhcpLeases(settings: Settings): Promise<Map<string, DhcpLeaseEntry>> {
-  const baseUrl = settings.routerRestUrl.replace(/\/+$/, '');
-  const url = `${baseUrl}/rest/ip/dhcp-server/lease`;
-  const basic = Buffer.from(
-    `${settings.routerRestUser}:${settings.routerRestPass}`,
-    'utf8'
-  ).toString('base64');
-  const { status, text } = await httpGetText(
-    url,
-    { verifyTls: settings.routerRestVerifyTls, timeoutMs: settings.routerRestTimeout * 1000 },
-    { Authorization: `Basic ${basic}` }
-  );
-  if (status !== HTTP_OK) {
-    throw new Error(`RouterOS REST HTTP ${String(status)}`);
-  }
-  const parsed: unknown = JSON.parse(text);
-  if (!Array.isArray(parsed)) {
-    throw new Error('RouterOS REST returned non-array DHCP leases');
-  }
+  const parsed = await fetchRouterRestArray(settings, '/rest/ip/dhcp-server/lease', 'DHCP leases');
   return parseDhcpLeases(parsed);
 }

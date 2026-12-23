@@ -39,9 +39,18 @@ import {
 } from './pollerUtils.ts';
 import { collectAllWinHosts } from './pollerWinCollector.ts';
 import { OuiResolver } from './portClassifier.ts';
+import { collectArpComments, mergeRouterNameEntries } from './routerArpComments.ts';
+import {
+  collectSimpleQueuesRest,
+  mergeQueueHierarchy,
+  type SimpleQueueRestEntry
+} from './routerQueues.ts';
 import type { SnmpClient } from './snmpClient.ts';
 import type { LldpNeighbor } from './snmpTypes.ts';
 import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
+import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from './topologySnapshot.ts';
+
+const SNAPSHOT_DEBOUNCE_MS = 60_000;
 
 const FORCE_REFRESH_COOLDOWN_SEC = 10;
 const GZIP_LEVEL = 6;
@@ -66,6 +75,7 @@ export class BridgeState {
   public lldpById = new Map<string, LldpNeighbor[]>();
   public lastParents = new Map<string, readonly [string, string | null, string | null]>();
   public dhcpLeases = new Map<string, DhcpLeaseEntry>();
+  public routerQueuesRest: SimpleQueueRestEntry[] = [];
   public nvrData: NvrPayload | null = null;
   public nvrLastOkTs: number | null = null;
   public nvrLastErr: string | null = null;
@@ -117,6 +127,8 @@ export class BridgeState {
   private wifiInFlight: Promise<void> | null = null;
   private nvrInFlight: Promise<void> | null = null;
   private timers: NodeJS.Timeout[] = [];
+  private snapshotTimer: NodeJS.Timeout | null = null;
+  private snapshotDirty = false;
   private lastRefreshMono = 0;
 
   public constructor(
@@ -146,6 +158,7 @@ export class BridgeState {
   public start(): void {
     this.oui.loadFromDb();
     this.reloadPersistedState();
+    this.loadSnapshotFromDb();
     void this.oui.refreshIfStale();
     void this.pollAllOnce();
     if (this.s.snmpDiscoveryEnabled) {
@@ -212,6 +225,11 @@ export class BridgeState {
   }
 
   public stop(): void {
+    if (this.snapshotTimer !== null) {
+      clearTimeout(this.snapshotTimer);
+      this.snapshotTimer = null;
+    }
+    this.flushSnapshot();
     for (const t of this.timers) {
       clearInterval(t);
       clearTimeout(t);
@@ -426,6 +444,17 @@ export class BridgeState {
     return dev;
   }
 
+  private isRestQueueTarget(dev: ManagedDevice): boolean {
+    if (dev.id !== 'router' || !this.routerQueuesRest.length || !this.s.routerRestUrl) {
+      return false;
+    }
+    try {
+      return new URL(this.s.routerRestUrl).hostname === dev.ip;
+    } catch {
+      return false;
+    }
+  }
+
   private async collectRouterDeviceMetrics(
     dev: ManagedDevice,
     nowTs: number,
@@ -444,7 +473,7 @@ export class BridgeState {
       this.prevRates.set(key, [monoNow, m.uptime_sec, it.in_octets, it.out_octets]);
       return { ...it, rx_mbps: rx, tx_mbps: tx };
     });
-    const queues = (m.queues ?? []).map((q) => {
+    const rawQueues = (m.queues ?? []).map((q) => {
       const key = `${dev.id}:queue:${q.name}`;
       const [rx, tx] = computeRate(
         this.prevRates.get(key) ?? null,
@@ -456,6 +485,9 @@ export class BridgeState {
       this.prevRates.set(key, [monoNow, m.uptime_sec, q.bytes_in, q.bytes_out]);
       return { ...q, rx_mbps: rx, tx_mbps: tx };
     });
+    const queues = this.isRestQueueTarget(dev)
+      ? mergeQueueHierarchy(rawQueues, this.routerQueuesRest)
+      : rawQueues;
     dev.metrics = { ...m, interfaces, queues };
     dev.last_ok_ts = nowTs;
     dev.miss_count = 0;
@@ -746,10 +778,20 @@ export class BridgeState {
 
   public async collectDhcpOnce(): Promise<void> {
     if (!this.s.routerRestEnabled) return;
+    const [leasesRes, arpRes] = await Promise.allSettled([
+      collectDhcpLeases(this.s),
+      collectArpComments(this.s)
+    ]);
+    if (leasesRes.status === 'fulfilled' || arpRes.status === 'fulfilled') {
+      const leases = leasesRes.status === 'fulfilled' ? leasesRes.value : this.dhcpLeases;
+      const arpComments =
+        arpRes.status === 'fulfilled' ? arpRes.value : new Map<string, DhcpLeaseEntry>();
+      this.dhcpLeases = mergeRouterNameEntries(leases, arpComments);
+    }
     try {
-      this.dhcpLeases = await collectDhcpLeases(this.s);
+      this.routerQueuesRest = await collectSimpleQueuesRest(this.s);
     } catch {
-      // Keep cached leases
+      // Keep cached queue hierarchy
     }
   }
 
@@ -836,6 +878,19 @@ export class BridgeState {
     return this.applyExistingNodeMutation(nodeId, (nowTs) =>
       this.db.setNodeAlias(nodeId, alias, nowTs)
     );
+  }
+
+  public deleteNode(nodeId: string): { topology: TopologyPayload; etag: string } {
+    this.db.clearOfflineNodes([nodeId]);
+    this.db.deleteNodeOverride(nodeId);
+    this.offlineNodes.delete(nodeId);
+    this.nodeOverrides.delete(nodeId);
+    this.lastKnownNodes.delete(nodeId);
+    this.lastKnownLinks.delete(nodeId);
+    this.lastOnlineTs.delete(nodeId);
+    this.rebuildTopology();
+    this.flushSnapshot();
+    return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
 
   public setNodeIgnoreAlerts(
@@ -1006,6 +1061,73 @@ export class BridgeState {
     this.topologyEtag = etag;
     this.topologyJson = json;
     this.topologyGzip = gzipSync(json, { level: GZIP_LEVEL });
+    this.scheduleSnapshotSave();
+  }
+
+  private scheduleSnapshotSave(): void {
+    this.snapshotDirty = true;
+    if (this.snapshotTimer !== null) return;
+    this.snapshotTimer = setTimeout(() => {
+      this.snapshotTimer = null;
+      this.flushSnapshot();
+    }, SNAPSHOT_DEBOUNCE_MS);
+    this.snapshotTimer.unref();
+  }
+
+  public flushSnapshot(): void {
+    if (this.snapshotTimer !== null) {
+      clearTimeout(this.snapshotTimer);
+      this.snapshotTimer = null;
+    }
+    if (!this.snapshotDirty) return;
+    const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    try {
+      const json = serializeRuntimeSnapshot({
+        siteName: this.s.siteName,
+        savedAt: nowTs,
+        devices: this.devices,
+        topology: this.topologyPayload,
+        lastOnlineTs: this.lastOnlineTs,
+        dhcpLeases: this.dhcpLeases,
+        routerQueuesRest: this.routerQueuesRest
+      });
+      this.db.saveRuntimeSnapshot(json);
+      this.snapshotDirty = false;
+    } catch {
+      // Non-fatal: next poll cycle will retry snapshot persistence
+    }
+  }
+
+  public loadSnapshotFromDb(): boolean {
+    const raw = this.db.loadRuntimeSnapshot();
+    const restored = parseRuntimeSnapshot(raw, this.s.siteName);
+    if (!restored) return false;
+    for (const [id, dev] of restored.devices) {
+      this.devices.set(id, dev);
+      if (dev.ip) this.ipToDevId.set(dev.ip, id);
+    }
+    this.lastOnlineTs = restored.lastOnlineTs;
+    this.dhcpLeases = restored.dhcpLeases;
+    this.routerQueuesRest = restored.routerQueuesRest;
+    this.topologyPayload = restored.topology;
+    const json = Buffer.from(JSON.stringify(restored.topology), 'utf8');
+    this.topologyJson = json;
+    this.topologyGzip = gzipSync(json, { level: GZIP_LEVEL });
+    this.topologyEtag = `"snap-${String(restored.savedAt)}"`;
+    const linkByTarget = new Map<string, TopologyLink>();
+    for (const l of restored.topology.links) linkByTarget.set(l.target, l);
+    for (const n of restored.topology.nodes) {
+      if (n.source === 'critical_retained' || n.source === 'offline_retained') continue;
+      if (!isNodeLiveConnected(n)) continue;
+      this.lastKnownNodes.set(n.id, n);
+      const inc = linkByTarget.get(n.id);
+      if (inc) this.lastKnownLinks.set(n.id, inc);
+    }
+    const hasInfra = Array.from(this.devices.values()).some(
+      (d) => d.role === 'router' || d.role === 'switch'
+    );
+    if (hasInfra) this.initialDiscoveryDone = true;
+    return true;
   }
 
   public getHealth(): Record<string, unknown> {

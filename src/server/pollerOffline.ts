@@ -83,6 +83,10 @@ export function syncOfflineTransitions(
 ): void {
   for (const [id, prev] of state.lastKnownNodes) {
     if (liveConnectedIds.has(id) || presentIds.has(id)) continue;
+    if (prev.type === 'hub') {
+      evictLastKnownNode(state, id);
+      continue;
+    }
     if (state.nodeOverrides.get(id)?.critical) continue;
     const prevLink = state.lastKnownLinks.get(id);
     const parentId = prevLink?.source;

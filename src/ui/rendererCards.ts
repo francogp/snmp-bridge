@@ -104,9 +104,18 @@ export interface NodeCardCallbacks {
   readonly signal?: AbortSignal;
 }
 
+const MAX_VM_CARD_LINE_LEN = 26;
+
 function vmHostLine(node: TopologyNode): string {
   if (node.type !== 'host') return '';
-  if (node.hypervisor_name) return `Host: ${node.hypervisor_name}`;
+  // When already linked under a hypervisor/virtual_host parent node, repeating its full name overflows and duplicates it.
+  if (node.hypervisor_id) return '';
+  if (node.hypervisor_name) {
+    const hv = node.hypervisor_name.trim();
+    const shortHv =
+      hv.length > MAX_VM_CARD_LINE_LEN ? `${hv.slice(0, MAX_VM_CARD_LINE_LEN - 1)}…` : hv;
+    return `Host: ${shortHv}`;
+  }
   if (node.vm_nic_vendor && node.vm_nic_vendor !== 'unknown' && node.uplink_port) {
     return `Puerto: ${node.uplink_port}`;
   }
@@ -115,6 +124,7 @@ function vmHostLine(node: TopologyNode): string {
 
 function gaugeSubtitle(node: TopologyNode): string {
   const parts: string[] = [];
+  if (node.is_hypervisor) parts.push('Hipervisor');
   if (node.type === 'router' && node.uptime_sec !== null && node.uptime_sec !== undefined) {
     parts.push(`up ${fmtUptime(node.uptime_sec)}`);
   }
@@ -1030,6 +1040,24 @@ function renderNodeCardGraphic(
     isInactive,
     borderStroke
   });
+  // Option D: subtle outer halo ring for promoted real hypervisor nodes.
+  if (n.is_hypervisor === true && n.status !== 'down') {
+    const HV_RING_PAD = 3;
+    g.appendChild(
+      svgEl('rect', {
+        class: 'sb-hv-ring',
+        x: -w / DOUBLE - HV_RING_PAD,
+        y: -h / DOUBLE - HV_RING_PAD,
+        width: w + HV_RING_PAD * DOUBLE,
+        height: h + HV_RING_PAD * DOUBLE,
+        rx: CARD_RX + HV_RING_PAD,
+        fill: 'none',
+        stroke: '#06b6d4',
+        'stroke-opacity': '0.4',
+        'stroke-width': '1.5'
+      })
+    );
+  }
   // Layer 1: card background fill only
   g.appendChild(svgEl('rect', { ...rectAttrs, stroke: 'none', 'stroke-width': 0 }));
   // Layer 2: full-bleed left stripe + icon clipped to outer rect

@@ -40,6 +40,7 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
   const extraH = Math.max(0, titleLines.length - 1) * titleLineHeight(isCam);
   const hasVmLine =
     node.type === 'host' &&
+    !node.hypervisor_id &&
     Boolean(
       node.hypervisor_name ||
       (node.vm_nic_vendor && node.vm_nic_vendor !== 'unknown' && node.uplink_port)

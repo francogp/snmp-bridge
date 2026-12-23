@@ -29,6 +29,10 @@ export interface LayoutResult {
 
 export const TRUNK_OFFSET_Y = 28;
 const INFRA_TYPES = new Set<string>(['router', 'switch', 'hub', 'nvr', 'ap']);
+
+function isInfraNode(node: TopologyNode): boolean {
+  return INFRA_TYPES.has(node.type) || node.is_hypervisor === true;
+}
 const SUBTREE_GAP = 32;
 const HOST_RAIL_W = 22;
 const HOST_GAP_X = 36;
@@ -97,7 +101,7 @@ function partitionTopologyLinks(
       hasParent.add(tgt.id);
       continue;
     }
-    if (tgt.type === 'host' && !tgt.critical) {
+    if (tgt.type === 'host' && !tgt.is_hypervisor && !tgt.critical) {
       collapsibleHostCounts.set(src.id, (collapsibleHostCounts.get(src.id) ?? 0) + 1);
       if (!expandAllHosts && !expandedParents.has(src.id)) {
         hiddenHostCounts.set(src.id, (hiddenHostCounts.get(src.id) ?? 0) + 1);
@@ -126,8 +130,8 @@ function splitChildren(
   const all = childrenByParent.get(nid) ?? [];
   const sorter = (a: TopologyNode, b: TopologyNode): number =>
     compareTopologySiblings(a, b, linkByTarget);
-  const infra = all.filter((c) => INFRA_TYPES.has(c.type)).sort(sorter);
-  const hosts = all.filter((c) => !INFRA_TYPES.has(c.type)).sort(sorter);
+  const infra = all.filter(isInfraNode).sort(sorter);
+  const hosts = all.filter((c) => !isInfraNode(c)).sort(sorter);
   return { infra, hosts };
 }
 
@@ -170,9 +174,7 @@ function computeBounds(
 }
 
 function sortRoots(nodes: readonly TopologyNode[], hasParent: ReadonlySet<string>): TopologyNode[] {
-  return nodes
-    .filter((n) => INFRA_TYPES.has(n.type) && !hasParent.has(n.id))
-    .sort(compareRootNodes);
+  return nodes.filter((n) => isInfraNode(n) && !hasParent.has(n.id)).sort(compareRootNodes);
 }
 
 function placeHostGrid(
@@ -310,7 +312,7 @@ export function computeLayout(
   // Safety net: promote any unplaced infra node from a cyclic subgraph so no island disappears
   for (const n of nodes) {
     if (placed.has(n.id) || positionsMap.has(n.id) || n.type === 'wan') continue;
-    if (!INFRA_TYPES.has(n.type)) continue;
+    if (!isInfraNode(n)) continue;
     const rw = computeSpan(n);
     placeSubtree(n, rx, rootTopY);
     rx += rw + SUBTREE_GAP * DOUBLE;

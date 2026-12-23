@@ -143,7 +143,9 @@ export interface BaseTopologyNode {
   readonly status?: NodeStatus;
   readonly source?: string;
   readonly arp_disabled?: boolean;
+  readonly is_hypervisor?: boolean;
   readonly uplink_port?: string | null;
+  readonly uplink_ports?: readonly string[];
   readonly hypervisor_id?: string | null;
   readonly hypervisor_name?: string | null;
   readonly vm_nic_vendor?: VmNicVendor;

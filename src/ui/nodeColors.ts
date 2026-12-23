@@ -4,6 +4,7 @@
 import type { TopologyNode } from '../shared/types.ts';
 
 export function nodeColor(node: TopologyNode): string {
+  if (node.is_hypervisor === true && node.status !== 'down') return '#06b6d4';
   if (node.zone === 'public') return '#38bdf8';
   if (node.type === 'wan') return '#0ea5e9';
   if (node.type === 'router') return '#2563eb';

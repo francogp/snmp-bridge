@@ -4,6 +4,7 @@
 import { gzipSync } from 'node:zlib';
 
 import type { DeviceKind } from '../shared/deviceKinds.ts';
+import { normalizeMac } from '../shared/mac.ts';
 import type {
   MeshAp,
   MeshClient,
@@ -55,6 +56,7 @@ import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
 import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from './topologySnapshot.ts';
 
 const SNAPSHOT_DEBOUNCE_MS = 60_000;
+const LOCAL_ARP_STICKY_TTL_SEC = 600;
 
 const FORCE_REFRESH_COOLDOWN_SEC = 10;
 const GZIP_LEVEL = 6;
@@ -115,6 +117,10 @@ export class BridgeState {
   private lastOnlineTs = new Map<string, number>();
   private readLocalArp: () => ReadonlyArray<{ readonly ip: string; readonly mac: string }> =
     readLocalArpTable;
+  private readonly lastLocalArpByMac = new Map<
+    string,
+    { readonly ip: string; readonly mac: string; readonly seenTs: number }
+  >();
   public initialDiscoveryDone: boolean;
   private ipToDevId = new Map<string, string>();
   private negCache = new Map<string, { mac: string | null; fails: number; retryAtMono: number }>();
@@ -662,29 +668,51 @@ export class BridgeState {
     }
   }
 
-  private async discoverHostSnmpv3(opts?: { skipRebuild?: boolean }): Promise<void> {
-    if (!this.s.routerSnmpUser || !this.s.routerSnmpAuthPass || !this.s.routerSnmpPrivPass) return;
-    const managedIps = this.collectManagedIps();
-    const candidateSet = new Set<string>();
-    for (const dev of this.devices.values()) {
-      if (dev.role !== 'router') continue;
-      for (const row of dev.topo?.arp ?? []) {
-        if (row.ip && this.isInLanCidrs(row.ip) && !managedIps.has(row.ip)) {
-          candidateSet.add(row.ip);
-        }
+  private readStickyLocalArp(
+    nowTs: number
+  ): ReadonlyArray<{ readonly ip: string; readonly mac: string }> {
+    for (const row of this.readLocalArp()) {
+      const ip = row.ip.trim();
+      const mac = normalizeMac(row.mac);
+      if (ip && mac) this.lastLocalArpByMac.set(mac, { ip, mac, seenTs: nowTs });
+    }
+    for (const [mac, entry] of this.lastLocalArpByMac) {
+      if (nowTs - entry.seenTs > LOCAL_ARP_STICKY_TTL_SEC) {
+        this.lastLocalArpByMac.delete(mac);
       }
     }
+    return [...this.lastLocalArpByMac.values()].map(({ ip, mac }) => ({ ip, mac }));
+  }
+
+  private collectHostDiscoveryCandidates(
+    managedIps: ReadonlySet<string>,
+    nowTs: number
+  ): Set<string> {
+    const candidateSet = new Set<string>();
+    const addIfLan = (ip: string | null | undefined): void => {
+      if (ip && this.isInLanCidrs(ip) && !managedIps.has(ip)) candidateSet.add(ip);
+    };
+    for (const dev of this.devices.values()) {
+      if (dev.role !== 'router') continue;
+      for (const row of dev.topo?.arp ?? []) addIfLan(row.ip);
+    }
+    for (const lease of this.dhcpLeases.values()) addIfLan(lease.ip);
+    for (const row of this.readStickyLocalArp(nowTs)) addIfLan(row.ip);
+    for (const cachedIp of this.hostSnmpStats.keys()) addIfLan(cachedIp);
     for (const ovHost of this.s.snmpPortOverrides.keys()) {
       if (!managedIps.has(ovHost)) candidateSet.add(ovHost);
     }
-    for (const cachedIp of this.hostSnmpStats.keys()) {
-      if (!candidateSet.has(cachedIp)) this.hostSnmpStats.delete(cachedIp);
-    }
+    return candidateSet;
+  }
+
+  private async discoverHostSnmpv3(opts?: { skipRebuild?: boolean }): Promise<void> {
+    if (!this.s.routerSnmpUser || !this.s.routerSnmpAuthPass || !this.s.routerSnmpPrivPass) return;
+    const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    const candidateSet = this.collectHostDiscoveryCandidates(this.collectManagedIps(), nowTs);
     for (const missedIp of this.hostSnmpMisses.keys()) {
       if (!candidateSet.has(missedIp)) this.hostSnmpMisses.delete(missedIp);
     }
     const probeList = [...candidateSet].sort();
-    const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
     await runWithConcurrency(probeList, this.s.snmpDiscoveryConcurrency, async (ipStr) => {
       const stats = await this.snmp.probeHostSnmpv3(ipStr);
       if (!stats) {
@@ -1053,7 +1081,7 @@ export class BridgeState {
       offlineNodes: this.offlineNodes,
       offlineRetentionHours: this.s.offlineRetentionHours,
       nowTs,
-      localArpRows: localArpRowsParam ?? this.readLocalArp(),
+      localArpRows: localArpRowsParam ?? this.readStickyLocalArp(nowTs),
       initialDiscoveryDone: this.initialDiscoveryDone,
       discovery: {
         active: this.discoveryInFlight,
@@ -1132,6 +1160,34 @@ export class BridgeState {
     }
   }
 
+  private seedWarmHostStateFromSnapshot(nodes: readonly TopologyNode[], nowTs: number): void {
+    for (const n of nodes) {
+      if (n.type !== 'host' || !n.ip) continue;
+      const mac = normalizeMac(n.mac);
+      if (mac && this.isInLanCidrs(n.ip)) {
+        this.lastLocalArpByMac.set(mac, { ip: n.ip, mac, seenTs: nowTs });
+      }
+      const hasSnmpMetrics =
+        n.is_hypervisor === true ||
+        n.cpu_pct !== null ||
+        n.mem_used_pct !== null ||
+        Boolean(n.storage?.length);
+      if (!hasSnmpMetrics) continue;
+      this.hostSnmpStats.set(n.ip, {
+        ...(n.is_hypervisor ? { is_hypervisor: true } : {}),
+        ...(n.cpu_pct !== null && n.cpu_pct !== undefined ? { cpu_pct: n.cpu_pct } : {}),
+        ...(n.mem_used_pct !== null && n.mem_used_pct !== undefined
+          ? { mem_used_pct: n.mem_used_pct }
+          : {}),
+        ...(n.storage ? { storage: n.storage } : {}),
+        ...(n.storage_used_pct !== null && n.storage_used_pct !== undefined
+          ? { storage_used_pct: n.storage_used_pct }
+          : {}),
+        ...(n.uptime_sec !== null && n.uptime_sec !== undefined ? { uptime_sec: n.uptime_sec } : {})
+      });
+    }
+  }
+
   public loadSnapshotFromDb(): boolean {
     const raw = this.db.loadRuntimeSnapshot();
     const restored = parseRuntimeSnapshot(raw, this.s.siteName);
@@ -1147,6 +1203,10 @@ export class BridgeState {
       this.routerQueuesByHost.set(primaryHost, restored.routerQueuesRest);
     }
     this.topologyPayload = restored.topology;
+    this.seedWarmHostStateFromSnapshot(
+      restored.topology.nodes,
+      Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
+    );
     const json = Buffer.from(JSON.stringify(restored.topology), 'utf8');
     this.topologyJson = json;
     this.topologyGzip = gzipSync(json, { level: GZIP_LEVEL });

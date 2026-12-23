@@ -29,19 +29,51 @@ function linuxHostname(hstats: Record<string, unknown> | undefined): string | nu
   return null;
 }
 
+interface ActivePortMeta {
+  readonly port: string;
+  readonly label: string;
+  readonly display: string;
+  readonly status: string;
+}
+
 interface ActiveAccessPort {
   readonly sw: ManagedDevice;
   readonly ifIdx: number;
   readonly macsOnPort: ReadonlySet<string>;
-  readonly portInfo:
-    | NonNullable<NonNullable<ManagedDevice['metrics']>['ports']>[number]
-    | undefined;
+  readonly portInfo: ActivePortMeta | undefined;
+}
+
+function appendRouterAccessPorts(
+  routers: readonly ManagedDevice[],
+  managedMacs: ReadonlySet<string>,
+  out: ActiveAccessPort[]
+): void {
+  const sortedRouters = [...routers].sort((a, b) => a.id.localeCompare(b.id));
+  for (const r of sortedRouters) {
+    if (!r.topo?.fdb?.length) continue;
+    const defaultWanIdx = new Set(r.topo.default_wan_if_indices ?? []);
+    const ifacesByIf = new Map((r.metrics?.interfaces ?? []).map((it) => [it.if_index, it]));
+    const byPort = groupFdbByPort(r);
+    for (const [ifIdx, macsOnPort] of [...byPort.entries()].sort(([a], [b]) => a - b)) {
+      if (defaultWanIdx.has(ifIdx)) continue;
+      if (isUplinkPort(r, macsOnPort, managedMacs)) continue;
+      const iface = ifacesByIf.get(ifIdx);
+      if (iface && iface.status !== 'up') continue;
+      const ifName = firstNonEmpty(iface?.name);
+      if (ifName && (/^bridge/i.test(ifName) || WAN_NAME_RE.test(ifName))) continue;
+      const portInfo: ActivePortMeta | undefined = ifName
+        ? { port: ifName, label: ifName, display: ifName, status: iface?.status ?? 'up' }
+        : undefined;
+      out.push({ sw: r, ifIdx, macsOnPort, portInfo });
+    }
+  }
 }
 
 function iterActiveAccessPorts(
   switches: readonly ManagedDevice[],
   depthMap: ReadonlyMap<string, number>,
-  managedMacs: ReadonlySet<string>
+  managedMacs: ReadonlySet<string>,
+  routers: readonly ManagedDevice[] = []
 ): ActiveAccessPort[] {
   const out: ActiveAccessPort[] = [];
   for (const sw of sortSwitchesByDepthDesc(switches, depthMap)) {
@@ -54,6 +86,7 @@ function iterActiveAccessPorts(
       out.push({ sw, ifIdx, macsOnPort, portInfo });
     }
   }
+  appendRouterAccessPorts(routers, managedMacs, out);
   return out;
 }
 
@@ -68,14 +101,19 @@ function pickHostIpAndStats(
   mac: string
 ): { ip: string | null; stats: Record<string, unknown>; allIps: string[] } {
   const ips = ctx.allIpsByMac.get(mac) ?? [];
+  const leaseIp = ctx.input.dhcpLeases.get(mac)?.ip ?? null;
   const statsMap = ctx.input.hostSnmpStats;
   if (statsMap) {
     for (const candidate of ips) {
       const hit = statsMap.get(candidate);
       if (hit) return { ip: candidate, stats: hit, allIps: ips };
     }
+    if (leaseIp) {
+      const hit = statsMap.get(leaseIp);
+      if (hit) return { ip: leaseIp, stats: hit, allIps: ips.length > 0 ? ips : [leaseIp] };
+    }
   }
-  return { ip: ctx.lanArpByMac.get(mac) ?? null, stats: {}, allIps: ips };
+  return { ip: ctx.lanArpByMac.get(mac) ?? leaseIp ?? null, stats: {}, allIps: ips };
 }
 
 function firstNonEmpty(...values: ReadonlyArray<string | null | undefined>): string | null {
@@ -212,6 +250,35 @@ function findLeaseForDevice(
   return undefined;
 }
 
+const HYPERVISOR_DESCR_RE =
+  /vmware\s+esxi|\besxi\b|\bproxmox\b|\bxcp-ng\b|\bxenserver\b|\bhyper-v\b/i;
+
+function isSnmpHypervisorStats(stats: Record<string, unknown>): boolean {
+  if (stats.is_hypervisor === true) return true;
+  const sysDescr = typeof stats.sys_descr === 'string' ? stats.sys_descr : '';
+  if (sysDescr && HYPERVISOR_DESCR_RE.test(sysDescr)) return true;
+  if (Array.isArray(stats.storage)) {
+    return stats.storage.some((vol) => {
+      if (!vol || typeof vol !== 'object') return false;
+      const name = (vol as Record<string, unknown>).name;
+      return typeof name === 'string' && /^\/?vmfs/i.test(name.trim());
+    });
+  }
+  return false;
+}
+
+function findPromotableHypervisorMac(
+  leafMacs: readonly string[],
+  ctx: HostBuildCtx
+): string | null {
+  const matches: string[] = [];
+  for (const mac of leafMacs) {
+    const { stats } = pickHostIpAndStats(ctx, mac);
+    if (isSnmpHypervisorStats(stats)) matches.push(mac);
+  }
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
 function buildHostNode(
   ctx: HostBuildCtx,
   opts: {
@@ -257,6 +324,7 @@ function buildHostNode(
     vendor: ctx.input.oui.lookup(opts.mac),
     status: opts.status,
     source: opts.source,
+    ...(isSnmpHypervisorStats(opts.stats) ? { is_hypervisor: true } : {}),
     ...(lease?.disabled ? { arp_disabled: true } : {}),
     zone: isPub ? 'public' : undefined,
     real_name: realNm,
@@ -353,6 +421,7 @@ export function appendRouterNodes(
 
 function appendSwitchAccessHosts(
   switches: readonly ManagedDevice[],
+  routers: readonly ManagedDevice[],
   depthMap: ReadonlyMap<string, number>,
   managedMacs: ReadonlySet<string>,
   ctx: HostBuildCtx,
@@ -396,7 +465,8 @@ function appendSwitchAccessHosts(
   for (const { sw, ifIdx, macsOnPort, portInfo } of iterActiveAccessPorts(
     switches,
     depthMap,
-    managedMacs
+    managedMacs,
+    routers
   )) {
     const leafMacs = [...macsOnPort]
       .filter((m) => !managedMacs.has(m) && !placedMacs.has(m) && !hostSeenOnAccess.has(m))
@@ -415,6 +485,16 @@ function appendSwitchAccessHosts(
       continue;
     }
     if (leafMacs.length < HUB_MIN_MACS) continue;
+    const hvMac = findPromotableHypervisorMac(leafMacs, ctx);
+    if (hvMac) {
+      placeAccessHost(hvMac, sw.id, plbl, pCustomLbl);
+      const hvNodeId = `host:${hvMac}`;
+      for (const m of leafMacs) {
+        if (m === hvMac) continue;
+        placeAccessHost(m, hvNodeId, undefined, null);
+      }
+      continue;
+    }
     const hubId = `hub:${sw.id}:if${String(ifIdx)}`;
     const hubOv = ctx.input.nodeOverrides?.get(hubId);
     const cls = classifyMultiMacPort(leafMacs, oui, null, hubOv ?? null, discoveryPending);
@@ -435,6 +515,7 @@ function appendSwitchAccessHosts(
 
 export function appendSwitchNodes(
   switches: readonly ManagedDevice[],
+  routers: readonly ManagedDevice[],
   parentMap: ReadonlyMap<string, ParentTuple>,
   depthMap: ReadonlyMap<string, number>,
   managedMacs: ReadonlySet<string>,
@@ -490,7 +571,16 @@ export function appendSwitchNodes(
       });
     }
   }
-  appendSwitchAccessHosts(switches, depthMap, managedMacs, ctx, placedMacs, pushNode, links);
+  appendSwitchAccessHosts(
+    switches,
+    routers,
+    depthMap,
+    managedMacs,
+    ctx,
+    placedMacs,
+    pushNode,
+    links
+  );
 }
 
 export function appendArpFallbackHosts(

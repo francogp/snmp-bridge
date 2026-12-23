@@ -723,4 +723,113 @@ describe('server/poller offline transition semantics', () => {
       (state as unknown as { negCache: Map<string, unknown> }).negCache.has('192.168.88.99')
     ).toBe(false);
   });
+
+  it('retains transient local ARP entries within sticky TTL and expires them afterwards', () => {
+    const { state } = createOfflineTestState();
+    const t0 = 1_700_000_000;
+    const hvMac = 'AC:16:2D:8A:F3:61';
+    let currentLocalArp: Array<{ readonly ip: string; readonly mac: string }> = [
+      { ip: '192.168.1.176', mac: hvMac }
+    ];
+    state.setLocalArpReader(() => currentLocalArp);
+
+    state.rebuildTopology(t0);
+    expect(state.topologyPayload.nodes.find((n) => n.id === `arp:${hvMac}`)?.source).toBe(
+      'arp_fallback'
+    );
+
+    // Transient empty local ARP (e.g. STALE neighbor expiration) within 600s keeps live node
+    currentLocalArp = [];
+    state.rebuildTopology(t0 + 300);
+    expect(state.topologyPayload.nodes.find((n) => n.id === `arp:${hvMac}`)?.source).toBe(
+      'arp_fallback'
+    );
+
+    // Past 600s TTL, expired local ARP entry is pruned
+    state.rebuildTopology(t0 + 601);
+    expect(state.topologyPayload.nodes.find((n) => n.id === `arp:${hvMac}`)).toBeUndefined();
+  });
+
+  it('warm-seeds hostSnmpStats and sticky local ARP from snapshot so hypervisors stay promoted during startup scans', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'poller-warm-hv-'));
+    tempDirs.push(dir);
+    const db = new MetricsDB(join(dir, 'metrics.db'), 7);
+    db.open();
+    openDbs.push(db);
+    const settings = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: join(dir, 'metrics.db'),
+      LAN_CIDRS: '192.168.1.0/24',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.1.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false',
+      OUI_LOOKUP_ENABLED: 'false'
+    });
+    const hvMac = 'AC:16:2D:8A:F3:61';
+    const vmMac = '00:50:56:86:A1:27';
+    const mockSnmp = { probeHostSnmpv3: vi.fn(async () => null) } as unknown as SnmpClient;
+    const state1 = new BridgeState(settings, db, mockSnmp, {
+      poll: vi.fn(),
+      shutdown: vi.fn(async () => {})
+    });
+    state1.devices.set('router', {
+      id: 'router',
+      ip: '192.168.1.1',
+      name: 'Router',
+      role: 'router',
+      version: '3',
+      sys_descr: 'CCR2116',
+      macs: new Set(['D0:EA:11:36:68:73']),
+      metrics: {
+        interfaces: [
+          {
+            if_index: 16,
+            name: 'ETHER-10-LAN',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        arp: [{ if_index: 16, ip: '192.168.1.178', mac: vmMac }],
+        fdb: [
+          { mac: hvMac, bridge_port: 8, if_index: 16, status: 3 },
+          { mac: vmMac, bridge_port: 8, if_index: 16, status: 3 }
+        ],
+        router_macs: ['D0:EA:11:36:68:73'],
+        default_wan_if_indices: []
+      },
+      last_ok_ts: 1_700_000_000,
+      miss_count: 0
+    });
+    state1.hostSnmpStats.set('192.168.1.176', {
+      cpu_pct: 4,
+      mem_used_pct: 60,
+      storage: [{ name: '/vmfs/volumes/ds1', used_pct: 50 }]
+    });
+    state1.setLocalArpReader(() => [{ ip: '192.168.1.176', mac: hvMac }]);
+    state1.rebuildTopology(1_700_000_000);
+    state1.flushSnapshot();
+
+    // Simulate restart where local ARP and SNMP discovery haven't completed yet
+    const state2 = new BridgeState(settings, db, mockSnmp, {
+      poll: vi.fn(),
+      shutdown: vi.fn(async () => {})
+    });
+    state2.setLocalArpReader(() => []);
+    expect(state2.loadSnapshotFromDb()).toBe(true);
+    state2.rebuildTopology();
+
+    const hv = state2.topologyPayload.nodes.find((n) => n.id === `host:${hvMac}`);
+    expect(hv?.is_hypervisor).toBe(true);
+    expect(hv?.ip).toBe('192.168.1.176');
+    const vmLink = state2.topologyPayload.links.find((l) => l.target === `host:${vmMac}`);
+    expect(vmLink?.source).toBe(`host:${hvMac}`);
+  });
 });

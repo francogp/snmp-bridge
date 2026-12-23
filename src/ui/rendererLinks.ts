@@ -205,6 +205,26 @@ function drawPortRatePill(
     drawPill(labelLayer, b.x, b.y - tgtH / DOUBLE - offsetY, txt, stroke, '#e4e4e7', fontSize);
 }
 
+function resolveSwitchChildPill(
+  link: TopologyLink,
+  tgtNode: TopologyNode | undefined
+): { readonly link: TopologyLink; readonly color: string } {
+  const hvPorts = tgtNode?.is_hypervisor ? tgtNode.uplink_ports : undefined;
+  const hvLabel = hvPorts && hvPorts.length > 1 ? hvPorts.join(' · ') : link.label;
+  return {
+    link: hvLabel ? { ...link, label: hvLabel } : link,
+    color: tgtNode?.is_hypervisor ? '#06b6d4' : '#7c3aed'
+  };
+}
+
+const ROUTER_FALLBACK_LABELS = new Set(['Caché ARP', 'SNMPv3', 'WAN / SNMPv3', 'Pública / DMZ']);
+
+function isRouterAccessPortLink(srcType: string | undefined, link: TopologyLink): boolean {
+  return (
+    srcType === 'router' && Boolean(link.label) && !ROUTER_FALLBACK_LABELS.has(link.label ?? '')
+  );
+}
+
 function drawLinkLabel(
   labelLayer: SVGGElement,
   a: NodePosition,
@@ -253,10 +273,11 @@ function drawLinkLabel(
       drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, link, '#22c55e', FONT_LG);
     }
   } else if (
-    srcType === 'switch' &&
+    (srcType === 'switch' || isRouterAccessPortLink(srcType, link)) &&
     (tgtType === 'host' || tgtType === 'hub' || tgtType === 'nvr' || tgtType === 'ap')
   ) {
-    drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, link, '#7c3aed', FONT_MD);
+    const pill = resolveSwitchChildPill(link, tgtNode);
+    drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, pill.link, pill.color, FONT_MD);
   } else if (tgtType === 'wifi_client' && tgtNode) {
     drawWifiClientLabel(labelLayer, b, tgtH, link, tgtNode, stroke);
   }

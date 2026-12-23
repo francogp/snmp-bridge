@@ -5,8 +5,8 @@ const SECONDS_PER_DAY = 86_400;
 const SECONDS_PER_HOUR = 3600;
 const SECONDS_PER_MINUTE = 60;
 
-const GENERIC_PORT_NUM_RE = /^(?:Port|ether|eth)\s*(\d+)/i;
-const PHYS_PORT_PREFIX_RE = /^(QSFP(?:\+|28)?|SFP(?:\+|28)?|gi|fa|te|wlan)\s*(\d+)/i;
+const GENERIC_PORT_NUM_RE = /^(?:Port|ether|eth)[\s-]*(\d+)/i;
+const PHYS_PORT_PREFIX_RE = /^(QSFP(?:\+|28)?|SFP(?:\+|28)?|gi|fa|te|wlan)[\s-]*(\d+)/i;
 
 export function shortPortLabel(label: string | null | undefined): string {
   if (!label) return '';

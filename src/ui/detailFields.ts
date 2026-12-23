@@ -53,6 +53,10 @@ function pushIdentityFields(node: TopologyNode, push: FieldPusher): void {
     push('Alias', node.alias, true);
   }
   if (node.type === 'hub') pushHubFields(node, push);
+  if (node.is_hypervisor) push('Rol', 'Hipervisor (SNMP)', true);
+  if (node.uplink_ports && node.uplink_ports.length > 1) {
+    push('Puertos uplink', node.uplink_ports.join(' · '), true);
+  }
   const statusLabel = node.status === 'arp' ? 'En caché ARP, no confirmado' : node.status;
   push(
     'Estado',

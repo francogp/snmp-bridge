@@ -38,6 +38,9 @@ describe('shared/format', () => {
     expect(shortPortLabel('wlan1')).toBe('wlan 1');
     expect(shortPortLabel('ether1-ISP1-franco')).toBe('Ether 1');
     expect(shortPortLabel('ether4-LAN')).toBe('Ether 4');
+    expect(shortPortLabel('ETHER-10-LAN')).toBe('Ether 10');
+    expect(shortPortLabel('ETHER-1-WAN-BACKUP')).toBe('Ether 1');
+    expect(shortPortLabel('SFP-1-WAN')).toBe('SFP 1');
     expect(shortPortLabel('LAN AP')).toBe('LAN');
     expect(shortPortLabel('')).toBe('');
   });

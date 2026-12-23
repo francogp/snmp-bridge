@@ -13,6 +13,7 @@ import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 import { detectVmNicVendor } from '../src/shared/vmVendor.ts';
 import { buildNodeFields } from '../src/ui/detailFields.ts';
 import { isDetailAliasEditing, renderDetailPanel } from '../src/ui/detailPanel.ts';
+import { computeLayout } from '../src/ui/layout.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
 
 describe('VM port and hypervisor identification', () => {
@@ -325,5 +326,705 @@ describe('VM port and hypervisor identification', () => {
     } finally {
       globalThis.document = prevDoc;
     }
+  });
+
+  it('promotes a single SNMP hypervisor (vmfs) on a multi-MAC port to replace the synthetic hub', () => {
+    const hvMac = '00:62:0B:B1:22:90';
+    const vmMac1 = '00:50:56:AA:10:01';
+    const vmMac2 = '00:50:56:AA:10:02';
+    const router: ManagedDevice = {
+      id: 'router',
+      ip: '192.168.0.1',
+      name: 'ADMIN',
+      role: 'router',
+      version: '3',
+      sys_descr: 'CCR2116',
+      macs: new Set(['D0:EA:11:36:68:73']),
+      metrics: { interfaces: [] },
+      topo: {
+        router_macs: ['D0:EA:11:36:68:73'],
+        arp: [
+          { if_index: 1, ip: '192.168.0.221', mac: hvMac },
+          { if_index: 1, ip: '192.168.0.222', mac: vmMac1 },
+          { if_index: 1, ip: '192.168.0.223', mac: vmMac2 }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const sw: ManagedDevice = {
+      id: 'sw:aruba',
+      ip: '192.168.0.2',
+      name: 'ARUBA-001359',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'Aruba 1960',
+      macs: new Set(['00:11:22:33:44:66']),
+      metrics: {
+        ports: [
+          {
+            if_index: 5,
+            port: '1/5',
+            label: 'ESXi-Oficina',
+            display: '1/5',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        bridge_mac: '00:11:22:33:44:66',
+        fdb: [
+          { mac: hvMac, bridge_port: 5, if_index: 5, status: 3 },
+          { mac: vmMac1, bridge_port: 5, if_index: 5, status: 3 },
+          { mac: vmMac2, bridge_port: 5, if_index: 5, status: 3 }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-hv-promote-unit-test-1234',
+      LAN_CIDRS: '192.168.0.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const hostSnmpStats = new Map<string, Record<string, unknown>>([
+      [
+        '192.168.0.221',
+        {
+          cpu_pct: 20,
+          mem_used_pct: 53,
+          storage: [{ name: 'vmfs1', total_gb: 1000, free_gb: 500, used_pct: 50 }]
+        }
+      ]
+    ]);
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([
+        [router.id, router],
+        [sw.id, sw]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => 'Broadcom' } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      hostSnmpStats,
+      dhcpLeases: new Map(),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+
+    expect(res.payload.nodes.find((n) => n.type === 'hub')).toBeUndefined();
+    const hv = res.payload.nodes.find((n) => n.id === `host:${hvMac}`);
+    expect(hv?.is_hypervisor).toBe(true);
+    expect(hv?.uplink_port).toBe('1/5');
+
+    const hvLink = res.payload.links.find((l) => l.target === `host:${hvMac}`);
+    expect(hvLink?.source).toBe(sw.id);
+    expect(hvLink?.label).toBe('1/5');
+
+    const vm1 = res.payload.nodes.find((n) => n.id === `host:${vmMac1}`);
+    const vm1Link = res.payload.links.find((l) => l.target === `host:${vmMac1}`);
+    expect(vm1Link?.source).toBe(`host:${hvMac}`);
+    expect(vm1?.hypervisor_id).toBe(`host:${hvMac}`);
+    expect(vm1?.hypervisor_name).toBe(hv?.name);
+    expect(vm1?.uplink_port).toBe('1/5');
+
+    // Collapsed switch parent must still keep promoted hypervisor underneath (never as a root).
+    const layout = computeLayout(res.payload.nodes, res.payload.links, new Set(), false);
+    const swPos = layout.positions[sw.id];
+    const hvPos = layout.positions[`host:${hvMac}`];
+    expect(swPos).toBeDefined();
+    expect(hvPos).toBeDefined();
+    expect(hvPos!.y).toBeGreaterThan(swPos!.y);
+    expect(layout.hiddenHostCounts[`host:${hvMac}`]).toBe(2);
+  });
+
+  it('keeps synthetic hub when two SNMP hypervisors share the same switch port', () => {
+    const hv1 = '00:62:0B:B1:22:90';
+    const hv2 = '8C:84:74:C2:32:A0';
+    const router: ManagedDevice = {
+      id: 'router',
+      ip: '192.168.0.1',
+      name: 'ADMIN',
+      role: 'router',
+      version: '3',
+      sys_descr: 'CCR2116',
+      macs: new Set(['D0:EA:11:36:68:73']),
+      metrics: { interfaces: [] },
+      topo: {
+        router_macs: ['D0:EA:11:36:68:73'],
+        arp: [
+          { if_index: 1, ip: '192.168.0.221', mac: hv1 },
+          { if_index: 1, ip: '192.168.0.234', mac: hv2 }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const sw: ManagedDevice = {
+      id: 'sw:aruba',
+      ip: '192.168.0.2',
+      name: 'ARUBA-001359',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'Aruba 1960',
+      macs: new Set(['00:11:22:33:44:66']),
+      metrics: {
+        ports: [
+          {
+            if_index: 5,
+            port: '1/5',
+            label: 'Trunk',
+            display: '1/5',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        bridge_mac: '00:11:22:33:44:66',
+        fdb: [
+          { mac: hv1, bridge_port: 5, if_index: 5, status: 3 },
+          { mac: hv2, bridge_port: 5, if_index: 5, status: 3 }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-hv-dual-unit-test-12345',
+      LAN_CIDRS: '192.168.0.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const hostSnmpStats = new Map<string, Record<string, unknown>>([
+      ['192.168.0.221', { storage: [{ name: 'vmfs1', used_pct: 50 }] }],
+      ['192.168.0.234', { sys_descr: 'VMware ESXi 8.0.3' }]
+    ]);
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([
+        [router.id, router],
+        [sw.id, sw]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => 'Broadcom' } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      hostSnmpStats,
+      dhcpLeases: new Map(),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+    expect(res.payload.nodes.find((n) => n.type === 'hub')).toBeDefined();
+  });
+
+  it('promotes a single SNMP hypervisor attached directly to a router FDB access port', () => {
+    const hvMac = 'AC:16:2D:8A:F3:61';
+    const vm1 = '00:50:56:86:A1:27';
+    const vm2 = '00:50:56:86:A1:28';
+    const vm3 = '00:50:56:86:A1:29';
+    const router: ManagedDevice = {
+      id: 'router:ofi',
+      ip: '192.168.0.1',
+      name: 'OFI-CEVT-001361',
+      role: 'router',
+      version: '3',
+      sys_descr: 'CCR2116',
+      macs: new Set(['D0:EA:11:36:68:73']),
+      metrics: {
+        interfaces: [
+          {
+            if_index: 16,
+            name: 'ether8',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0,
+            rx_mbps: null,
+            tx_mbps: null
+          }
+        ]
+      },
+      topo: {
+        router_macs: ['D0:EA:11:36:68:73'],
+        arp: [
+          { if_index: 16, ip: '192.168.0.176', mac: hvMac },
+          { if_index: 16, ip: '192.168.0.178', mac: vm1 },
+          { if_index: 16, ip: '192.168.0.179', mac: vm2 },
+          { if_index: 16, ip: '192.168.0.5', mac: vm3 }
+        ],
+        fdb: [
+          { mac: hvMac, bridge_port: 8, if_index: 16, status: 3 },
+          { mac: vm1, bridge_port: 8, if_index: 16, status: 3 },
+          { mac: vm2, bridge_port: 8, if_index: 16, status: 3 },
+          { mac: vm3, bridge_port: 8, if_index: 16, status: 3 }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-router-fdb-hv-test-1234',
+      LAN_CIDRS: '192.168.0.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const hostSnmpStats = new Map<string, Record<string, unknown>>([
+      [
+        '192.168.0.176',
+        {
+          cpu_pct: 5,
+          mem_used_pct: 18,
+          storage: [{ name: 'vmfs1', total_gb: 500, free_gb: 250, used_pct: 50 }]
+        }
+      ]
+    ]);
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([[router.id, router]]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => 'VMware' } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      hostSnmpStats,
+      dhcpLeases: new Map(),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+
+    expect(res.payload.nodes.find((n) => n.type === 'hub')).toBeUndefined();
+    const hv = res.payload.nodes.find((n) => n.id === `host:${hvMac}`);
+    expect(hv?.is_hypervisor).toBe(true);
+    expect(hv?.uplink_port).toBe('Ether 8');
+
+    const hvLink = res.payload.links.find((l) => l.target === `host:${hvMac}`);
+    expect(hvLink?.source).toBe(router.id);
+    expect(hvLink?.label).toBe('ether8');
+
+    for (const vmMac of [vm1, vm2, vm3]) {
+      const vmNode = res.payload.nodes.find((n) => n.id === `host:${vmMac}`);
+      const vmLink = res.payload.links.find((l) => l.target === `host:${vmMac}`);
+      expect(vmLink?.source).toBe(`host:${hvMac}`);
+      expect(vmNode?.hypervisor_id).toBe(`host:${hvMac}`);
+      expect(vmNode?.hypervisor_name).toBe(hv?.name);
+      expect(vmNode?.uplink_port).toBe('Ether 8');
+    }
+  });
+
+  it('prefers switch access ports over router FDB access ports when both see a MAC', () => {
+    const leafMac = 'AA:BB:CC:11:22:33';
+    const router: ManagedDevice = {
+      id: 'router:ofi',
+      ip: '192.168.0.1',
+      name: 'OFI-CEVT-001361',
+      role: 'router',
+      version: '3',
+      sys_descr: 'CCR2116',
+      macs: new Set(['D0:EA:11:36:68:73']),
+      metrics: {
+        interfaces: [
+          {
+            if_index: 16,
+            name: 'ether8',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0,
+            rx_mbps: null,
+            tx_mbps: null
+          }
+        ]
+      },
+      topo: {
+        router_macs: ['D0:EA:11:36:68:73'],
+        arp: [{ if_index: 16, ip: '192.168.0.50', mac: leafMac }],
+        fdb: [{ mac: leafMac, bridge_port: 8, if_index: 16, status: 3 }]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const sw: ManagedDevice = {
+      id: 'sw:aruba',
+      ip: '192.168.0.2',
+      name: 'ARUBA-001359',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'Aruba 1960',
+      macs: new Set(['00:11:22:33:44:66']),
+      metrics: {
+        ports: [
+          {
+            if_index: 3,
+            port: '1/3',
+            label: '1/3',
+            display: '1/3',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        bridge_mac: '00:11:22:33:44:66',
+        fdb: [{ mac: leafMac, bridge_port: 3, if_index: 3, status: 3 }]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-sw-over-router-fdb-1234',
+      LAN_CIDRS: '192.168.0.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([
+        [router.id, router],
+        [sw.id, sw]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => 'TestVendor' } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      hostSnmpStats: new Map(),
+      dhcpLeases: new Map(),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+
+    const link = res.payload.links.find((l) => l.target === `host:${leafMac}`);
+    expect(link?.source).toBe(sw.id);
+    expect(link?.label).toBe('1/3');
+  });
+
+  it('removes orphaned links targeting deduplicated secondary hypervisor ARP nodes', () => {
+    const hvMac1 = '00:62:0B:B1:22:90';
+    const hvMac2 = '00:62:0B:B1:22:91';
+    const vmMac = '00:50:56:AA:10:01';
+    const router: ManagedDevice = {
+      id: 'router',
+      ip: '192.168.0.1',
+      name: 'ADMIN',
+      role: 'router',
+      version: '3',
+      sys_descr: 'CCR2116',
+      macs: new Set(['D0:EA:11:36:68:73']),
+      metrics: { interfaces: [] },
+      topo: {
+        router_macs: ['D0:EA:11:36:68:73'],
+        arp: [
+          { if_index: 1, ip: '192.168.0.221', mac: hvMac1 },
+          { if_index: 1, ip: '192.168.0.221', mac: hvMac2 },
+          { if_index: 1, ip: '192.168.0.222', mac: vmMac }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const sw: ManagedDevice = {
+      id: 'sw:aruba',
+      ip: '192.168.0.2',
+      name: 'ARUBA-001359',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'Aruba 1960',
+      macs: new Set(['00:11:22:33:44:66']),
+      metrics: {
+        ports: [
+          {
+            if_index: 5,
+            port: '1/5',
+            label: '1/5',
+            display: '1/5',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        bridge_mac: '00:11:22:33:44:66',
+        fdb: [
+          { mac: hvMac1, bridge_port: 5, if_index: 5, status: 3 },
+          { mac: vmMac, bridge_port: 5, if_index: 5, status: 3 }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-hv-dedup-orphan-link-123',
+      LAN_CIDRS: '192.168.0.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const hostSnmpStats = new Map<string, Record<string, unknown>>([
+      ['192.168.0.221', { storage: [{ name: 'vmfs1', used_pct: 50 }] }]
+    ]);
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([
+        [router.id, router],
+        [sw.id, sw]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => 'Broadcom' } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      hostSnmpStats,
+      dhcpLeases: new Map([
+        [
+          hvMac1,
+          {
+            ip: '192.168.0.221',
+            mac: hvMac1,
+            hostname: null,
+            comment: 'ESXi Oficina',
+            source: 'router_arp',
+            status: 'bound'
+          }
+        ],
+        [
+          hvMac2,
+          {
+            ip: '192.168.0.221',
+            mac: hvMac2,
+            hostname: null,
+            comment: 'CEVT-001034',
+            source: 'router_arp',
+            status: 'bound'
+          }
+        ]
+      ]),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+
+    expect(res.payload.nodes.find((n) => n.id === `arp:${hvMac2}`)).toBeUndefined();
+    expect(res.payload.links.find((l) => l.target === `arp:${hvMac2}`)).toBeUndefined();
+    const hv = res.payload.nodes.find((n) => n.id === `host:${hvMac1}`);
+    expect(hv?.name).toBe('ESXi Oficina · CEVT-001034');
+    expect(hv?.alias).toBe('ESXi Oficina · CEVT-001034');
+  });
+
+  it('skips WAN interfaces when scanning router FDB access ports', () => {
+    const wanMac1 = 'C0:E3:FB:E7:76:7E';
+    const wanMac2 = '2C:C8:1B:C5:D6:05';
+    const router: ManagedDevice = {
+      id: 'router:ofi',
+      ip: '192.168.0.1',
+      name: 'OFI-CEVT-001361',
+      role: 'router',
+      version: '3',
+      sys_descr: 'CCR2116',
+      macs: new Set(['D0:EA:11:36:68:73']),
+      metrics: {
+        interfaces: [
+          {
+            if_index: 1,
+            name: 'SFP-1-WAN',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0,
+            rx_mbps: null,
+            tx_mbps: null
+          }
+        ]
+      },
+      topo: {
+        router_macs: ['D0:EA:11:36:68:73'],
+        default_wan_if_indices: [1],
+        arp: [
+          { if_index: 1, ip: '181.98.22.145', mac: wanMac1 },
+          { if_index: 1, ip: '192.168.0.99', mac: wanMac2 }
+        ],
+        fdb: [
+          { mac: wanMac1, bridge_port: 1, if_index: 1, status: 3 },
+          { mac: wanMac2, bridge_port: 1, if_index: 1, status: 3 }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-skip-wan-fdb-test-1234',
+      LAN_CIDRS: '192.168.0.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([[router.id, router]]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => 'Routerboard' } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      hostSnmpStats: new Map(),
+      dhcpLeases: new Map(),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+
+    expect(res.payload.nodes.find((n) => n.id === `hub:${router.id}:if1`)).toBeUndefined();
+    expect(res.payload.nodes.find((n) => n.id === `host:${wanMac1}`)).toBeUndefined();
+    expect(res.payload.nodes.find((n) => n.id === `host:${wanMac2}`)).toBeUndefined();
+  });
+
+  it('promotes a hypervisor whose IP is known only from dhcpLeases (missing from SNMP ARP)', () => {
+    const hvMac = 'AC:16:2D:8A:F3:61';
+    const vmMac = '00:50:56:86:A1:27';
+    const router: ManagedDevice = {
+      id: 'router:ofi',
+      ip: '192.168.0.1',
+      name: 'OFI-CEVT-001361',
+      role: 'router',
+      version: '3',
+      sys_descr: 'CCR2116',
+      macs: new Set(['D0:EA:11:36:68:73']),
+      metrics: {
+        interfaces: [
+          {
+            if_index: 16,
+            name: 'ETHER-10-LAN',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0,
+            rx_mbps: null,
+            tx_mbps: null
+          }
+        ]
+      },
+      topo: {
+        router_macs: ['D0:EA:11:36:68:73'],
+        arp: [{ if_index: 16, ip: '192.168.0.178', mac: vmMac }],
+        fdb: [
+          { mac: hvMac, bridge_port: 8, if_index: 16, status: 3 },
+          { mac: vmMac, bridge_port: 8, if_index: 16, status: 3 }
+        ]
+      },
+      last_ok_ts: 1700000000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-hv-lease-only-ip-1234',
+      LAN_CIDRS: '192.168.0.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([[router.id, router]]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => 'Hewlett Packard' } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      hostSnmpStats: new Map([
+        [
+          '192.168.0.176',
+          {
+            cpu_pct: 3.5,
+            mem_used_pct: 79.1,
+            storage: [{ name: '/vmfs/volumes/ds1', used_pct: 50 }]
+          }
+        ]
+      ]),
+      dhcpLeases: new Map([
+        [
+          hvMac,
+          {
+            ip: '192.168.0.176',
+            mac: hvMac,
+            hostname: 'esxi-host-lab.local',
+            comment: 'ESXi Lab',
+            source: 'router_arp',
+            status: 'bound'
+          }
+        ]
+      ]),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+
+    expect(res.payload.nodes.find((n) => n.type === 'hub')).toBeUndefined();
+    const hv = res.payload.nodes.find((n) => n.id === `host:${hvMac}`);
+    expect(hv?.is_hypervisor).toBe(true);
+    expect(hv?.uplink_port).toBe('Ether 10');
+    const vmLink = res.payload.links.find((l) => l.target === `host:${vmMac}`);
+    expect(vmLink?.source).toBe(`host:${hvMac}`);
   });
 });

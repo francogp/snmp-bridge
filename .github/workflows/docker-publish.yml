@@ -2,8 +2,6 @@ name: Build and Publish Docker Image
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -27,6 +25,18 @@ jobs:
           git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}" || { echo "HEAD moved; newer run will build it"; exit 1; }
+
+      - name: Verify tag is on main branch
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          STATUS="$(curl -sf -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...main" | jq -r '.status // ""')"
+          echo "Compare ${GITHUB_SHA}...main status: ${STATUS}"
+          if [ "${STATUS}" != "ahead" ] && [ "${STATUS}" != "identical" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} (${GITHUB_SHA}) is not on main branch (status=${STATUS}). Only tags on main may publish Docker images."
+            exit 1
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -72,7 +82,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest
             type=semver,pattern={{version}}
             type=sha,prefix=sha-
 

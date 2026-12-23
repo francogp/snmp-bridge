@@ -34,7 +34,11 @@ ARG APP_UID=1000
 ARG APP_GID=1000
 
 RUN --mount=type=cache,target=/etc/apk/cache,sharing=locked \
-    apk add net-snmp-tools
+    apk update \
+ && apk upgrade \
+ && apk add net-snmp-tools \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 ENV MIBS="" \
     NODE_ENV=production

@@ -18,11 +18,13 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - **Router child port pills**: `drawLinkLabel()` in `rendererLinks.ts` must render port/rate pills for `tgtType === 'router'` alongside `tgtType === 'switch'`.
 - **SVG, tooltip & layout performance**: Avoid per-card `<defs><clipPath>` (use rounded-left `<path class="sb-card-stripe">`), memoize `sizeById`/`alertsById` per topology payload, cache tooltip `hostRect` via `ResizeObserver` with cancelable `rAF`, pause polling on `visibilitychange`, and compute real asymmetric `fitsBesideSingleInfra` spacing without artificial mirror padding.
 - **Bottom IP standardization & expand pill clearance**: Render IP pills/chips at the bottom of cards (excluding `wan` and `camera`) via `nodeIpChips.ts`, and anchor expand pills (`+N hosts` / `− hosts`) strictly below `h / 2` so they never overlap bottom IP chips.
+- **Left icon stripe & VM card line invariant**: Preserve the full-height `path.sb-card-stripe` Font Awesome device-icon stripe on every node card, render `Host:`/`Puerto:` via the shared `vmHostLine()` helper in both `gaugeSubtitle()` and `cardLine()` (before the `'ARP'` fallback), and keep `MULTI_IP_SIDE_MARGIN = 22` aligned with `GAUGE_PAD_X * 2`.
 
 ## Key Files
 
 - [alertsPanel.ts](alertsPanel.ts) — Collapsible right-hand active alerts sidebar with persisted severity and category filters.
 - [detailFields.ts](detailFields.ts) — Pure node detail field builders for tooltips and the detail drawer.
+- [detailHypervisorEditor.ts](detailHypervisorEditor.ts) — Inline hypervisor host and VM notes editor section for the detail panel.
 - [detailPanel.ts](detailPanel.ts) — Interactive node detail drawer rendering metadata and alerts.
 - [detailTables.ts](detailTables.ts) — Detail panel table section builders for drives, cameras, ports, interfaces, and storage.
 - [deviceIcons.ts](deviceIcons.ts) — Font Awesome Free Solid v6 inline SVG catalog, XSS-safe DOM builder, WCAG contrast helper, and `resolveDeviceKind()` heuristics.
@@ -31,9 +33,11 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [index.ts](index.ts) — Standalone browser entrypoint wiring API polling and UI controls.
 - [layout.ts](layout.ts) — Deterministic hierarchical topology node layout calculator.
 - [layoutAnchors.ts](layoutAnchors.ts) — WAN uplink and external/public host anchor placement helpers.
+- [layoutSort.ts](layoutSort.ts) — Deterministic sibling ordering by physical port (`Ether < SFP / SFP+ / SFP28 < QSFP < wlan/band`), then immutable `mac` → numeric `ip` → `id`.
 - [metricThresholds.ts](metricThresholds.ts) — Shared metric thresholds, severity colors, and fan evaluation helpers.
 - [nodeAlerts.ts](nodeAlerts.ts) — Threshold-based alert evaluation for topology nodes.
-- [nodeGeometry.ts](nodeGeometry.ts) — Node bounding box sizing and semantic border color helpers.
+- [nodeColors.ts](nodeColors.ts) — Semantic border and accent color mapping for topology node cards.
+- [nodeGeometry.ts](nodeGeometry.ts) — Node bounding box sizing helpers.
 - [nodeIpChips.ts](nodeIpChips.ts) — Bottom IP chip layout calculations shared between `nodeGeometry` and `rendererCards`.
 - [nodeTitle.ts](nodeTitle.ts) — Node title resolution and line-wrapping helpers for SVG topology cards.
 - [plugin.ts](plugin.ts) — Embeddable plugin entrypoint exported via `snmp-bridge/plugin`.

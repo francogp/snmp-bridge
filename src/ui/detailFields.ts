@@ -5,6 +5,7 @@ import { cleanDiskName, fmtGb, fullestDisk } from '../shared/diskFormat.ts';
 import { fmtUptime } from '../shared/format.ts';
 import { normName } from '../shared/normalize.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import { VM_VENDOR_LABELS } from '../shared/vmVendor.ts';
 import { getNodeAlerts } from './nodeAlerts.ts';
 
 const HDD_WARN_TEMP = 48;
@@ -70,6 +71,25 @@ function pushIdentityFields(node: TopologyNode, push: FieldPusher): void {
   push('Fuente', node.source);
   if (node.model) push('Modelo', node.model);
   if (node.firmware_version) push('Firmware', node.firmware_version);
+}
+
+function pushVirtualizationFields(
+  node: TopologyNode,
+  linkInfo: TopologyLink | undefined,
+  push: FieldPusher
+): void {
+  const hasVmVendor = Boolean(node.vm_nic_vendor && node.vm_nic_vendor !== 'unknown');
+  const uplinkPort = node.uplink_port ?? linkInfo?.label ?? null;
+  if (!hasVmVendor && !node.hypervisor_name && !node.vm_notes) return;
+  if (node.vm_nic_vendor && node.vm_nic_vendor !== 'unknown') {
+    push('Virtualización', VM_VENDOR_LABELS[node.vm_nic_vendor], true);
+  }
+  if (node.hypervisor_name) push('Hipervisor / Host', node.hypervisor_name, true);
+  if (uplinkPort) push('Puerto físico', uplinkPort, true);
+  if (node.all_ips && node.all_ips.length > 1 && uplinkPort) {
+    push('Múltiples IPs', `Comparten mismo puerto físico (${uplinkPort})`);
+  }
+  if (node.vm_notes) push('Notas VM', node.vm_notes);
 }
 
 function pushLinkAndWifiFields(
@@ -210,6 +230,7 @@ export function buildNodeFields(node: TopologyNode, linkInfo?: TopologyLink): No
     fields.push({ k, v: String(v), critical });
   };
   pushIdentityFields(node, push);
+  pushVirtualizationFields(node, linkInfo, push);
   pushLinkAndWifiFields(node, linkInfo, push);
   pushMetricFields(node, push);
   const alerts = getNodeAlerts(node);

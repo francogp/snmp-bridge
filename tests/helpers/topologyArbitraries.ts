@@ -137,6 +137,7 @@ export function makeDbOverride(
     display_name: null,
     node_kind: null,
     icon_kind: null,
+    hypervisor_name: null,
     critical: false,
     ignore_alerts: false,
     notes: null,

@@ -3,6 +3,7 @@
  */
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import type { NodePosition } from './layout.ts';
+import { compareStableNodeIdentity } from './layoutSort.ts';
 import { nodeSize } from './nodeGeometry.ts';
 
 const DOUBLE = 2;
@@ -67,7 +68,7 @@ export function placePublicHosts(
     const pp = positions.get(pid);
     const parentNode = nodeById.get(pid);
     if (!pp || !parentNode || !pubList.length) continue;
-    const sortedPub = [...pubList].sort((a, b) => a.name.localeCompare(b.name));
+    const sortedPub = [...pubList].sort(compareStableNodeIdentity);
     const pSize = nodeSize(parentNode);
     const topY = pp.y - pSize.h / DOUBLE;
     // Clear BOTH the parent router right edge AND the rightmost WAN node edge dynamically

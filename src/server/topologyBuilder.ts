@@ -3,6 +3,7 @@
  */
 import { createHash } from 'node:crypto';
 
+import { shortPortLabel } from '../shared/format.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type {
   DiscoveryProgress,
@@ -132,13 +133,39 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     depthMap,
     defaultParentId: routers[0]?.id
   };
-  appendRouterNodes(routers, parentMap, pushNode, links);
+  appendRouterNodes(routers, parentMap, ctx, pushNode, links);
   appendSwitchNodes(switches, parentMap, depthMap, managedMacs, ctx, placedMacs, pushNode, links);
   appendNvrNodes(input, nvrLinkCtx, lanArpByIp, placedMacs, pushNode, links);
   appendWifiNodes(input, wifiLinkCtx, lanArpByIp, placedMacs, nodes, pushNode, links);
   appendArpFallbackHosts(routers, ctx, placedMacs, pushNode, links);
   appendRetainedCriticalNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);
   appendRetainedOfflineNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);
+
+  // Enrich nodes with resolved physical uplink_port (and hypervisor parent from virtual_host hubs).
+  const nodeById = new Map<string, TopologyNode>(nodes.map((n) => [n.id, n]));
+  const linkByTarget = new Map<string, TopologyLink>();
+  for (const l of links) {
+    if (!linkByTarget.has(l.target)) linkByTarget.set(l.target, l);
+  }
+  const enrichedNodes = nodes.map((n) => {
+    const incoming = linkByTarget.get(n.id);
+    if (!incoming) return n;
+    const parent = nodeById.get(incoming.source);
+    const parentIncoming = parent ? linkByTarget.get(parent.id) : undefined;
+    const isParentVirtualHost = parent?.type === 'hub' && parent.hub_kind === 'virtual_host';
+    const rawPort =
+      incoming.label?.trim() || (isParentVirtualHost ? parentIncoming?.label?.trim() : '');
+    const uplinkPort = rawPort ? shortPortLabel(rawPort) : undefined;
+    const hvId = isParentVirtualHost && !n.hypervisor_id ? parent.id : undefined;
+    const hvName = isParentVirtualHost && !n.hypervisor_name ? parent.name : undefined;
+    if (!uplinkPort && !hvId && !hvName) return n;
+    return {
+      ...n,
+      ...(uplinkPort ? { uplink_port: uplinkPort } : {}),
+      ...(hvId ? { hypervisor_id: hvId } : {}),
+      ...(hvName ? { hypervisor_name: hvName } : {})
+    };
+  });
 
   const rOnline = routers.filter(
     (r) => r.last_ok_ts !== null && r.miss_count < MAX_STALE_MISSES
@@ -148,7 +175,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   ).length;
 
   const payload: TopologyPayload = {
-    nodes,
+    nodes: enrichedNodes,
     links,
     collectors: {
       router: { online: rOnline > 0, online_count: rOnline, total_count: routers.length },

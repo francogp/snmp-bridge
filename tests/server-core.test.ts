@@ -15,17 +15,12 @@ import {
 import { MetricsDB } from '../src/server/db.ts';
 import { isPublicIp } from '../src/server/ipUtils.ts';
 import { computeRate, msUntilNextCleanupHour, negBackoffSec } from '../src/server/pollerUtils.ts';
+import { parseLldpRemRows, parseSimpleQueues } from '../src/server/snmpNeighborParsers.ts';
 import { OID_HR_STORAGE_FIXED_DISK, OID_HR_STORAGE_RAM } from '../src/server/snmpOids.ts';
-import {
-  classifyDeviceCapabilities,
-  formatSwitchPortName,
-  parseLldpRemRows,
-  parseSimpleQueues,
-  parseSizeKb,
-  parseTimeticksSec,
-  splitKv
-} from '../src/server/snmpParsers.ts';
+import { classifyDeviceCapabilities, formatSwitchPortName } from '../src/server/snmpPortFormat.ts';
+import { parseSizeKb, parseTimeticksSec } from '../src/server/snmpScalarParsers.ts';
 import { parseHrStorage } from '../src/server/snmpStorageParsers.ts';
+import { splitKv } from '../src/server/snmpTableParsers.ts';
 import { inferMultiDeviceTree } from '../src/server/topologyBuilder.ts';
 
 const tempDirs: string[] = [];

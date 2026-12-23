@@ -10,6 +10,7 @@ import type {
   TopologyNode,
   WifiBand
 } from '../shared/types.ts';
+import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import { isPublicIp } from './ipUtils.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import { classificationToJson, classifyMultiMacPort } from './portClassifier.ts';
@@ -176,6 +177,41 @@ function resolveDevicePortLink(
   return { source: linkCtx.defaultParentId, label: undefined };
 }
 
+function resolveCanonicalNodeName(opts: {
+  readonly id: string;
+  readonly customName?: string | null;
+  readonly lease?: { readonly comment?: string | null; readonly hostname?: string | null } | null;
+  readonly parentTag?: string | null;
+  readonly deviceName?: string | null;
+  readonly ip?: string | null;
+  readonly mac?: string | null;
+}): string {
+  return (
+    firstNonEmpty(
+      opts.customName,
+      opts.lease?.comment,
+      opts.lease?.hostname,
+      opts.parentTag,
+      opts.deviceName,
+      opts.ip,
+      opts.mac
+    ) ?? opts.id
+  );
+}
+
+function findLeaseForDevice(
+  dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>,
+  macs: Iterable<string>
+): DhcpLeaseEntry | undefined {
+  for (const raw of macs) {
+    const m = normalizeMac(raw);
+    if (!m) continue;
+    const hit = dhcpLeases.get(m);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 function buildHostNode(
   ctx: HostBuildCtx,
   opts: {
@@ -195,20 +231,19 @@ function buildHostNode(
   const realNm = firstNonEmpty(linuxHostname(opts.stats), lease?.hostname);
   const aliasNm = firstNonEmpty(lease?.comment);
   const customNm = firstNonEmpty(ov?.display_name);
-  // Priority: 0 manual override > 1 router (comment/hostname) > 2 switch port label > 3 device > 4 IP > 5 MAC
-  const primaryName =
-    firstNonEmpty(
-      customNm,
-      aliasNm,
-      lease?.hostname,
-      opts.parentTag,
-      linuxHostname(opts.stats),
-      opts.ip,
-      opts.mac
-    ) ?? opts.id;
+  const resolvedIp = opts.ip ?? lease?.ip ?? null;
+  const primaryName = resolveCanonicalNodeName({
+    id: opts.id,
+    customName: customNm,
+    lease,
+    parentTag: opts.parentTag,
+    deviceName: linuxHostname(opts.stats),
+    ip: resolvedIp,
+    mac: opts.mac
+  });
   const rawTemp = numOrNull(opts.stats.temp_c);
   const cleanTemp = rawTemp !== null && rawTemp > 0 ? rawTemp : null;
-  const isPub = isPublicIp(opts.ip);
+  const isPub = isPublicIp(resolvedIp);
   const storage = Array.isArray(opts.stats.storage)
     ? (opts.stats.storage as TopologyNode['storage'])
     : undefined;
@@ -216,12 +251,13 @@ function buildHostNode(
     id: opts.id,
     name: primaryName,
     type: 'host',
-    ip: opts.ip,
+    ip: resolvedIp,
     all_ips: opts.allIps.length > 1 ? opts.allIps : undefined,
     mac: opts.mac,
     vendor: ctx.input.oui.lookup(opts.mac),
     status: opts.status,
     source: opts.source,
+    ...(lease?.disabled ? { arp_disabled: true } : {}),
     zone: isPub ? 'public' : undefined,
     real_name: realNm,
     custom_name: customNm,
@@ -261,15 +297,34 @@ function appendRouterWanNodes(
 export function appendRouterNodes(
   routers: readonly ManagedDevice[],
   parentMap: ReadonlyMap<string, ParentTuple>,
+  ctx: HostBuildCtx,
   pushNode: (node: TopologyNode) => void,
   links: TopologyLink[]
 ): void {
   for (const r of routers) {
     const m = r.metrics;
     const routerMac = r.macs.values().next().value ?? null;
+    const ov = ctx.input.nodeOverrides?.get(r.id);
+    const lease = findLeaseForDevice(ctx.input.dhcpLeases, r.macs);
+    const parent = parentMap.get(r.id);
+    const parentTag = parent ? firstNonEmpty(parent[2]) : null;
+    const customNm = firstNonEmpty(ov?.display_name);
+    const primaryName = resolveCanonicalNodeName({
+      id: r.id,
+      customName: customNm,
+      lease,
+      parentTag,
+      deviceName: r.name,
+      ip: r.ip,
+      mac: routerMac
+    });
     pushNode({
       id: r.id,
-      name: r.name,
+      name: primaryName,
+      real_name: r.name,
+      custom_name: customNm,
+      alias: firstNonEmpty(lease?.comment),
+      ...(lease?.disabled ? { arp_disabled: true } : {}),
       type: 'router',
       ip: r.ip,
       ...(routerMac ? { mac: routerMac } : {}),
@@ -283,7 +338,6 @@ export function appendRouterNodes(
       storage: m?.storage as TopologyNode['storage'],
       ...(m?.queues?.length ? { queues: m.queues } : {})
     });
-    const parent = parentMap.get(r.id);
     if (parent) {
       const linkLabel = firstNonEmpty(parent[1], parent[2]);
       links.push({
@@ -392,11 +446,27 @@ export function appendSwitchNodes(
   for (const sw of switches) {
     const ports = sw.metrics?.ports ?? [];
     const swOv = ctx.input.nodeOverrides?.get(sw.id);
+    const swMacs = sw.topo?.bridge_mac ? [sw.topo.bridge_mac, ...sw.macs] : sw.macs;
+    const lease = findLeaseForDevice(ctx.input.dhcpLeases, swMacs);
+    const parent = parentMap.get(sw.id);
+    const parentTag = parent ? firstNonEmpty(parent[2]) : null;
+    const customNm = firstNonEmpty(swOv?.display_name);
+    const primaryName = resolveCanonicalNodeName({
+      id: sw.id,
+      customName: customNm,
+      lease,
+      parentTag,
+      deviceName: sw.name,
+      ip: sw.ip,
+      mac: sw.topo?.bridge_mac ?? null
+    });
     pushNode({
       id: sw.id,
-      name: swOv?.display_name ?? sw.name,
+      name: primaryName,
       real_name: sw.name,
-      custom_name: swOv?.display_name ?? null,
+      custom_name: customNm,
+      alias: firstNonEmpty(lease?.comment),
+      ...(lease?.disabled ? { arp_disabled: true } : {}),
       type: 'switch',
       ip: sw.ip,
       mac: sw.topo?.bridge_mac ?? null,
@@ -410,7 +480,6 @@ export function appendSwitchNodes(
       source: `snmpv${sw.version}`,
       details: { ports }
     });
-    const parent = parentMap.get(sw.id);
     if (parent) {
       const linkLabel = firstNonEmpty(parent[1], parent[2]);
       links.push({
@@ -580,9 +649,24 @@ export function appendWifiNodes(
 
   const apStatus = input.wifiData.stale ? 'stale' : 'up';
   for (const { ap, apMac, apId } of resolvedAps) {
+    const apOv = input.nodeOverrides?.get(apId);
+    const apLease = apMac ? input.dhcpLeases.get(apMac) : undefined;
+    const apRealName = firstNonEmpty(ap.name, ap.model);
+    const apCustomName = firstNonEmpty(apOv?.display_name);
     pushNode({
       id: apId,
-      name: firstNonEmpty(ap.name, ap.model, ap.ip, apMac) ?? apId,
+      name: resolveCanonicalNodeName({
+        id: apId,
+        customName: apCustomName,
+        lease: apLease,
+        deviceName: apRealName,
+        ip: ap.ip,
+        mac: apMac
+      }),
+      real_name: apRealName,
+      custom_name: apCustomName,
+      alias: firstNonEmpty(apLease?.comment),
+      ...(apLease?.disabled ? { arp_disabled: true } : {}),
       type: 'ap',
       ip: ap.ip,
       mac: apMac,
@@ -627,11 +711,26 @@ export function appendWifiNodes(
     if (mac) placedMacs.add(mac);
     const lease = mac ? input.dhcpLeases.get(mac) : undefined;
     const clId = `wifi:${mac ?? cl.ip ?? cl.hostname ?? String(idx)}`;
+    const clOv = input.nodeOverrides?.get(clId);
+    const resolvedIp = cl.ip ?? lease?.ip ?? null;
+    const clCustomName = firstNonEmpty(clOv?.display_name);
+    const clRealName = firstNonEmpty(cl.hostname, lease?.hostname);
     pushNode({
       id: clId,
-      name: firstNonEmpty(lease?.comment, lease?.hostname, cl.hostname, cl.ip, mac) ?? clId,
+      name: resolveCanonicalNodeName({
+        id: clId,
+        customName: clCustomName,
+        lease,
+        deviceName: cl.hostname,
+        ip: resolvedIp,
+        mac
+      }),
+      real_name: clRealName,
+      custom_name: clCustomName,
+      alias: firstNonEmpty(lease?.comment),
+      ...(lease?.disabled ? { arp_disabled: true } : {}),
       type: 'wifi_client',
-      ip: cl.ip ?? lease?.ip ?? null,
+      ip: resolvedIp,
       mac,
       status: 'up',
       band: cl.band,

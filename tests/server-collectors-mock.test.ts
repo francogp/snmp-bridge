@@ -84,14 +84,94 @@ describe('server/dhcpClient collectDhcpLeases', () => {
       ROUTER_REST_PASS: 'pass'
     });
 
-    const leases = await collectDhcpLeases(settings);
+    const target = settings.routerRestTargets[0];
+    expect(target).toBeDefined();
+    if (!target) return;
+
+    const leases = await collectDhcpLeases(target);
     expect(leases.get('AA:BB:CC:DD:EE:01')?.hostname).toBe('nas');
 
     mode = 'err';
-    await expect(collectDhcpLeases(settings)).rejects.toThrow('HTTP 500');
+    await expect(collectDhcpLeases(target)).rejects.toThrow('HTTP 500');
 
     mode = 'bad-json';
-    await expect(collectDhcpLeases(settings)).rejects.toThrow('non-array');
+    await expect(collectDhcpLeases(target)).rejects.toThrow('non-array');
+  });
+
+  it('parses multiple ROUTER_REST_URL targets with optional per-router credentials', () => {
+    const settings = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'true',
+      ROUTER_REST_URL: 'https://192.168.0.1:8443, https://192.168.1.1:8443',
+      ROUTER_REST_USER: 'shared-user',
+      ROUTER_REST_PASS: 'shared-pass',
+      ROUTER_REST_CREDENTIALS: JSON.stringify({
+        'https://192.168.1.1:8443': {
+          user: 'r2-user',
+          pass: 'r2-pass',
+          verifyTls: true,
+          timeoutSec: 12
+        }
+      })
+    });
+    expect(settings.routerRestTargets).toHaveLength(2);
+    expect(settings.routerRestTargets[0]).toMatchObject({
+      url: 'https://192.168.0.1:8443',
+      hostname: '192.168.0.1',
+      user: 'shared-user',
+      pass: 'shared-pass',
+      verifyTls: false
+    });
+    expect(settings.routerRestTargets[1]).toMatchObject({
+      url: 'https://192.168.1.1:8443',
+      hostname: '192.168.1.1',
+      user: 'r2-user',
+      pass: 'r2-pass',
+      verifyTls: true,
+      timeoutSec: 12
+    });
+  });
+
+  it('fails loudly on invalid ROUTER_REST_URL or invalid ROUTER_REST_CREDENTIALS JSON', () => {
+    expect(() =>
+      loadSettings({
+        BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+        ROUTER_ENABLED: 'false',
+        SWITCH_ENABLED: 'false',
+        ROUTER_REST_ENABLED: 'true',
+        ROUTER_REST_URL: 'not-a-valid-url',
+        ROUTER_REST_USER: 'u',
+        ROUTER_REST_PASS: 'p'
+      })
+    ).toThrow('Invalid ROUTER_REST_URL');
+
+    expect(() =>
+      loadSettings({
+        BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+        ROUTER_ENABLED: 'false',
+        SWITCH_ENABLED: 'false',
+        ROUTER_REST_ENABLED: 'true',
+        ROUTER_REST_URL: 'https://192.168.0.1:8443',
+        ROUTER_REST_CREDENTIALS: '{broken-json'
+      })
+    ).toThrow('ROUTER_REST_CREDENTIALS');
+
+    expect(() =>
+      loadSettings({
+        BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+        ROUTER_ENABLED: 'false',
+        SWITCH_ENABLED: 'false',
+        ROUTER_REST_ENABLED: 'true',
+        ROUTER_REST_URL: 'https://192.168.0.1:8443',
+        ROUTER_REST_USER: 'u',
+        ROUTER_REST_PASS: 'p',
+        ROUTER_REST_CREDENTIALS: JSON.stringify({
+          'https://192.168.0.1:8443': { timeoutSec: 0 }
+        })
+      })
+    ).toThrow('Invalid ROUTER_REST_CREDENTIALS timeoutSec');
   });
 });
 

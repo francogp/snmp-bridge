@@ -4,7 +4,11 @@ import { loadSettings } from '../src/server/config.ts';
 import { parseDhcpLeases } from '../src/server/dhcpClient.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../src/server/portClassifier.ts';
-import { mergeRouterNameEntries, parseArpComments } from '../src/server/routerArpComments.ts';
+import {
+  mergeMultiRouterNameEntries,
+  mergeRouterNameEntries,
+  parseArpComments
+} from '../src/server/routerArpComments.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 
 function makeSwitch(mac: string, portLabel: string): ManagedDevice {
@@ -59,7 +63,7 @@ function makeRouter(mac: string, ip: string): ManagedDevice {
 }
 
 describe('RouterOS static ARP comments and name priority', () => {
-  it('parses active static ARP comments and skips disabled, invalid, or uncommented rows', () => {
+  it('parses all four (disabled, invalid) combinations and only marks disabled when !invalid', () => {
     const arp = parseArpComments([
       {
         address: '192.168.0.193',
@@ -69,16 +73,23 @@ describe('RouterOS static ARP comments and name priority', () => {
         invalid: 'false'
       },
       {
-        address: '192.168.0.194',
-        'mac-address': '58:DB:09:9E:4F:FF',
-        comment: 'Disabled entry',
+        address: '192.168.0.151',
+        'mac-address': '94:DD:F8:9A:63:01',
+        comment: 'Real local block',
         disabled: 'true',
         invalid: 'false'
       },
       {
-        address: '192.168.0.195',
-        'mac-address': '58:DB:09:9E:4F:00',
-        comment: 'Invalid entry',
+        address: '192.168.1.151',
+        'mac-address': '94:DD:F8:9A:63:BF',
+        comment: 'ADMIN | 0 | Cajeros | Brother HL-L6415DW | CEVT-001317',
+        disabled: 'true',
+        invalid: 'true'
+      },
+      {
+        address: '192.168.1.163',
+        'mac-address': '2C:C8:1B:54:C8:ED',
+        comment: 'DC-02 comment on wrong subnet',
         disabled: 'false',
         invalid: 'true'
       },
@@ -89,12 +100,62 @@ describe('RouterOS static ARP comments and name priority', () => {
         invalid: 'false'
       }
     ]);
-    expect(arp.size).toBe(1);
+    expect(arp.size).toBe(4);
     expect(arp.get('58:DB:09:9E:4F:FE')).toEqual({
       ip: '192.168.0.193',
       hostname: null,
       comment: 'ADMIN | 0 | Caja | TURNOS | Totem',
       status: 'arp'
+    });
+    expect(arp.get('94:DD:F8:9A:63:01')).toEqual({
+      ip: '192.168.0.151',
+      hostname: null,
+      comment: 'Real local block',
+      status: 'arp',
+      disabled: true
+    });
+    expect(arp.get('94:DD:F8:9A:63:BF')).toEqual({
+      ip: '192.168.1.151',
+      hostname: null,
+      comment: 'ADMIN | 0 | Cajeros | Brother HL-L6415DW | CEVT-001317',
+      status: 'arp',
+      invalid: true
+    });
+    expect(arp.get('2C:C8:1B:54:C8:ED')).toEqual({
+      ip: '192.168.1.163',
+      hostname: null,
+      comment: 'DC-02 comment on wrong subnet',
+      status: 'arp',
+      invalid: true
+    });
+  });
+
+  it('prefers valid entries from owning router over invalid entries from another router', () => {
+    const routerA = parseArpComments([
+      {
+        address: '192.168.1.151',
+        'mac-address': '94:DD:F8:9A:63:BF',
+        comment: 'Out-of-subnet doc comment',
+        disabled: 'true',
+        invalid: 'true'
+      }
+    ]);
+    const routerB = parseArpComments([
+      {
+        address: '192.168.1.151',
+        'mac-address': '94:DD:F8:9A:63:BF',
+        comment: 'Owning router real block',
+        disabled: 'true',
+        invalid: 'false'
+      }
+    ]);
+    const merged = mergeMultiRouterNameEntries([routerA, routerB]);
+    expect(merged.get('94:DD:F8:9A:63:BF')).toEqual({
+      ip: '192.168.1.151',
+      hostname: null,
+      comment: 'Owning router real block',
+      status: 'arp',
+      disabled: true
     });
   });
 
@@ -118,12 +179,14 @@ describe('RouterOS static ARP comments and name priority', () => {
       {
         address: '192.168.0.10',
         'mac-address': 'AA:BB:CC:DD:EE:01',
-        comment: 'ARP Comment'
+        comment: 'ARP Comment',
+        disabled: 'true'
       },
       {
         address: '192.168.0.11',
         'mac-address': 'AA:BB:CC:DD:EE:02',
-        comment: 'ARP Fill'
+        comment: 'ARP Fill',
+        disabled: 'true'
       },
       {
         address: '192.168.0.193',
@@ -133,9 +196,59 @@ describe('RouterOS static ARP comments and name priority', () => {
     ]);
     const merged = mergeRouterNameEntries(leases, arp);
     expect(merged.get('AA:BB:CC:DD:EE:01')?.comment).toBe('DHCP Comment');
+    expect(merged.get('AA:BB:CC:DD:EE:01')?.disabled).toBe(true);
     expect(merged.get('AA:BB:CC:DD:EE:02')?.comment).toBe('ARP Fill');
     expect(merged.get('AA:BB:CC:DD:EE:02')?.hostname).toBe('pc-2');
+    expect(merged.get('AA:BB:CC:DD:EE:02')?.disabled).toBe(true);
     expect(merged.get('58:DB:09:9E:4F:FE')?.comment).toBe('ADMIN | 0 | Caja | TURNOS | Totem');
+    expect(merged.get('58:DB:09:9E:4F:FE')?.disabled).toBeUndefined();
+  });
+
+  it('propagates arp_disabled and falls back to lease.ip when host is only seen in FDB', () => {
+    const mac = '94:DD:F8:9A:63:BF';
+    const router = makeRouter('AA:BB:CC:DD:EE:99', '192.168.0.99');
+    const sw = makeSwitch(mac, 'CEVT-001317');
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-arp-disabled-unit-test-1234',
+      LAN_CIDR: '192.168.0.0/24,192.168.1.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([
+        [router.id, router],
+        [sw.id, sw]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => null } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      hostSnmpStats: new Map(),
+      dhcpLeases: parseArpComments([
+        {
+          address: '192.168.1.151',
+          'mac-address': mac,
+          comment: 'ADMIN | 0 | Cajeros | Brother HL-L6415DW | CEVT-001317',
+          disabled: 'true'
+        }
+      ]),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+    const printer = res.payload.nodes.find((n) => n.id === `host:${mac}`);
+    expect(printer?.name).toBe('ADMIN | 0 | Cajeros | Brother HL-L6415DW | CEVT-001317');
+    expect(printer?.ip).toBe('192.168.1.151');
+    expect(printer?.arp_disabled).toBe(true);
   });
 
   it('applies name priority: custom > router > switch port label > device hostname > ip', () => {
@@ -168,7 +281,6 @@ describe('RouterOS static ARP comments and name priority', () => {
       nvrData: null,
       nvrLastErr: null,
       wifiData: { aps: [], clients: [], stale: false },
-      winHostData: new Map(),
       hostSnmpStats: new Map([[ip, { sys_descr: 'Linux dev-host-linux 6.1 x86_64' }]]),
       dhcpLeases: new Map(),
       nodeOverrides: new Map(),
@@ -220,6 +332,94 @@ describe('RouterOS static ARP comments and name priority', () => {
     });
     expect(withDevice.payload.nodes.find((n) => n.id === `host:${mac}`)?.name).toBe(
       'dev-host-linux'
+    );
+  });
+
+  it('applies router-first naming to router, switch, ap, and wifi_client nodes', () => {
+    const router = makeRouter('AA:BB:CC:DD:EE:99', '192.168.0.99');
+    const sw = makeSwitch('AA:BB:CC:DD:EE:88', 'TAG');
+    const settings = loadSettings({
+      SITE_NAME: 'CEVT',
+      BRIDGE_API_KEY: 'test-key-for-all-node-types-unit-test-123',
+      LAN_CIDR: '192.168.0.0/24,192.168.1.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      WIN_EXPORTER_ENABLED: 'false',
+      ROUTER_REST_ENABLED: 'false',
+      SNMP_DISCOVERY_ENABLED: 'false'
+    });
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map([
+        [router.id, router],
+        [sw.id, sw]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => null } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: {
+        aps: [
+          {
+            name: 'AP-RAW',
+            model: 'Archer BE400',
+            ip: '192.168.0.50',
+            mac: '11:22:33:44:55:66',
+            cpu_pct: null,
+            mem_used_pct: null
+          }
+        ],
+        clients: [
+          {
+            hostname: 'WIFI-RAW',
+            ip: '192.168.0.51',
+            mac: '11:22:33:44:55:77',
+            ap_mac: '11:22:33:44:55:66',
+            band: '5G',
+            rssi: -60
+          }
+        ],
+        stale: false
+      },
+      hostSnmpStats: new Map(),
+      dhcpLeases: parseArpComments([
+        {
+          address: '192.168.0.1',
+          'mac-address': 'D0:EA:11:36:68:73',
+          comment: 'RTR-FROM-ROUTER'
+        },
+        {
+          address: '192.168.1.196',
+          'mac-address': '00:11:22:33:44:55',
+          comment: 'SW-FROM-ROUTER',
+          disabled: 'true',
+          invalid: 'false'
+        },
+        {
+          address: '192.168.0.50',
+          'mac-address': '11:22:33:44:55:66',
+          comment: 'AP-FROM-ROUTER'
+        },
+        {
+          address: '192.168.0.51',
+          'mac-address': '11:22:33:44:55:77',
+          comment: 'CLIENT-FROM-ROUTER'
+        }
+      ]),
+      nodeOverrides: new Map(),
+      localArpRows: [],
+      nowTs: 1700000010
+    });
+    expect(res.payload.nodes.find((n) => n.id === 'router')?.name).toBe('RTR-FROM-ROUTER');
+    const swNode = res.payload.nodes.find((n) => n.id === sw.id);
+    expect(swNode?.name).toBe('SW-FROM-ROUTER');
+    expect(swNode?.arp_disabled).toBe(true);
+    expect(res.payload.nodes.find((n) => n.type === 'ap')?.name).toBe('AP-FROM-ROUTER');
+    expect(res.payload.nodes.find((n) => n.type === 'wifi_client')?.name).toBe(
+      'CLIENT-FROM-ROUTER'
     );
   });
 });

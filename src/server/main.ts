@@ -451,6 +451,10 @@ async function handleTopologyRequest(
     await handleSetNodeAlias(req, res, state);
     return;
   }
+  if (pathname === '/topology/node-hypervisor' && method === 'PUT') {
+    await handleSetNodeHypervisor(req, res, state);
+    return;
+  }
   if (pathname === '/topology/node-ignore-alerts' && method === 'PUT') {
     await handleSetNodeIgnoreAlerts(req, res, state);
     return;
@@ -583,6 +587,42 @@ async function handleSetNodeAlias(
     return;
   }
   sendNodeMutationResult(res, () => state.setNodeAlias(parsed.validId, normalizedAlias));
+}
+
+async function handleSetNodeHypervisor(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  const rawHv = parsed.body.hypervisor_name;
+  const rawNotes = parsed.body.notes;
+  if (
+    (rawHv !== null && rawHv !== undefined && typeof rawHv !== 'string') ||
+    (rawNotes !== null && rawNotes !== undefined && typeof rawNotes !== 'string')
+  ) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected { id: string, hypervisor_name: string | null, notes?: string | null }'
+    });
+    return;
+  }
+  let hv: string | null;
+  let notes: string | null;
+  try {
+    hv = normalizeNodeAlias(rawHv ?? null);
+    if (rawNotes === undefined) {
+      notes = state.nodeOverrides.get(parsed.validId)?.notes ?? null;
+    } else {
+      notes = normalizeNodeAlias(rawNotes);
+    }
+  } catch (err) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: err instanceof Error ? err.message : 'Invalid hypervisor metadata'
+    });
+    return;
+  }
+  sendNodeMutationResult(res, () => state.setNodeHypervisor(parsed.validId, hv, notes));
 }
 
 async function handleDeleteNode(

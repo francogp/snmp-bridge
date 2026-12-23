@@ -9,6 +9,11 @@ import {
 } from '../shared/deviceKinds.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { buildNodeFields } from './detailFields.ts';
+import {
+  appendHypervisorEditor,
+  isHypervisorEditing,
+  type SaveHypervisorHandler
+} from './detailHypervisorEditor.ts';
 import { appendDetailSections } from './detailTables.ts';
 import {
   createFaIconSvg,
@@ -39,7 +44,8 @@ export function isDetailAliasEditing(panel: HTMLElement): boolean {
     return true;
   }
   const iconMenu = panel.querySelector<HTMLElement>('.sb-dp-icon-menu');
-  return Boolean(iconMenu && !iconMenu.classList.contains('sb-hidden'));
+  if (iconMenu && !iconMenu.classList.contains('sb-hidden')) return true;
+  return isHypervisorEditing(panel);
 }
 
 function appendIdentityChips(headText: HTMLElement, node: TopologyNode): void {
@@ -577,7 +583,8 @@ export function renderDetailPanel(
   onSaveAlias?: SaveAliasHandler,
   onToggleIgnoreAlerts?: ToggleIgnoreAlertsHandler,
   onSaveIconKind?: SaveIconKindHandler,
-  onDeleteNode?: DeleteNodeHandler
+  onDeleteNode?: DeleteNodeHandler,
+  onSaveHypervisor?: SaveHypervisorHandler
 ): void {
   panelCleanups.get(panel)?.();
   panelCleanups.delete(panel);
@@ -603,6 +610,9 @@ export function renderDetailPanel(
     cleanups.push(appendAlertModeSelector(panel, node, onToggleCritical, onToggleIgnoreAlerts));
   }
   if (onSaveAlias) cleanups.push(appendAliasEditor(panel, node, onSaveAlias));
+  if (onSaveHypervisor && node.type === 'host') {
+    cleanups.push(appendHypervisorEditor(panel, node, onSaveHypervisor));
+  }
   if (onSaveIconKind) cleanups.push(appendIconKindSelector(panel, node, onSaveIconKind));
   const runCleanups = (): void => {
     for (const fn of cleanups) fn();

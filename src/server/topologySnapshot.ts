@@ -262,7 +262,9 @@ function parseDhcpLeaseEntry(value: unknown): DhcpLeaseEntry | null {
     !isNullableString(value.ip) ||
     !isNullableString(value.hostname) ||
     !isNullableString(value.comment) ||
-    typeof value.status !== 'string'
+    typeof value.status !== 'string' ||
+    (value.disabled !== undefined && typeof value.disabled !== 'boolean') ||
+    (value.invalid !== undefined && typeof value.invalid !== 'boolean')
   ) {
     return null;
   }
@@ -270,7 +272,9 @@ function parseDhcpLeaseEntry(value: unknown): DhcpLeaseEntry | null {
     ip: value.ip,
     hostname: value.hostname,
     comment: value.comment,
-    status: value.status
+    status: value.status,
+    ...(value.disabled ? { disabled: true } : {}),
+    ...(value.invalid ? { invalid: true } : {})
   };
 }
 

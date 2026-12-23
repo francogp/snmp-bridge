@@ -22,12 +22,16 @@ import {
 } from './gauges.ts';
 import type { NodePosition } from './layout.ts';
 import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
-import { nodeColor, nodeSize } from './nodeGeometry.ts';
+import { nodeColor } from './nodeColors.ts';
+import { nodeSize } from './nodeGeometry.ts';
 import {
   computeMultiIpChipLayout,
-  hasMultiIpChips,
-  ipChipRowHeight,
-  MULTI_IP_CHIP_GAP
+  IP_CHIP_BOTTOM_PAD,
+  IP_CHIP_FONT,
+  IP_CHIP_H,
+  IP_CHIP_PAD_X,
+  IP_CHIP_ROW_STEP,
+  ipChipRowHeight
 } from './nodeIpChips.ts';
 import { resolveNodeTitleText, titleLineHeight, wrapNodeTitle } from './nodeTitle.ts';
 import { svgEl, type SvgAttrKey } from './svgDom.ts';
@@ -54,7 +58,6 @@ const AURA_PAD = 5;
 const AURA_RX = 12;
 const CRIT_STROKE_W = 2.6;
 const STD_STROKE_W = 2;
-const MAC_TAIL_LEN = 8;
 const WIDE_GAUGE_TEXT_LEN = 7;
 const GAUGE_PAD_X = 11;
 const GAUGE_LBL_W = 28;
@@ -101,15 +104,17 @@ export interface NodeCardCallbacks {
   readonly signal?: AbortSignal;
 }
 
-function resolveCardIpLabel(node: TopologyNode): string | null {
-  if (hasMultiIpChips(node)) return null;
-  return node.ip ?? null;
+function vmHostLine(node: TopologyNode): string {
+  if (node.type !== 'host') return '';
+  if (node.hypervisor_name) return `Host: ${node.hypervisor_name}`;
+  if (node.vm_nic_vendor && node.vm_nic_vendor !== 'unknown' && node.uplink_port) {
+    return `Puerto: ${node.uplink_port}`;
+  }
+  return '';
 }
 
 function gaugeSubtitle(node: TopologyNode): string {
   const parts: string[] = [];
-  const ipLabel = resolveCardIpLabel(node);
-  if (ipLabel) parts.push(ipLabel);
   if (node.type === 'router' && node.uptime_sec !== null && node.uptime_sec !== undefined) {
     parts.push(`up ${fmtUptime(node.uptime_sec)}`);
   }
@@ -117,6 +122,8 @@ function gaugeSubtitle(node: TopologyNode): string {
     parts.push(`${node.cameras_online ?? 0}/${node.cameras_total} cam`);
   }
   if (node.type === 'ap' && node.location) parts.push(node.location);
+  const vmLine = vmHostLine(node);
+  if (vmLine) parts.push(vmLine);
   if (
     node.type === 'host' &&
     node.fan_rpm !== null &&
@@ -131,8 +138,6 @@ function gaugeSubtitle(node: TopologyNode): string {
 
 function formatSwitchCardLine(node: Extract<TopologyNode, { type: 'switch' }>): string {
   const parts: string[] = [];
-  const ipLabel = resolveCardIpLabel(node);
-  if (ipLabel) parts.push(ipLabel);
   if (node.ports_total !== null && node.ports_total !== undefined) {
     parts.push(`${node.ports_up ?? 0}/${node.ports_total} UP`);
   }
@@ -154,15 +159,6 @@ function shortVendor(vendor: string | null | undefined): string | null {
   return cleaned.length > MAX_VENDOR_LEN ? `${cleaned.slice(0, MAX_VENDOR_LEN - 1)}…` : cleaned;
 }
 
-function formatWifiClientCardLine(node: TopologyNode): string {
-  const parts: string[] = [];
-  const ipLabel = resolveCardIpLabel(node);
-  if (ipLabel) parts.push(ipLabel);
-  if (node.cpu_pct !== null && node.cpu_pct !== undefined) parts.push(`CPU ${node.cpu_pct}%`);
-  if (node.temp_c !== null && node.temp_c !== undefined) parts.push(`${node.temp_c}°C`);
-  return parts.join(' · ') || node.mac?.slice(-MAC_TAIL_LEN) || '';
-}
-
 function cardLine(node: TopologyNode): string {
   if (node.type === 'wan') return 'wan';
   if (node.type === 'switch') return formatSwitchCardLine(node);
@@ -175,10 +171,10 @@ function cardLine(node: TopologyNode): string {
       node.hub_kind !== undefined ? (HUB_KIND_LABELS.get(node.hub_kind) ?? 'No admin') : 'No admin';
     return `${kind} · ${node.mac_count ?? 0} MACs`;
   }
-  if (node.type === 'wifi_client') return formatWifiClientCardLine(node);
-  const ipLabel = resolveCardIpLabel(node);
-  if (node.status === 'arp') return ipLabel ? `${ipLabel} · ARP` : 'ARP';
-  return ipLabel ?? node.mac?.slice(-MAC_TAIL_LEN) ?? node.type;
+  const vmLine = vmHostLine(node);
+  if (node.status === 'arp') return vmLine ? `ARP · ${vmLine}` : 'ARP';
+  if (vmLine) return vmLine;
+  return '';
 }
 
 function appendWrappedTitle(
@@ -425,13 +421,24 @@ function renderScanningBadge(g: SVGGElement, w: number, h: number, stripeW: numb
   });
 }
 
-const MULTI_IP_CHIP_H = 12;
+function renderArpDisabledBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
+  renderCornerIconBadge({
+    g,
+    w,
+    h,
+    stripeW,
+    className: 'sb-arp-disabled-badge',
+    title: 'ARP deshabilitado en router (sin internet)',
+    fill: '#18181b',
+    stroke: '#94a3b8',
+    strokeWidth: BADGE_STROKE_W,
+    iconKey: 'disabled',
+    iconFill: '#cbd5e1'
+  });
+}
+
 const MULTI_IP_CHIP_RX = 4;
-const MULTI_IP_CHIP_FONT = 7.1;
-const MULTI_IP_BOTTOM_PAD = 4;
 const MULTI_IP_DEFAULT_W = 24;
-const MULTI_IP_PREFIX_FONT = 7.4;
-const MULTI_IP_PREFIX_OFFSET_Y = 4;
 const THIN_STROKE_W = 1;
 const QUEUE_INDENT_PX = 10;
 const QUEUE_TREE_OFFSET_X = 6;
@@ -439,58 +446,103 @@ const QUEUE_TREE_CONN_INSET = 2;
 const QUEUE_NAME_DEPTH_STEP = 2;
 const QUEUE_MIN_NAME_LEN = 8;
 
-function renderMultiIpChips(g: SVGGElement, node: TopologyNode, h: number, stripeW: number): void {
+function renderMultiIpChips(
+  g: SVGGElement,
+  node: TopologyNode,
+  w: number,
+  h: number,
+  stripeW: number
+): void {
   const layout = computeMultiIpChipLayout(node);
   if (!layout) return;
-  const { sharedPrefix, labels, widths, totalW } = layout;
-  let curX = stripeW / DOUBLE - totalW / DOUBLE;
-  const chipY = h / DOUBLE - MULTI_IP_CHIP_H - MULTI_IP_BOTTOM_PAD;
+  const { rows } = layout;
+  const leftX = -w / DOUBLE + stripeW + GAUGE_PAD_X;
+  const rightX = w / DOUBLE - GAUGE_PAD_X;
+  const rowW = Math.max(MULTI_IP_DEFAULT_W, rightX - leftX);
+  const cx = leftX + rowW / DOUBLE;
+  const startY =
+    h / DOUBLE -
+    IP_CHIP_BOTTOM_PAD -
+    rows.length * IP_CHIP_ROW_STEP +
+    (IP_CHIP_ROW_STEP - IP_CHIP_H);
   const chipsG = svgEl('g', { class: 'sb-multi-ip-chips' });
-  if (sharedPrefix) {
-    chipsG.appendChild(
-      svgEl(
-        'text',
-        {
-          x: stripeW / DOUBLE,
-          y: chipY - MULTI_IP_PREFIX_OFFSET_Y,
-          fill: '#a1a1aa',
-          'font-size': MULTI_IP_PREFIX_FONT,
-          'font-weight': FONT_WEIGHT_MEDIUM,
-          'text-anchor': 'middle'
-        },
-        `${sharedPrefix}.*`
-      )
-    );
-  }
-  labels.forEach((lbl, idx) => {
-    const cw = widths[idx] ?? MULTI_IP_DEFAULT_W;
+  rows.forEach((row, idx) => {
+    const ry = startY + idx * IP_CHIP_ROW_STEP;
+    const textY = ry + IP_CHIP_H / DOUBLE + MULTI_IP_TEXT_BASELINE_OFFSET;
     chipsG.appendChild(
       svgEl('rect', {
-        x: curX,
-        y: chipY,
-        width: cw,
-        height: MULTI_IP_CHIP_H,
+        x: leftX,
+        y: ry,
+        width: rowW,
+        height: IP_CHIP_H,
         rx: MULTI_IP_CHIP_RX,
         fill: '#18181b',
         stroke: '#3f3f46',
         'stroke-width': THIN_STROKE_W
       })
     );
+    if (row.overflowLabel) {
+      chipsG.appendChild(
+        svgEl(
+          'text',
+          {
+            x: cx,
+            y: textY,
+            fill: '#d4d4d8',
+            'font-size': IP_CHIP_FONT,
+            'font-weight': FONT_WEIGHT_MEDIUM,
+            'text-anchor': 'middle'
+          },
+          row.overflowLabel
+        )
+      );
+      return;
+    }
+    if (row.ip && row.mac) {
+      chipsG.appendChild(
+        svgEl(
+          'text',
+          {
+            x: leftX + IP_CHIP_PAD_X,
+            y: textY,
+            fill: '#e4e4e7',
+            'font-size': IP_CHIP_FONT,
+            'font-weight': FONT_WEIGHT_MEDIUM,
+            'text-anchor': 'start'
+          },
+          row.ip
+        )
+      );
+      chipsG.appendChild(
+        svgEl(
+          'text',
+          {
+            x: rightX - IP_CHIP_PAD_X,
+            y: textY,
+            fill: '#9aa0a8',
+            'font-size': IP_CHIP_FONT,
+            'font-weight': FONT_WEIGHT_MEDIUM,
+            'text-anchor': 'end'
+          },
+          row.mac
+        )
+      );
+      return;
+    }
     chipsG.appendChild(
       svgEl(
         'text',
         {
-          x: curX + cw / DOUBLE,
-          y: chipY + MULTI_IP_CHIP_H / DOUBLE + MULTI_IP_TEXT_BASELINE_OFFSET,
+          x: cx,
+          y: textY,
           fill: '#d4d4d8',
-          'font-size': MULTI_IP_CHIP_FONT,
+          'font-size': IP_CHIP_FONT,
           'font-weight': FONT_WEIGHT_MEDIUM,
           'text-anchor': 'middle'
         },
-        lbl
+        row.ip ?? row.mac ?? ''
       )
     );
-    curX += cw + MULTI_IP_CHIP_GAP;
   });
   g.appendChild(chipsG);
 }
@@ -552,7 +604,11 @@ function renderExpandPill(
   const bw = Math.max(EXPAND_MIN_W, btxt.length * EXPAND_CHAR_W + EXPAND_PAD_W);
   const bg = svgEl('g', {
     transform: `translate(0, ${h / DOUBLE + EXPAND_H / DOUBLE + 2})`,
-    'data-no-pan': '1'
+    'data-no-pan': '1',
+    role: 'button',
+    tabindex: 0,
+    'aria-expanded': isExp ? 'true' : 'false',
+    'aria-label': isExp ? 'Ocultar hosts' : `Mostrar ${String(hiddenCount)} hosts`
   });
   bg.style.cursor = 'pointer';
   bg.appendChild(
@@ -590,11 +646,20 @@ function renderExpandPill(
     cb.onLeaveNode();
     cb.onToggleExpand(nodeId);
   };
+  const onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cb.onLeaveNode();
+    cb.onToggleExpand(nodeId);
+  };
   bg.addEventListener('pointerdown', onPointerDown, { signal: cb.signal });
   bg.addEventListener('click', onClick, { signal: cb.signal });
+  bg.addEventListener('keydown', onKeyDown, { signal: cb.signal });
   cb.onCleanup?.(() => {
     bg.removeEventListener('pointerdown', onPointerDown);
     bg.removeEventListener('click', onClick);
+    bg.removeEventListener('keydown', onKeyDown);
   });
   g.appendChild(bg);
 }
@@ -639,39 +704,43 @@ function renderCardText(
   const cx = stripeW / DOUBLE;
   const lineH = titleLineHeight(isCam);
   const extraTitleH = Math.max(0, titleLines.length - 1) * lineH;
+  const line = cardLine(n);
+  const hasLine = line.length > 0;
   const vendor = n.type === 'wan' || (isCam && n.status !== 'up') ? null : shortVendor(n.vendor);
-  const vendorShift = vendor ? VENDOR_LINE_STEP / DOUBLE : 0;
+  const lineShift = hasLine && vendor ? VENDOR_LINE_STEP / DOUBLE : 0;
   const multiIpShift = ipChipRowHeight(n) / DOUBLE;
   appendWrappedTitle(
     g,
     titleLines,
-    (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE - vendorShift - multiIpShift,
+    (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE - lineShift - multiIpShift,
     isCam ? CAM_TITLE_FONT_SIZE : STD_TITLE_FONT_SIZE,
     FONT_WEIGHT_SEMIBOLD,
     lineH,
     cx
   );
-  const subY = (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE - vendorShift - multiIpShift;
-  g.appendChild(
-    svgEl(
-      'text',
-      {
-        x: cx,
-        y: subY,
-        fill: '#a1a1aa',
-        'font-size': isCam ? CAM_SUB_FONT_SIZE : STD_SUB_FONT_SIZE,
-        'text-anchor': 'middle'
-      },
-      cardLine(n)
-    )
-  );
+  const subY = (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE - lineShift - multiIpShift;
+  if (hasLine) {
+    g.appendChild(
+      svgEl(
+        'text',
+        {
+          x: cx,
+          y: subY,
+          fill: '#a1a1aa',
+          'font-size': isCam ? CAM_SUB_FONT_SIZE : STD_SUB_FONT_SIZE,
+          'text-anchor': 'middle'
+        },
+        line
+      )
+    );
+  }
   if (vendor) {
     g.appendChild(
       svgEl(
         'text',
         {
           x: cx,
-          y: subY + VENDOR_LINE_STEP,
+          y: hasLine ? subY + VENDOR_LINE_STEP : subY,
           fill: '#8b8b96',
           'font-size': VENDOR_FONT_SIZE,
           'text-anchor': 'middle'
@@ -787,7 +856,18 @@ function renderRouterQueuesSection(
     })
   );
 
-  const toggle = svgEl('g', { class: 'sb-queues-toggle' });
+  const interactive = Boolean(cb?.onToggleQueues);
+  const toggle = svgEl('g', {
+    class: 'sb-queues-toggle',
+    ...(interactive
+      ? {
+          role: 'button',
+          tabindex: 0,
+          'aria-expanded': collapsed ? 'false' : 'true',
+          'aria-label': `${collapsed ? 'Mostrar' : 'Ocultar'} queues (${String(node.queues.length)})`
+        }
+      : {})
+  });
   toggle.style.cursor = 'pointer';
   toggle.appendChild(
     svgEl('rect', {
@@ -821,8 +901,18 @@ function renderRouterQueuesSection(
       e.stopPropagation();
       cb.onToggleQueues?.(node.id);
     };
+    const onKeyToggle = (e: KeyboardEvent): void => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      cb.onToggleQueues?.(node.id);
+    };
     toggle.addEventListener('click', onToggle, { signal: cb.signal });
-    cb.onCleanup?.(() => toggle.removeEventListener('click', onToggle));
+    toggle.addEventListener('keydown', onKeyToggle, { signal: cb.signal });
+    cb.onCleanup?.(() => {
+      toggle.removeEventListener('click', onToggle);
+      toggle.removeEventListener('keydown', onKeyToggle);
+    });
   }
   g.appendChild(toggle);
 
@@ -953,11 +1043,12 @@ function renderNodeCardGraphic(
   if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h, stripeW);
   else renderCardText(g, n, titleLines, isCam, stripeW);
   renderRouterQueuesSection(g, n, w, h, stripeW, cb);
-  renderMultiIpChips(g, n, h, stripeW);
+  renderMultiIpChips(g, n, w, h, stripeW);
 
   if (n.critical) renderCriticalCrownBadge(g, w, h);
   if (alerts.length) renderAlertBadge(g, alerts, w, h, hasCrit, borderStroke, stripeW);
   else if (n.type === 'hub' && n.hub_kind === 'pending') renderScanningBadge(g, w, h, stripeW);
+  else if (n.arp_disabled) renderArpDisabledBadge(g, w, h, stripeW);
   else if (isOfflineRetainedQuiet) renderGhostBadge(g, w, h, stripeW);
   return { group: g, width: w, height: h };
 }

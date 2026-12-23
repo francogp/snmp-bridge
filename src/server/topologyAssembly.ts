@@ -4,6 +4,7 @@
 import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type { TopologyNode } from '../shared/types.ts';
+import { detectVmNicVendor } from '../shared/vmVendor.ts';
 import { isIpInCidr, type Settings } from './config.ts';
 import type { DbNodeOverride } from './db.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
@@ -65,7 +66,24 @@ export function createNodePusher(
     const resolvedVendor =
       node.vendor ?? (node.mac ? (oui.lookup(node.mac) ?? undefined) : undefined);
     const addVendor = resolvedVendor !== undefined && resolvedVendor !== node.vendor;
-    if (!customName && !isCritical && !ignoreAlerts && !addVendor && !iconKind) {
+    const vmNicVendor =
+      node.vm_nic_vendor ??
+      (node.type === 'host' || node.type === 'wifi_client'
+        ? detectVmNicVendor(resolvedVendor, node.mac)
+        : 'unknown');
+    const addVmVendor = vmNicVendor !== 'unknown' && node.vm_nic_vendor !== vmNicVendor;
+    const hypervisorName = ov?.hypervisor_name?.trim() || undefined;
+    const vmNotes = ov?.notes?.trim() || undefined;
+    if (
+      !customName &&
+      !isCritical &&
+      !ignoreAlerts &&
+      !addVendor &&
+      !iconKind &&
+      !addVmVendor &&
+      !hypervisorName &&
+      !vmNotes
+    ) {
       nodes.push(node);
       return;
     }
@@ -76,7 +94,10 @@ export function createNodePusher(
       ...(isCritical ? { critical: true } : {}),
       ...(ignoreAlerts ? { ignore_alerts: true } : {}),
       ...(iconKind ? { icon_kind: iconKind } : {}),
-      ...(addVendor ? { vendor: resolvedVendor } : {})
+      ...(addVendor ? { vendor: resolvedVendor } : {}),
+      ...(addVmVendor ? { vm_nic_vendor: vmNicVendor } : {}),
+      ...(hypervisorName ? { hypervisor_name: hypervisorName } : {}),
+      ...(vmNotes ? { vm_notes: vmNotes } : {})
     });
   };
 }

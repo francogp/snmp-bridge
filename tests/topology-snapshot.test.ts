@@ -67,6 +67,16 @@ describe('topologySnapshot serialization and validation', () => {
       [
         'aa:bb:cc:dd:ee:ff',
         { ip: '192.168.0.50', hostname: 'pc-dev', comment: 'Dev PC', status: 'bound' }
+      ],
+      [
+        '94:DD:F8:9A:63:BF',
+        {
+          ip: '192.168.1.151',
+          hostname: null,
+          comment: 'CEVT-001317',
+          status: 'arp',
+          disabled: true
+        }
       ]
     ]);
     const routerQueuesRest: SimpleQueueRestEntry[] = [
@@ -98,6 +108,7 @@ describe('topologySnapshot serialization and validation', () => {
     expect(restored?.topology.collectors?.discovery?.active).toBe(false);
     expect(restored?.lastOnlineTs.get('router')).toBe(1700000000);
     expect(restored?.dhcpLeases.get('aa:bb:cc:dd:ee:ff')?.comment).toBe('Dev PC');
+    expect(restored?.dhcpLeases.get('94:DD:F8:9A:63:BF')?.disabled).toBe(true);
     expect(restored?.routerQueuesRest[0]?.name).toBe('Internet - 600M');
   });
 
@@ -160,6 +171,16 @@ describe('topologySnapshot serialization and validation', () => {
         [
           'aa:bb:cc:dd:ee:ff',
           { ip: '192.168.0.10', hostname: null, comment: null, status: 'bound' }
+        ],
+        [
+          '22:33:44:55:66:77',
+          {
+            ip: '192.168.0.11',
+            hostname: null,
+            comment: 'bad-bool',
+            status: 'arp',
+            disabled: 'true'
+          }
         ],
         ['11:22:33:44:55:66', ['not', 'an', 'object']]
       ],

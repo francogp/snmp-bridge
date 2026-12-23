@@ -2,7 +2,7 @@
  * MikroTik RouterOS REST API Simple Queue hierarchy collector and merger.
  */
 import type { RouterQueueMetric } from '../shared/types.ts';
-import type { Settings } from './config.ts';
+import type { RouterRestTarget } from './config.ts';
 import { fetchRouterRestArray, toRestBool, toTrimmedOrNull } from './routerRestHttp.ts';
 
 export interface SimpleQueueRestEntry {
@@ -96,7 +96,9 @@ export function mergeQueueHierarchy(
   return merged;
 }
 
-export async function collectSimpleQueuesRest(settings: Settings): Promise<SimpleQueueRestEntry[]> {
-  const parsed = await fetchRouterRestArray(settings, '/rest/queue/simple', 'simple queues');
+export async function collectSimpleQueuesRest(
+  target: RouterRestTarget
+): Promise<SimpleQueueRestEntry[]> {
+  const parsed = await fetchRouterRestArray(target, '/rest/queue/simple', 'simple queues');
   return parseSimpleQueuesRest(parsed);
 }

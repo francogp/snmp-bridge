@@ -39,7 +39,11 @@ import {
 } from './pollerUtils.ts';
 import { collectAllWinHosts } from './pollerWinCollector.ts';
 import { OuiResolver } from './portClassifier.ts';
-import { collectArpComments, mergeRouterNameEntries } from './routerArpComments.ts';
+import {
+  collectArpComments,
+  mergeMultiRouterNameEntries,
+  mergeRouterNameEntries
+} from './routerArpComments.ts';
 import {
   collectSimpleQueuesRest,
   mergeQueueHierarchy,
@@ -75,7 +79,10 @@ export class BridgeState {
   public lldpById = new Map<string, LldpNeighbor[]>();
   public lastParents = new Map<string, readonly [string, string | null, string | null]>();
   public dhcpLeases = new Map<string, DhcpLeaseEntry>();
-  public routerQueuesRest: SimpleQueueRestEntry[] = [];
+  public routerQueuesByHost = new Map<string, SimpleQueueRestEntry[]>();
+  private routerLeasesByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
+  private routerArpByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
+  private routerNamesByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
   public nvrData: NvrPayload | null = null;
   public nvrLastOkTs: number | null = null;
   public nvrLastErr: string | null = null;
@@ -444,15 +451,11 @@ export class BridgeState {
     return dev;
   }
 
-  private isRestQueueTarget(dev: ManagedDevice): boolean {
-    if (dev.id !== 'router' || !this.routerQueuesRest.length || !this.s.routerRestUrl) {
-      return false;
-    }
-    try {
-      return new URL(this.s.routerRestUrl).hostname === dev.ip;
-    } catch {
-      return false;
-    }
+  private getRestQueuesForDevice(dev: ManagedDevice): readonly SimpleQueueRestEntry[] {
+    if (dev.role !== 'router' || !this.s.routerRestTargets.length) return [];
+    const target = this.s.routerRestTargets.find((t) => t.hostname === dev.ip);
+    if (!target) return [];
+    return this.routerQueuesByHost.get(target.hostname) ?? [];
   }
 
   private async collectRouterDeviceMetrics(
@@ -485,9 +488,8 @@ export class BridgeState {
       this.prevRates.set(key, [monoNow, m.uptime_sec, q.bytes_in, q.bytes_out]);
       return { ...q, rx_mbps: rx, tx_mbps: tx };
     });
-    const queues = this.isRestQueueTarget(dev)
-      ? mergeQueueHierarchy(rawQueues, this.routerQueuesRest)
-      : rawQueues;
+    const restQueues = this.getRestQueuesForDevice(dev);
+    const queues = restQueues.length ? mergeQueueHierarchy(rawQueues, restQueues) : rawQueues;
     dev.metrics = { ...m, interfaces, queues };
     dev.last_ok_ts = nowTs;
     dev.miss_count = 0;
@@ -777,21 +779,40 @@ export class BridgeState {
   }
 
   public async collectDhcpOnce(): Promise<void> {
-    if (!this.s.routerRestEnabled) return;
-    const [leasesRes, arpRes] = await Promise.allSettled([
-      collectDhcpLeases(this.s),
-      collectArpComments(this.s)
-    ]);
-    if (leasesRes.status === 'fulfilled' || arpRes.status === 'fulfilled') {
-      const leases = leasesRes.status === 'fulfilled' ? leasesRes.value : this.dhcpLeases;
-      const arpComments =
-        arpRes.status === 'fulfilled' ? arpRes.value : new Map<string, DhcpLeaseEntry>();
-      this.dhcpLeases = mergeRouterNameEntries(leases, arpComments);
+    const targets = this.s.routerRestTargets;
+    if (!this.s.routerRestEnabled || !targets.length) return;
+    await Promise.allSettled(
+      targets.map(async (target) => {
+        const [leasesRes, arpRes, queuesRes] = await Promise.allSettled([
+          collectDhcpLeases(target),
+          collectArpComments(target),
+          collectSimpleQueuesRest(target)
+        ]);
+        if (leasesRes.status === 'fulfilled') {
+          this.routerLeasesByHost.set(target.hostname, leasesRes.value);
+        }
+        if (arpRes.status === 'fulfilled') {
+          this.routerArpByHost.set(target.hostname, arpRes.value);
+        }
+        if (leasesRes.status === 'fulfilled' || arpRes.status === 'fulfilled') {
+          const leases =
+            this.routerLeasesByHost.get(target.hostname) ?? new Map<string, DhcpLeaseEntry>();
+          const arpComments =
+            this.routerArpByHost.get(target.hostname) ?? new Map<string, DhcpLeaseEntry>();
+          this.routerNamesByHost.set(target.hostname, mergeRouterNameEntries(leases, arpComments));
+        }
+        if (queuesRes.status === 'fulfilled') {
+          this.routerQueuesByHost.set(target.hostname, queuesRes.value);
+        }
+      })
+    );
+    const orderedMaps: ReadonlyMap<string, DhcpLeaseEntry>[] = [];
+    for (const target of targets) {
+      const m = this.routerNamesByHost.get(target.hostname);
+      if (m) orderedMaps.push(m);
     }
-    try {
-      this.routerQueuesRest = await collectSimpleQueuesRest(this.s);
-    } catch {
-      // Keep cached queue hierarchy
+    if (orderedMaps.length > 0) {
+      this.dhcpLeases = mergeMultiRouterNameEntries(orderedMaps);
     }
   }
 
@@ -877,6 +898,17 @@ export class BridgeState {
     this.historyVersion += 1;
     return this.applyExistingNodeMutation(nodeId, (nowTs) =>
       this.db.setNodeAlias(nodeId, alias, nowTs)
+    );
+  }
+
+  public setNodeHypervisor(
+    nodeId: string,
+    hypervisorName: string | null,
+    notes: string | null
+  ): { topology: TopologyPayload; etag: string } {
+    this.historyVersion += 1;
+    return this.applyExistingNodeMutation(nodeId, (nowTs) =>
+      this.db.setNodeHypervisor(nodeId, hypervisorName, notes, nowTs)
     );
   }
 
@@ -1089,7 +1121,9 @@ export class BridgeState {
         topology: this.topologyPayload,
         lastOnlineTs: this.lastOnlineTs,
         dhcpLeases: this.dhcpLeases,
-        routerQueuesRest: this.routerQueuesRest
+        // Snapshot caches primary router REST queues; secondary routers repopulate on next poll.
+        routerQueuesRest:
+          this.routerQueuesByHost.get(this.s.routerRestTargets[0]?.hostname ?? '') ?? []
       });
       this.db.saveRuntimeSnapshot(json);
       this.snapshotDirty = false;
@@ -1108,7 +1142,10 @@ export class BridgeState {
     }
     this.lastOnlineTs = restored.lastOnlineTs;
     this.dhcpLeases = restored.dhcpLeases;
-    this.routerQueuesRest = restored.routerQueuesRest;
+    const primaryHost = this.s.routerRestTargets[0]?.hostname;
+    if (primaryHost && restored.routerQueuesRest.length > 0) {
+      this.routerQueuesByHost.set(primaryHost, restored.routerQueuesRest);
+    }
     this.topologyPayload = restored.topology;
     const json = Buffer.from(JSON.stringify(restored.topology), 'utf8');
     this.topologyJson = json;

@@ -6,10 +6,11 @@ Lightweight Node.js 26 / TypeScript bridge (migrated from the legacy FastAPI ref
 - **Dynamic multi-MAC port classifier** (`app/port_classifier.py`): distinguishes **`virtual_host` (`Hipervisor / VMs`)**, **`multi_nic` (`Multi-interfaz`)**, **`hub` (`No admin`)**, and provisional **`pending` (`Escaneando…`)** during the initial sweep using a **SQLite-cached IEEE OUI database** (with offline fallback), IEEE 802 **LAA (`U/L`)** bit, `/40` prefix/sequence clustering, and LLDP `sysCapEnabled` bitmask. Includes a `node_overrides` SQLite table ready for future UI annotations.
 - **Public / DMZ host zone**: hosts with globally routable IPs (`ip.is_global`) are automatically tagged `zone: "public"` and rendered **always visible** in a sky-blue dashed lateral band beside the primary router/WAN (never collapsed inside `+N hosts`).
 - **Multi-homed Linux / QNAP SNMPv3 hosts**: probes LAN ARP entries across all routers + `SNMP_PORT_OVERRIDES` + local `/proc/net/arp`, matches telemetry on **any IP** belonging to the same MAC, filters invalid `temp_c <= 0`, and collects CPU, real RAM, uptime, OS, storage (`hrStorageTable` / `QNAP NAS-MIB`), and sensors (`LM-SENSORS-MIB`, `NET-SNMP-EXTEND-MIB` `hw_temp`/`hw_fan`, `QNAP NAS-MIB`).
-- **Rich naming hierarchy**: prioritizes `custom_name` → `real_name` (live `sysName` / Linux hostname / DHCP hostname) → `alias` (`.env` / DHCP comment) → `parent_tag` (parent port label) → `ip` → `mac`. Tooltip and side panel expose all distinct names and `Otras IPs`.
+- **Rich naming hierarchy (router-first)**: prioritizes `custom_name` → **router DHCP/ARP comment** → **router DHCP hostname** → `parent_tag` (parent port label) → `real_name` (device `sysName` / Linux hostname) → `ip` → `mac` across routers, switches, APs, Wi-Fi clients, and hosts. Tooltip and side panel expose all distinct names and `Otras IPs`.
+- **Disabled ARP badge & aligned `IP · MAC` footer rows**: active local blocks (`disabled=true && invalid=false`) in RouterOS `/ip/arp` render a `fa-ban` badge (`ARP deshabilitado en router (sin internet)`); out-of-subnet entries (`invalid=true`) still contribute their comment without triggering a false `fa-ban`. Card footers show left-aligned IPs and right-aligned full MAC addresses while preserving the left Font Awesome device-icon stripe.
 - **Alternative SNMP ports**: `SNMP_DEFAULT_PORT` and per-host `SNMP_PORT_OVERRIDES` (e.g. `192.168.1.253:1161` when `161/udp` is occupied by OpenCanary).
 - **Windows hosts** (optional, auto-discovered): `windows_exporter v0.32.2` (`:9182`) with `performancecounter` (`Thermal Zone Information`) + optional `:9888` (`HardwareExporterWindows`).
-- **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, native modular TypeScript port of [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U) / [PyPI](https://pypi.org/project/tplinkrouterc6u/) supporting `TplinkRouterSG`, `AX`, and `classic` dialects), and **RouterOS v7 REST API** (optional, DHCP comments/hostnames).
+- **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, native modular TypeScript port of [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U) / [PyPI](https://pypi.org/project/tplinkrouterc6u/) supporting `TplinkRouterSG`, `AX`, and `classic` dialects), and **multi-router RouterOS v7 REST API** (optional, comma-separated `ROUTER_REST_URL` with shared defaults + optional per-router `ROUTER_REST_CREDENTIALS` JSON overrides for DHCP leases, ARP comments, and per-router Simple Queue hierarchy).
 
 Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + 24h charts UI (`/topology?embed=1`).
 
@@ -114,6 +115,18 @@ ROUTER_SNMP_PRIV_PASS=your-priv-passphrase
 SWITCH_ENABLED=true
 SWITCH_HOST=
 SWITCH_SNMP_COMMUNITY=your-private-community
+
+# RouterOS v7 REST API (multi-router DHCP leases, ARP comments & Simple Queues)
+ROUTER_REST_ENABLED=false
+# Comma-separated URLs (uses shared credentials unless overridden in ROUTER_REST_CREDENTIALS)
+ROUTER_REST_URL=https://192.168.0.1:8443,https://192.168.1.1:8443
+ROUTER_REST_USER=readonly_api
+ROUTER_REST_PASS=your-router-api-password
+ROUTER_REST_VERIFY_TLS=false
+ROUTER_REST_TIMEOUT_SECONDS=5
+# Optional JSON map keyed by full URL or hostname for per-router credentials/TLS/timeout:
+# ROUTER_REST_CREDENTIALS={"https://192.168.1.1:8443":{"user":"router2_api","pass":"secret","verifyTls":false,"timeoutSec":5}}
+ROUTER_REST_CREDENTIALS=
 ```
 
 See [.env.example](.env.example) for the complete list (TP-Link EasyMesh, Hikvision NVR, RouterOS REST API, `windows_exporter`).

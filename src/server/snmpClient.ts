@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { normalizeMac } from '../shared/mac.ts';
 import type { HddDisk, StorageVolume } from '../shared/types.ts';
 import { snmpPortFor, type Settings } from './config.ts';
+import { parseLldpRemRows, parseSimpleQueues } from './snmpNeighborParsers.ts';
 import {
   OID_ARP_PHYS_ADDR,
   OID_ARP_TYPE,
@@ -70,22 +71,16 @@ import {
   OID_SYS_NAME,
   OID_SYS_UPTIME
 } from './snmpOids.ts';
+import { classifyDeviceCapabilities, formatSwitchPortName } from './snmpPortFormat.ts';
+import { parseIntVal, parseSizeKb, parseTimeticksSec, unquote } from './snmpScalarParsers.ts';
+import { parseHrStorage } from './snmpStorageParsers.ts';
 import {
-  classifyDeviceCapabilities,
-  formatSwitchPortName,
   oidTail,
-  parseIntVal,
-  parseLldpRemRows,
-  parseSimpleQueues,
-  parseSizeKb,
-  parseTimeticksSec,
   readInterfaceRowFields,
   rowsToMap,
   sortNumericIds,
-  splitKv,
-  unquote
-} from './snmpParsers.ts';
-import { parseHrStorage } from './snmpStorageParsers.ts';
+  splitKv
+} from './snmpTableParsers.ts';
 import type {
   KvRow,
   LldpNeighbor,

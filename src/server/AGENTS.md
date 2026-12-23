@@ -22,7 +22,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - **Sticky router role & configurable discovery retries**: `probeDevice()` uses `SNMP_DISCOVERY_TIMEOUT_SECONDS`/`SNMP_DISCOVERY_RETRIES` for the initial probe (and `probeHostSnmpv3()` does too) and `SNMP_TIMEOUT_SECONDS`/`SNMP_RETRIES` for the `OID_CIDR_ROUTE_IFINDEX` walk, exposing required `default_route_known: boolean` to distinguish failed walks from missing default routes. `discoverDevicesOnce()` defers bridged L3 forwarders when `!default_route_known` (without registering or negative-caching them), and `refreshDeviceIdentities()` must never downgrade an existing `router` to `switch` (reclassification requires explicit deletion and re-discovery).
 - **SQLite temp directory & ephemeral hubs**: Honor `SQLITE_TMPDIR` (set to `/app/data/.tmp` in `Dockerfile`) inside `MetricsDB.open()` so index/sort spills land on the persistent volume disk instead of `tmpfs` (`16m`). Never persist ephemeral positional `type === 'hub'` nodes into `offline_nodes` (`pollerOffline.ts`), and skip any legacy retained `hub` rows in `appendRetainedOfflineNodes()`.
 - **Simple Queue order & REST hierarchy**: `parseSimpleQueues()` must preserve SNMP walk order (no alphabetical sort). When `ROUTER_REST_ENABLED=true`, `collectSimpleQueuesRest()` (`GET /rest/queue/simple`) and `mergeQueueHierarchy()` attach `parent`, `depth`, `order`, `disabled`, `invalid`, and `max_limit` with cycle-safe DFS ordering.
-- **Router REST scoping & ARP names**: `mergeQueueHierarchy()` applies `routerQueuesRest` strictly via `isRestQueueTarget(dev)` (`dev.id === 'router'` and matching `ROUTER_REST_URL` hostname); `collectDhcpOnce()` merges `/rest/ip/dhcp-server/lease` and `/rest/ip/arp` (`comment`), and `buildHostNode()` enforces `custom > router > switch port label > device hostname > IP > MAC`.
+- **Router REST scoping & multi-router ARP names**: `routerRestTargets` parses comma-separated `ROUTER_REST_URL` entries with optional per-router overrides in `ROUTER_REST_CREDENTIALS`. `collectDhcpOnce()` polls every target independently for `/rest/ip/dhcp-server/lease`, `/rest/ip/arp`, and `/rest/queue/simple`, caching per hostname. `parseArpComments()` reads comments from all four `(disabled, invalid)` combinations, marks `disabled: true` (`fa-ban`) only when `disabled && !invalid`, and `mergeMultiRouterNameEntries()` always prefers valid (`!invalid`) entries from the owning router over `invalid` entries from another router. `getRestQueuesForDevice(dev)` scopes `routerQueuesByHost` strictly to routers whose `dev.ip` matches a configured target hostname.
 
 ## Key Files
 
@@ -42,10 +42,14 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [portClassifier.ts](portClassifier.ts) — Switch port and multi-MAC topology classification logic.
 - [routerArpComments.ts](routerArpComments.ts) — MikroTik RouterOS REST API static ARP comment collector and lease merger.
 - [routerQueues.ts](routerQueues.ts) — MikroTik RouterOS REST API Simple Queue hierarchy collector and merger.
+- [routerRestConfig.ts](routerRestConfig.ts) — Multi-router RouterOS v7 REST target and credential override parser.
 - [routerRestHttp.ts](routerRestHttp.ts) — Shared MikroTik RouterOS REST API HTTP and primitive parsing helpers.
 - [snmpClient.ts](snmpClient.ts) — `net-snmp` CLI wrapper executing safe SNMPv2c/v3 walks and scalar gets.
 - [snmpOids.ts](snmpOids.ts) — Numeric SNMP OID constants used by collectors and parsers.
-- [snmpParsers.ts](snmpParsers.ts) — Pure parsers for SNMP tables, LLDP, and ports.
+- [snmpNeighborParsers.ts](snmpNeighborParsers.ts) — Pure parsers for LLDP remote neighbors and MikroTik Simple Queue SNMP tables.
+- [snmpPortFormat.ts](snmpPortFormat.ts) — Switch port label formatting and SNMP device capability classification helpers.
+- [snmpScalarParsers.ts](snmpScalarParsers.ts) — Pure scalar parsers for SNMP strings, integers, timeticks, and sizes.
+- [snmpTableParsers.ts](snmpTableParsers.ts) — Pure key-value and interface row helpers for SNMP table outputs.
 - [snmpStorageParsers.ts](snmpStorageParsers.ts) — Pure parsers for HOST-RESOURCES-MIB `hrStorageTable` memory and disk metrics.
 - [snmpTypes.ts](snmpTypes.ts) — Shared TypeScript interfaces for SNMP table rows, metrics, and probed devices.
 - [sqlite-env.d.ts](sqlite-env.d.ts) — Ambient TypeScript module augmentation exposing Node 26 `Database` and `Statement` aliases.

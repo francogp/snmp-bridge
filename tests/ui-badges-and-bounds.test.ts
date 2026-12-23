@@ -23,6 +23,23 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
     expect(badge?.textContent).toContain('Escaneando');
   });
 
+  it('renders an arp-disabled badge on hosts with disabled router ARP entries', () => {
+    const printer: TopologyNode = {
+      id: 'host:94:DD:F8:9A:63:BF',
+      name: 'CEVT-001317',
+      type: 'host',
+      ip: '192.168.1.151',
+      mac: '94:DD:F8:9A:63:BF',
+      vendor: 'Brother Industries',
+      status: 'up',
+      arp_disabled: true
+    };
+    const svg = renderStandaloneNodeCardSvg(printer);
+    const badge = svg.querySelector('.sb-arp-disabled-badge');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toContain('ARP deshabilitado');
+  });
+
   it('uses high-contrast dark background fill (#18181b) on alert badges', () => {
     const node: TopologyNode = {
       id: 'sw:hot',
@@ -38,13 +55,13 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
     expect(rect?.getAttribute('stroke')).toBe('#ef4444');
   });
 
-  it('renders compact subnet chips (Option C) on cards with multiple IPs sharing a MAC', () => {
+  it('renders IP · MAC pair rows (Option B) without truncated MAC tails on cards', () => {
     const single: TopologyNode = {
       id: 'host:1',
       name: 'dev-host',
       type: 'host',
       ip: '192.168.0.150',
-      mac: 'ac:16:2d:8a:f3:61',
+      mac: 'AC:16:2D:8A:F3:61',
       status: 'up'
     };
     const multi: TopologyNode = {
@@ -52,12 +69,25 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
       all_ips: ['192.168.0.150', '192.168.1.150', '192.168.100.250']
     };
     expect(nodeSize(multi).h).toBeGreaterThan(nodeSize(single).h);
+    const singleSvg = renderStandaloneNodeCardSvg(single);
+    expect(singleSvg.textContent).toContain('192.168.0.150');
+    expect(singleSvg.textContent).toContain('AC:16:2D:8A:F3:61');
+    const singleIpEl = Array.from(singleSvg.querySelectorAll('.sb-multi-ip-chips text')).find(
+      (t) => t.textContent === '192.168.0.150'
+    );
+    const singleMacEl = Array.from(singleSvg.querySelectorAll('.sb-multi-ip-chips text')).find(
+      (t) => t.textContent === 'AC:16:2D:8A:F3:61'
+    );
+    expect(singleIpEl?.getAttribute('text-anchor')).toBe('start');
+    expect(singleMacEl?.getAttribute('text-anchor')).toBe('end');
+    expect(Number(singleIpEl?.getAttribute('x'))).toBeLessThan(
+      Number(singleMacEl?.getAttribute('x'))
+    );
+
     const svg = renderStandaloneNodeCardSvg(multi);
-    expect(svg.textContent).toContain('192.168.*');
-    expect(svg.textContent).not.toContain('192.168.0.150');
-    expect(svg.textContent).toContain('.0.150');
-    expect(svg.textContent).toContain('.1.150');
-    expect(svg.textContent).toContain('.100.250');
+    expect(svg.textContent).toContain('192.168.0.150');
+    expect(svg.textContent).toContain('192.168.1.150');
+    expect(svg.textContent).toContain('192.168.100.250');
 
     const withVendor: TopologyNode = {
       ...multi,
@@ -66,15 +96,15 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
     const vendorSvg = renderStandaloneNodeCardSvg(withVendor);
     const texts = Array.from(vendorSvg.querySelectorAll('text'));
     const vendorText = texts.find((t) => t.textContent?.includes('Raspberry Pi'));
-    const prefixText = texts.find((t) => t.textContent === '192.168.*');
+    const firstRowText = texts.find((t) => t.textContent === '192.168.0.150');
     expect(vendorText).toBeDefined();
-    expect(prefixText).toBeDefined();
-    const vendorY = Number(vendorText?.getAttribute('y'));
-    const prefixY = Number(prefixText?.getAttribute('y'));
-    expect(vendorY).toBeLessThan(prefixY - 6);
+    expect(firstRowText).toBeDefined();
+    expect(Number(vendorText?.getAttribute('y'))).toBeLessThan(
+      Number(firstRowText?.getAttribute('y')) - 6
+    );
   });
 
-  it('shows full IPs without prefix when subnets differ and adds +N overflow chip past 3 IPs', () => {
+  it('adds +N overflow row past 3 IP · MAC rows and omits chips on cameras', () => {
     const mixed: TopologyNode = {
       id: 'host:mixed',
       name: 'multi-wan',
@@ -84,7 +114,6 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
       all_ips: ['10.0.0.1', '192.168.1.1', '172.16.0.1', '10.1.0.1']
     };
     const svg = renderStandaloneNodeCardSvg(mixed);
-    expect(svg.textContent).not.toContain('.*');
     expect(svg.textContent).toContain('10.0.0.1');
     expect(svg.textContent).toContain('+1');
 

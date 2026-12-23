@@ -1,28 +1,25 @@
 /**
  * Shared MikroTik RouterOS REST API HTTP and primitive parsing helpers.
  */
-import type { Settings } from './config.ts';
+import type { RouterRestTarget } from './config.ts';
 import { httpGetText } from './httpClient.ts';
 
 const HTTP_OK = 200;
 const MS_PER_SECOND = 1000;
 
 export async function fetchRouterRestArray(
-  settings: Settings,
+  target: RouterRestTarget,
   endpointPath: string,
   label: string
 ): Promise<unknown[]> {
-  const baseUrl = settings.routerRestUrl.replace(/\/+$/, '');
+  const baseUrl = target.url.replace(/\/+$/, '');
   const url = `${baseUrl}${endpointPath}`;
-  const basic = Buffer.from(
-    `${settings.routerRestUser}:${settings.routerRestPass}`,
-    'utf8'
-  ).toString('base64');
+  const basic = Buffer.from(`${target.user}:${target.pass}`, 'utf8').toString('base64');
   const { status, text } = await httpGetText(
     url,
     {
-      verifyTls: settings.routerRestVerifyTls,
-      timeoutMs: settings.routerRestTimeout * MS_PER_SECOND
+      verifyTls: target.verifyTls,
+      timeoutMs: target.timeoutSec * MS_PER_SECOND
     },
     { Authorization: `Basic ${basic}` }
   );

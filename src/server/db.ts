@@ -65,6 +65,7 @@ export interface DbNodeOverride extends CriticalNodeSnapshot {
   readonly display_name: string | null;
   readonly node_kind: string | null;
   readonly icon_kind: DeviceKind | null;
+  readonly hypervisor_name: string | null;
   readonly notes: string | null;
   readonly critical: boolean;
   readonly ignore_alerts: boolean;
@@ -235,6 +236,7 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
     display_name: strOrNull(r.display_name),
     node_kind: strOrNull(r.node_kind),
     icon_kind: isDeviceKind(r.icon_kind) ? r.icon_kind : null,
+    hypervisor_name: strOrNull(r.hypervisor_name),
     notes: strOrNull(r.notes),
     critical: Boolean(r.critical),
     ignore_alerts: Boolean(r.ignore_alerts),
@@ -249,7 +251,7 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
   };
 }
 
-const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, notes, critical, ignore_alerts,
+const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, critical, ignore_alerts,
   last_name, last_type, last_ip, last_mac,
   last_parent_id, last_parent_label, last_seen_ts, updated_at
   FROM node_overrides`;
@@ -290,6 +292,7 @@ export class MetricsDB {
     this.ensureColumn(db, 'device_samples', 'temp_c', 'REAL');
     this.ensureColumn(db, 'node_overrides', 'critical', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn(db, 'node_overrides', 'icon_kind', 'TEXT');
+    this.ensureColumn(db, 'node_overrides', 'hypervisor_name', 'TEXT');
     this.ensureColumn(db, 'node_overrides', 'ignore_alerts', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn(db, 'node_overrides', 'last_name', 'TEXT');
     this.ensureColumn(db, 'node_overrides', 'last_type', 'TEXT');
@@ -307,6 +310,7 @@ export class MetricsDB {
     column:
       | 'temp_c'
       | 'icon_kind'
+      | 'hypervisor_name'
       | 'critical'
       | 'ignore_alerts'
       | 'last_name'
@@ -699,6 +703,33 @@ export class MetricsDB {
          icon_kind = excluded.icon_kind,
          updated_at = excluded.updated_at`
     ).run(validId, iconKind, updatedAt);
+    return this.getNodeOverride(validId);
+  }
+
+  public setNodeHypervisor(
+    nodeId: string,
+    hypervisorName: string | null,
+    notes: string | null,
+    updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): DbNodeOverride | null {
+    const validId = assertValidNodeId(nodeId);
+    const normHv = normalizeNodeAlias(hypervisorName);
+    const normNotes = normalizeNodeAlias(notes);
+    const db = this.requireConn();
+    if (normHv === null && normNotes === null) {
+      const existing = db.prepare('SELECT 1 FROM node_overrides WHERE node_id = ?').get(validId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) return null;
+    }
+    db.prepare(
+      `INSERT INTO node_overrides (node_id, hypervisor_name, notes, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         hypervisor_name = excluded.hypervisor_name,
+         notes = excluded.notes,
+         updated_at = excluded.updated_at`
+    ).run(validId, normHv, normNotes, updatedAt);
     return this.getNodeOverride(validId);
   }
 

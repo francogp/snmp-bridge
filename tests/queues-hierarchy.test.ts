@@ -9,8 +9,8 @@ import { MetricsDB } from '../src/server/db.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { mergeQueueHierarchy, parseSimpleQueuesRest } from '../src/server/routerQueues.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
+import { parseSimpleQueues } from '../src/server/snmpNeighborParsers.ts';
 import { OID_MT_QUEUE_SIMPLE_BYTES_IN, OID_MT_QUEUE_SIMPLE_NAME } from '../src/server/snmpOids.ts';
-import { parseSimpleQueues } from '../src/server/snmpParsers.ts';
 import type { RouterQueueMetric } from '../src/shared/types.ts';
 
 function makeQueueMetric(name: string, rxMbps = 1, txMbps = 0.5): RouterQueueMetric {
@@ -156,7 +156,7 @@ describe('Simple Queues order and hierarchy', () => {
         NVR_ENABLED: 'false',
         WIN_EXPORTER_ENABLED: 'false',
         ROUTER_REST_ENABLED: 'true',
-        ROUTER_REST_URL: 'https://192.168.0.1:8443',
+        ROUTER_REST_URL: 'https://192.168.0.1:8443,https://192.168.1.1:8443',
         ROUTER_REST_USER: 'snmp-bridge',
         ROUTER_REST_PASS: 'test-pass',
         SNMP_DISCOVERY_ENABLED: 'false'
@@ -203,14 +203,35 @@ describe('Simple Queues order and hierarchy', () => {
         last_ok_ts: null,
         miss_count: 0
       });
-      state.routerQueuesRest = parseSimpleQueuesRest([
-        { name: 'Internet - 600M', parent: null, 'max-limit': '600M/600M' }
-      ]);
+      state.devices.set('dev:192.168.1.1', {
+        id: 'dev:192.168.1.1',
+        ip: '192.168.1.1',
+        name: 'ROUTER-B',
+        role: 'router',
+        version: '3',
+        sys_descr: 'CCR1036',
+        macs: new Set(),
+        metrics: null,
+        topo: null,
+        last_ok_ts: null,
+        miss_count: 0
+      });
+      state.routerQueuesByHost.set(
+        '192.168.0.1',
+        parseSimpleQueuesRest([{ name: 'Internet - 600M', parent: null, 'max-limit': '600M/600M' }])
+      );
+      state.routerQueuesByHost.set(
+        '192.168.1.1',
+        parseSimpleQueuesRest([{ name: 'LAN-B Queue', parent: null, 'max-limit': '200M/200M' }])
+      );
 
       await state.collectMetricsOnce({ skipRebuild: true });
 
       expect(state.devices.get('router')?.metrics?.queues?.map((q) => q.name)).toEqual([
         'Internet - 600M'
+      ]);
+      expect(state.devices.get('dev:192.168.1.1')?.metrics?.queues?.map((q) => q.name)).toEqual([
+        'LAN-B Queue'
       ]);
       expect(state.devices.get('dev:192.168.100.3')?.metrics?.queues).toEqual([]);
       db.close();

@@ -2,7 +2,7 @@
  * MikroTik RouterOS REST API DHCP lease collector.
  */
 import { normalizeMac } from '../shared/mac.ts';
-import type { Settings } from './config.ts';
+import type { RouterRestTarget } from './config.ts';
 import { fetchRouterRestArray, toTrimmedOrNull } from './routerRestHttp.ts';
 
 export interface DhcpLeaseEntry {
@@ -10,6 +10,8 @@ export interface DhcpLeaseEntry {
   readonly hostname: string | null;
   readonly comment: string | null;
   readonly status: string;
+  readonly disabled?: boolean;
+  readonly invalid?: boolean;
 }
 
 function parseSingleLease(row: unknown): { mac: string; entry: DhcpLeaseEntry } | null {
@@ -55,7 +57,9 @@ export function parseDhcpLeases(rawLeases: readonly unknown[]): Map<string, Dhcp
   return result;
 }
 
-export async function collectDhcpLeases(settings: Settings): Promise<Map<string, DhcpLeaseEntry>> {
-  const parsed = await fetchRouterRestArray(settings, '/rest/ip/dhcp-server/lease', 'DHCP leases');
+export async function collectDhcpLeases(
+  target: RouterRestTarget
+): Promise<Map<string, DhcpLeaseEntry>> {
+  const parsed = await fetchRouterRestArray(target, '/rest/ip/dhcp-server/lease', 'DHCP leases');
   return parseDhcpLeases(parsed);
 }

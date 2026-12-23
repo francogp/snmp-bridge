@@ -9,6 +9,8 @@ export type NodeZone = 'lan' | 'public';
 export type WifiBand = '2.4G' | '5G' | '6G' | 'wired' | 'backhaul' | 'unknown';
 export type HubKind = 'virtual_host' | 'multi_nic' | 'hub' | 'pending';
 
+export type VmNicVendor = 'vmware' | 'kvm' | 'proxmox' | 'hyperv' | 'virtualbox' | 'unknown';
+
 export interface BackhaulBandInfo {
   readonly mbps: number | null;
   readonly rssi: number | null;
@@ -140,6 +142,12 @@ export interface BaseTopologyNode {
   readonly icon_kind?: DeviceKind | null;
   readonly status?: NodeStatus;
   readonly source?: string;
+  readonly arp_disabled?: boolean;
+  readonly uplink_port?: string | null;
+  readonly hypervisor_id?: string | null;
+  readonly hypervisor_name?: string | null;
+  readonly vm_nic_vendor?: VmNicVendor;
+  readonly vm_notes?: string | null;
   readonly zone?: NodeZone;
   readonly real_name?: string | null;
   readonly custom_name?: string | null;

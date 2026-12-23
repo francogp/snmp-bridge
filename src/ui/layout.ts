@@ -3,6 +3,7 @@
  */
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { placePublicHosts, placeWanNodes } from './layoutAnchors.ts';
+import { compareRootNodes, compareTopologySiblings } from './layoutSort.ts';
 import { nodeSize } from './nodeGeometry.ts';
 
 export interface NodePosition {
@@ -28,13 +29,6 @@ export interface LayoutResult {
 
 export const TRUNK_OFFSET_Y = 28;
 const INFRA_TYPES = new Set<string>(['router', 'switch', 'hub', 'nvr', 'ap']);
-const TYPE_ORDER = new Map<string, number>([
-  ['switch', 0],
-  ['nvr', 1],
-  ['ap', 2],
-  ['hub', 3]
-]);
-const UNKNOWN_TYPE_ORDER = 9;
 const SUBTREE_GAP = 32;
 const HOST_RAIL_W = 22;
 const HOST_GAP_X = 36;
@@ -66,6 +60,7 @@ interface PartitionedGraph {
   readonly nodeById: Map<string, TopologyNode>;
   readonly publicHostsByParent: Map<string, TopologyNode[]>;
   readonly childrenByParent: Map<string, TopologyNode[]>;
+  readonly linkByTarget: Map<string, TopologyLink>;
   readonly hasParent: Set<string>;
   readonly hiddenHostCounts: Map<string, number>;
   readonly collapsibleHostCounts: Map<string, number>;
@@ -86,6 +81,7 @@ function partitionTopologyLinks(
   const nodeById = new Map<string, TopologyNode>(nodes.map((n) => [n.id, n]));
   const publicHostsByParent = new Map<string, TopologyNode[]>();
   const childrenByParent = new Map<string, TopologyNode[]>();
+  const linkByTarget = new Map<string, TopologyLink>();
   const hasParent = new Set<string>();
   const hiddenHostCounts = new Map<string, number>();
   const collapsibleHostCounts = new Map<string, number>();
@@ -95,6 +91,7 @@ function partitionTopologyLinks(
     const tgt = nodeById.get(link.target);
     if (!src || !tgt) continue;
     if (src.type === 'wan' && tgt.type === 'router') continue;
+    if (!linkByTarget.has(tgt.id)) linkByTarget.set(tgt.id, link);
     if (tgt.type === 'host' && tgt.zone === 'public' && src.type === 'router') {
       appendToMapList(publicHostsByParent, src.id, tgt);
       hasParent.add(tgt.id);
@@ -114,6 +111,7 @@ function partitionTopologyLinks(
     nodeById,
     publicHostsByParent,
     childrenByParent,
+    linkByTarget,
     hasParent,
     hiddenHostCounts,
     collapsibleHostCounts
@@ -122,20 +120,14 @@ function partitionTopologyLinks(
 
 function splitChildren(
   childrenByParent: ReadonlyMap<string, TopologyNode[]>,
+  linkByTarget: ReadonlyMap<string, TopologyLink>,
   nid: string
 ): { infra: TopologyNode[]; hosts: TopologyNode[] } {
   const all = childrenByParent.get(nid) ?? [];
-  const infra = all
-    .filter((c) => INFRA_TYPES.has(c.type))
-    .sort((a, b) =>
-      a.type === b.type
-        ? a.name.localeCompare(b.name)
-        : (TYPE_ORDER.get(a.type) ?? UNKNOWN_TYPE_ORDER) -
-          (TYPE_ORDER.get(b.type) ?? UNKNOWN_TYPE_ORDER)
-    );
-  const hosts = all
-    .filter((c) => !INFRA_TYPES.has(c.type))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const sorter = (a: TopologyNode, b: TopologyNode): number =>
+    compareTopologySiblings(a, b, linkByTarget);
+  const infra = all.filter((c) => INFRA_TYPES.has(c.type)).sort(sorter);
+  const hosts = all.filter((c) => !INFRA_TYPES.has(c.type)).sort(sorter);
   return { infra, hosts };
 }
 
@@ -180,11 +172,7 @@ function computeBounds(
 function sortRoots(nodes: readonly TopologyNode[], hasParent: ReadonlySet<string>): TopologyNode[] {
   return nodes
     .filter((n) => INFRA_TYPES.has(n.type) && !hasParent.has(n.id))
-    .sort((a, b) => {
-      if (a.type === 'router' && b.type !== 'router') return -1;
-      if (b.type === 'router' && a.type !== 'router') return 1;
-      return a.name.localeCompare(b.name);
-    });
+    .sort(compareRootNodes);
 }
 
 function placeHostGrid(
@@ -236,7 +224,7 @@ export function computeLayout(
     if (visitedSpan.has(node.id)) return nodeSize(node).w;
     visitedSpan.add(node.id);
     const ownW = nodeSize(node).w;
-    const { infra, hosts } = splitChildren(graph.childrenByParent, node.id);
+    const { infra, hosts } = splitChildren(graph.childrenByParent, graph.linkByTarget, node.id);
     const infraW = infra.length
       ? infra.reduce((sum, c) => sum + computeSpan(c), 0) + (infra.length - 1) * SUBTREE_GAP
       : 0;
@@ -263,7 +251,7 @@ export function computeLayout(
     placed.add(node.id);
     const sz = nodeSize(node);
     const mySpan = spanW.get(node.id) ?? sz.w;
-    const { infra, hosts } = splitChildren(graph.childrenByParent, node.id);
+    const { infra, hosts } = splitChildren(graph.childrenByParent, graph.linkByTarget, node.id);
     const hg = computeHostGridMetrics(hosts);
     const infraW = infra.length
       ? infra.reduce((sum, c) => sum + (spanW.get(c.id) ?? nodeSize(c).w), 0) +

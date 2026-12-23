@@ -3,7 +3,8 @@
  */
 import type { StorageVolume } from '../shared/types.ts';
 import { OID_HR_STORAGE_FIXED_DISK, OID_HR_STORAGE_RAM } from './snmpOids.ts';
-import { oidTail, parseIntVal, rowsToMap, unquote } from './snmpParsers.ts';
+import { parseIntVal, unquote } from './snmpScalarParsers.ts';
+import { oidTail, rowsToMap } from './snmpTableParsers.ts';
 import type { KvRow } from './snmpTypes.ts';
 
 const LINUX_TMP_MOUNT = ['/', 'tmp'].join('');

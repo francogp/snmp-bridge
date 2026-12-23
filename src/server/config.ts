@@ -3,6 +3,10 @@
  */
 import { isIP } from 'node:net';
 
+import { parseRouterRestTargets, type RouterRestTarget } from './routerRestConfig.ts';
+
+export type { RouterRestTarget };
+
 const PLACEHOLDER_KEYS = new Set([
   '',
   '<generar-token-hex-32-obligatorio>',
@@ -115,11 +119,7 @@ export interface Settings {
   readonly nvrIsapiVerifyTls: boolean;
 
   readonly routerRestEnabled: boolean;
-  readonly routerRestUrl: string;
-  readonly routerRestUser: string;
-  readonly routerRestPass: string;
-  readonly routerRestVerifyTls: boolean;
-  readonly routerRestTimeout: number;
+  readonly routerRestTargets: readonly RouterRestTarget[];
 
   readonly winExporterEnabled: boolean;
   readonly winExporterPort: number;
@@ -336,14 +336,20 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   }
 
   const routerRestEnabled = readBool(env, 'ROUTER_REST_ENABLED', false);
-  const routerRestUrl = readStr(env, 'ROUTER_REST_URL', 'https://192.168.1.1').replace(/\/+$/, '');
+  const routerRestUrlRaw = readStr(env, 'ROUTER_REST_URL', 'https://192.168.1.1');
   const routerRestUser = readStr(env, 'ROUTER_REST_USER');
   const routerRestPass = readStr(env, 'ROUTER_REST_PASS');
-  if (routerRestEnabled && (!routerRestUrl || !routerRestUser || !routerRestPass)) {
-    throw new Error(
-      'ROUTER_REST_ENABLED=true requires ROUTER_REST_URL, ROUTER_REST_USER, ROUTER_REST_PASS'
-    );
-  }
+  const routerRestVerifyTls = readBool(env, 'ROUTER_REST_VERIFY_TLS', false);
+  const routerRestTimeout = readInt(env, 'ROUTER_REST_TIMEOUT_SECONDS', DEFAULT_REST_TIMEOUT, 1);
+  const routerRestTargets = parseRouterRestTargets({
+    enabled: routerRestEnabled,
+    rawUrls: routerRestUrlRaw,
+    sharedUser: routerRestUser,
+    sharedPass: routerRestPass,
+    sharedVerifyTls: routerRestVerifyTls,
+    sharedTimeoutSec: routerRestTimeout,
+    rawCredentials: readStr(env, 'ROUTER_REST_CREDENTIALS', '')
+  });
 
   return {
     bindHost: readStr(env, 'BRIDGE_BIND_HOST', '127.0.0.1'),
@@ -433,11 +439,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     nvrIsapiVerifyTls: readBool(env, 'NVR_ISAPI_VERIFY_TLS', false),
 
     routerRestEnabled,
-    routerRestUrl,
-    routerRestUser,
-    routerRestPass,
-    routerRestVerifyTls: readBool(env, 'ROUTER_REST_VERIFY_TLS', false),
-    routerRestTimeout: readInt(env, 'ROUTER_REST_TIMEOUT_SECONDS', DEFAULT_REST_TIMEOUT, 1),
+    routerRestTargets,
 
     winExporterEnabled: readBool(env, 'WIN_EXPORTER_ENABLED', true),
     winExporterPort: readInt(env, 'WIN_EXPORTER_PORT', DEFAULT_WIN_EXP_PORT, 1),

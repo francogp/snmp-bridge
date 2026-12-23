@@ -304,6 +304,19 @@ export function mountTopologyWidget(
       false
     );
 
+  const saveNodeHypervisor = async (
+    nodeId: string,
+    hypervisorName: string | null,
+    notes: string | null
+  ): Promise<boolean> =>
+    runNodeMutation(
+      nodeId,
+      '/topology/node-hypervisor',
+      { id: nodeId, hypervisor_name: hypervisorName, notes },
+      'updating node hypervisor metadata',
+      false
+    );
+
   const toggleNodeIgnoreAlerts = async (nodeId: string, ignoreAlerts: boolean): Promise<boolean> =>
     runNodeMutation(
       nodeId,
@@ -365,7 +378,8 @@ export function mountTopologyWidget(
         saveNodeAlias,
         toggleNodeIgnoreAlerts,
         saveNodeIconKind,
-        deleteNode
+        deleteNode,
+        saveNodeHypervisor
       );
       if (lastHistory) renderNodeHistoryCharts(detailPanel, node, lastHistory);
     }
@@ -577,7 +591,8 @@ export function mountTopologyWidget(
           saveNodeAlias,
           toggleNodeIgnoreAlerts,
           saveNodeIconKind,
-          deleteNode
+          deleteNode,
+          saveNodeHypervisor
         );
         if (lastHistory) renderNodeHistoryCharts(detailPanel, sel, lastHistory);
       }

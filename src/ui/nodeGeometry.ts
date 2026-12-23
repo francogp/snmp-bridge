@@ -1,5 +1,5 @@
 /**
- * Node bounding box sizing and semantic border color helpers for the SVG topology UI.
+ * Node bounding box sizing helpers for the SVG topology UI.
  */
 import type { TopologyNode } from '../shared/types.ts';
 import { iconStripeWidth } from './deviceIcons.ts';
@@ -28,7 +28,7 @@ const INFRA_H = 52;
 const DEFAULT_W = 146;
 const DEFAULT_H = 46;
 const VENDOR_LINE_H = 11;
-const MULTI_IP_SIDE_MARGIN = 12;
+const MULTI_IP_SIDE_MARGIN = 22;
 
 function hasVendorLine(node: TopologyNode): boolean {
   return node.type !== 'wan' && typeof node.vendor === 'string' && node.vendor.trim().length > 0;
@@ -38,7 +38,15 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
   const isCam = node.type === 'camera';
   const titleLines = wrapNodeTitle(resolveNodeTitleText(node), isCam);
   const extraH = Math.max(0, titleLines.length - 1) * titleLineHeight(isCam);
-  const vendorH = hasVendorLine(node) && !(isCam && node.status !== 'up') ? VENDOR_LINE_H : 0;
+  const hasVmLine =
+    node.type === 'host' &&
+    Boolean(
+      node.hypervisor_name ||
+      (node.vm_nic_vendor && node.vm_nic_vendor !== 'unknown' && node.uplink_port)
+    );
+  const vendorH =
+    (hasVendorLine(node) && !(isCam && node.status !== 'up') ? VENDOR_LINE_H : 0) +
+    (hasVmLine ? VENDOR_LINE_H : 0);
   const chipLayout = computeMultiIpChipLayout(node);
   const multiIpH = chipLayout ? chipLayout.rowH : 0;
   const multiIpMinInnerW = chipLayout ? chipLayout.totalW + MULTI_IP_SIDE_MARGIN : 0;
@@ -79,32 +87,4 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
     w: Math.max(DEFAULT_W + stripeW, minInnerW + stripeW),
     h: DEFAULT_H + extraH + vendorH + multiIpH
   };
-}
-
-export function nodeColor(node: TopologyNode): string {
-  if (node.zone === 'public') return '#38bdf8';
-  if (node.type === 'wan') return '#0ea5e9';
-  if (node.type === 'router') return '#2563eb';
-  if (node.type === 'switch') return '#7c3aed';
-  if (node.type === 'hub') return '#f59e0b';
-  if (node.type === 'nvr') return '#06b6d4';
-  if (node.type === 'ap') return '#d97706';
-  if (node.type === 'camera') {
-    if (node.status === 'up') return '#16a34a';
-    return node.dropped ? '#f59e0b' : '#52525b';
-  }
-  if (node.type === 'wifi_client') {
-    if (node.band === '5G') return '#3b82f6';
-    if (node.band === '2.4G') return '#f59e0b';
-    return '#16a34a';
-  }
-  if (
-    node.status === 'arp' ||
-    node.source === 'arp_fallback' ||
-    (node.source === 'offline_retained' && !node.critical)
-  ) {
-    return '#64748b';
-  }
-  if (node.status === 'down') return '#52525b';
-  return '#16a34a';
 }

@@ -3,14 +3,16 @@
  */
 import { createHash } from 'node:crypto';
 
+import { resolveNearestRouterIntruders } from '../shared/intruder.ts';
 import { normalizeMac } from '../shared/mac.ts';
-import type {
-  DiscoveryProgress,
-  MeshAp,
-  MeshClient,
-  TopologyLink,
-  TopologyNode,
-  TopologyPayload
+import {
+  type DiscoveryProgress,
+  isRetainedState,
+  type MeshAp,
+  type MeshClient,
+  type TopologyLink,
+  type TopologyNode,
+  type TopologyPayload
 } from '../shared/types.ts';
 import type { Settings } from './config.ts';
 import type { DbNodeOverride, DbOfflineNode } from './db.ts';
@@ -37,7 +39,7 @@ import {
   MAX_STALE_MISSES,
   type PortLinkCtx
 } from './topologyNodes.ts';
-import { appendRetainedCriticalNodes, appendRetainedOfflineNodes } from './topologyRetained.ts';
+import { appendRetainedOfflineNodes } from './topologyRetained.ts';
 import {
   inferMultiDeviceTree,
   type ParentTuple,
@@ -160,7 +162,6 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   );
   appendNvrNodes(input, nvrLinkCtx, lanArpByIp, placedMacs, pushNode, links);
   appendArpFallbackHosts(routers, ctx, placedMacs, pushNode, links);
-  appendRetainedCriticalNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);
   appendRetainedOfflineNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);
 
   const SECONDS_PER_HOUR = 3600;
@@ -172,10 +173,10 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
       const lastSeen =
         input.lastOnlineTs?.get(node.id) ??
         offline?.last_online_ts ??
-        input.nodeOverrides?.get(node.id)?.last_seen_ts ??
         (node.status === 'up' ? (input.nowTs ?? null) : null);
+      const retained = isRetainedState(node.saved ?? false, node.alert_mode ?? 'normal');
       const deleteAt =
-        offline && retentionHrs > 0
+        offline && retentionHrs > 0 && !retained
           ? offline.offline_since_ts + retentionHrs * SECONDS_PER_HOUR
           : null;
       return lastSeen !== null || deleteAt !== null
@@ -191,6 +192,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   const cleanLinks = correlated.links.filter(
     (l) => validNodeIds.has(l.source) && validNodeIds.has(l.target)
   );
+  const finalNodes = resolveNearestRouterIntruders(enrichedNodes, cleanLinks);
 
   const rOnline = routers.filter(
     (r) => r.last_ok_ts !== null && r.miss_count < MAX_STALE_MISSES
@@ -200,7 +202,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   ).length;
 
   const payload: TopologyPayload = {
-    nodes: enrichedNodes,
+    nodes: finalNodes,
     links: cleanLinks,
     collectors: {
       router: { online: rOnline > 0, online_count: rOnline, total_count: routers.length },

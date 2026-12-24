@@ -661,13 +661,14 @@ export function appendNvrNodes(
   const nvrHostKey = extractHostFromSetting(input.settings.nvrHost);
   const nvrMac = nvrHostKey ? (lanArpByIp.get(nvrHostKey) ?? null) : null;
   if (nvrMac) placedMacs.add(nvrMac);
+  const nvrStatus = input.nvrLastErr ? 'stale' : 'up';
   pushNode({
     id: nvrId,
     name: firstNonEmpty(nvr.device_name, input.settings.nvrHost) ?? nvrId,
     type: 'nvr',
     ip: input.settings.nvrHost,
     mac: nvrMac,
-    status: input.nvrLastErr ? 'stale' : 'up',
+    status: nvrStatus,
     mem_used_pct: nvr.mem_used_pct,
     uptime_sec: nvr.uptime_sec,
     hdd_temp_c: nvr.hdd.temp_c ?? null,
@@ -699,19 +700,21 @@ export function appendNvrNodes(
     links.push({
       source: nvrLink.source,
       target: nvrId,
+      status: nvrStatus,
       ...(nvrLink.label ? { label: nvrLink.label } : {})
     });
   }
   for (const cam of nvr.cameras) {
     const camId = `cam:${cam.id}`;
+    const camStatus = cam.online ? 'up' : 'down';
     pushNode({
       id: camId,
       name: `${cam.label} ${cam.name}`,
       type: 'camera',
       ip: cam.ip,
-      status: cam.online ? 'up' : 'down'
+      status: camStatus
     });
-    links.push({ source: nvrId, target: camId });
+    links.push({ source: nvrId, target: camId, status: camStatus });
   }
 }
 

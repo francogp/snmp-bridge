@@ -71,7 +71,12 @@ export function collapseLaaFdbDuplicates(
   const keptNodes: TopologyNode[] = [];
   for (const node of nodes) {
     const mac = normalizeMac(node.mac);
-    const isCandidate = node.type === 'host' && !node.ip && !node.critical && mac !== null;
+    const isCandidate =
+      node.type === 'host' &&
+      !node.ip &&
+      !node.saved &&
+      node.alert_mode !== 'critical' &&
+      mac !== null;
     if (isCandidate && mac) {
       const laa = macLaaKey(mac);
       const owner = laa?.isLaa ? primaryByLaaKey.get(laa.key) : undefined;

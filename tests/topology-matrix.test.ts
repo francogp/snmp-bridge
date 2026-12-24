@@ -258,11 +258,8 @@ describe('topology matrix — Layer 1 (2-way node attributes)', () => {
         nodeOverrides.set(
           'dup-host',
           makeDbOverride('dup-host', {
-            critical: true,
-            last_name: 'Dup Host',
-            last_type: 'host',
-            last_mac: hostMac,
-            last_parent_id: 'router'
+            saved: true,
+            alert_mode: 'critical'
           })
         );
       }
@@ -272,14 +269,9 @@ describe('topology matrix — Layer 1 (2-way node attributes)', () => {
           makeDbOverride('switch', {
             display_name: c.flag === 'custom_name' ? 'Core Override' : null,
             icon_kind: c.flag === 'icon_kind' ? 'switch' : null,
-            critical: c.flag === 'critical',
-            ignore_alerts: c.flag === 'ignore_alerts',
-            last_name: 'Switch',
-            last_type: 'switch',
-            last_ip: '192.168.88.2',
-            last_mac: sMac,
-            last_parent_id: 'router',
-            last_parent_label: 'Port1'
+            saved: c.flag === 'ignore_alerts',
+            alert_mode:
+              c.flag === 'critical' ? 'critical' : c.flag === 'ignore_alerts' ? 'ignored' : 'normal'
           })
         );
       }

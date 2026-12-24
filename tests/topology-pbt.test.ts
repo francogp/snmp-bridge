@@ -78,36 +78,46 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
     );
   });
 
-  it('deduplicates two critical_retained overrides sharing the same normalized MAC (I3)', () => {
+  it('deduplicates two offline_nodes sharing the same normalized MAC (I3)', () => {
     const rMac = makeMac(1);
     const sharedMac = makeMac(99);
     const devices = new Map<string, ManagedDevice>([
       ['router', makeManagedDevice('router', 'router', '192.168.88.1', rMac)]
     ]);
     const nodeOverrides = new Map<string, DbNodeOverride>([
+      ['crit-a', makeDbOverride('crit-a', { display_name: 'Lab A', alert_mode: 'critical' })],
+      ['crit-b', makeDbOverride('crit-b', { display_name: 'Lab B', alert_mode: 'critical' })]
+    ]);
+    const offlineNodes = new Map([
       [
         'crit-a',
-        makeDbOverride('crit-a', {
-          display_name: 'Lab A',
-          critical: true,
-          last_name: 'Lab A',
-          last_ip: '192.168.88.99',
-          last_mac: sharedMac,
-          last_parent_id: 'router',
-          last_parent_label: 'Port1'
-        })
+        {
+          node_id: 'crit-a',
+          name: 'Lab A',
+          node_type: 'host' as const,
+          ip: '192.168.88.99',
+          mac: sharedMac,
+          vendor: null,
+          parent_id: 'router',
+          parent_label: 'Port1',
+          last_online_ts: 1_700_000_000,
+          offline_since_ts: 1_700_000_000
+        }
       ],
       [
         'crit-b',
-        makeDbOverride('crit-b', {
-          display_name: 'Lab B',
-          critical: true,
-          last_name: 'Lab B',
-          last_ip: '192.168.88.99',
-          last_mac: sharedMac.toLowerCase(),
-          last_parent_id: 'router',
-          last_parent_label: 'Port1'
-        })
+        {
+          node_id: 'crit-b',
+          name: 'Lab B',
+          node_type: 'host' as const,
+          ip: '192.168.88.99',
+          mac: sharedMac.toLowerCase(),
+          vendor: null,
+          parent_id: 'router',
+          parent_label: 'Port1',
+          last_online_ts: 1_700_000_000,
+          offline_since_ts: 1_700_000_000
+        }
       ]
     ]);
     const { payload } = buildTopologyPayload({
@@ -122,6 +132,7 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
       dhcpLeases: new Map(),
       hostSnmpStats: new Map(),
       nodeOverrides,
+      offlineNodes,
       nowTs: 1_700_000_000
     });
     assertUniqueIdsAndMacs(payload.nodes);
@@ -189,18 +200,28 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
     assertUniqueIdsAndMacs(payload.nodes);
   });
 
-  it('throws loud explicit error when critical retained override lacks a display name snapshot (I5 negative contract)', () => {
+  it('throws loud explicit error when critical retained offline node lacks a display name', () => {
     const devices = new Map<string, ManagedDevice>([
       ['router', makeManagedDevice('router', 'router', '192.168.88.1', makeMac(1))]
     ]);
     const nodeOverrides = new Map<string, DbNodeOverride>([
+      ['broken-crit', makeDbOverride('broken-crit', { alert_mode: 'critical' })]
+    ]);
+    const offlineNodes = new Map([
       [
         'broken-crit',
-        makeDbOverride('broken-crit', {
-          critical: true,
-          last_name: null,
-          last_parent_id: 'router'
-        })
+        {
+          node_id: 'broken-crit',
+          name: '',
+          node_type: 'host' as const,
+          ip: null,
+          mac: null,
+          vendor: null,
+          parent_id: 'router',
+          parent_label: null,
+          last_online_ts: 1_700_000_000,
+          offline_since_ts: 1_700_000_000
+        }
       ]
     ]);
     expect(() =>
@@ -213,6 +234,7 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
         nvrData: null,
         nvrLastErr: null,
         wifiData: { aps: [], clients: [], stale: false },
+        offlineNodes,
         dhcpLeases: new Map(),
         hostSnmpStats: new Map(),
         nodeOverrides,

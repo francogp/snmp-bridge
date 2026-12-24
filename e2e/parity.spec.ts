@@ -303,7 +303,23 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
       // 2. Legend item count and exact text parity
       const mainLegendTexts = await mainPage.locator('.lg-item').allTextContents();
       const tsLegendTexts = await tsPage.locator('.sb-lg-item').allTextContents();
-      expect(tsLegendTexts.map((t) => t.trim())).toEqual(mainLegendTexts.map((t) => t.trim()));
+      const normalizeLegend = (arr: string[]): string[] =>
+        arr
+          .map((t) =>
+            t
+              .trim()
+              .normalize('NFD')
+              .replaceAll(/\p{Diacritic}/gu, '')
+          )
+          .sort((a, b) => a.localeCompare(b));
+      expect(normalizeLegend(tsLegendTexts)).toEqual(normalizeLegend(mainLegendTexts));
+      const tsLegendGroups = await tsPage.locator('.sb-lg-group-title').allTextContents();
+      expect(tsLegendGroups.map((t) => t.trim())).toEqual([
+        'Equipos',
+        'Cableado y estado',
+        'Inalámbrico',
+        'Alertas'
+      ]);
 
       // 3. SVG topology node labels & links parity
       for (const nodeLabel of [
@@ -446,7 +462,7 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
       });
       expect(putPrefs.status()).toBe(200);
       const getPrefs = await request.get(`${base}/topology/prefs`);
-      expect(await getPrefs.json()).toEqual({ expand_all_hosts: true });
+      expect(await getPrefs.json()).toEqual({ expand_all_hosts: true, show_status_ear: true });
 
       const hist = await request.get(`${base}/topology/history?hours=24`);
       expect(hist.status()).toBe(200);

@@ -8,6 +8,15 @@ export type NodeStatus = 'up' | 'down' | 'stale' | 'arp';
 export type NodeZone = 'lan' | 'public';
 export type WifiBand = '2.4G' | '5G' | '6G' | 'wired' | 'backhaul' | 'unknown';
 export type HubKind = 'virtual_host' | 'multi_nic' | 'hub' | 'pending';
+export type AlertMode = 'normal' | 'critical' | 'ignored';
+
+export function isAlertMode(value: unknown): value is AlertMode {
+  return value === 'normal' || value === 'critical' || value === 'ignored';
+}
+
+export function isRetainedState(saved: boolean, alertMode: AlertMode): boolean {
+  return saved || alertMode === 'critical';
+}
 
 export type VmNicVendor = 'vmware' | 'kvm' | 'proxmox' | 'hyperv' | 'virtualbox' | 'unknown';
 
@@ -171,8 +180,9 @@ export interface BaseTopologyNode {
   readonly hdd?: HddSummary;
   readonly storage?: readonly StorageVolume[];
   readonly storage_used_pct?: number | null;
-  readonly critical?: boolean;
-  readonly ignore_alerts?: boolean;
+  readonly saved?: boolean;
+  readonly alert_mode?: AlertMode;
+  readonly is_intruder?: boolean;
   readonly last_seen_ts?: number | null;
   readonly delete_at_ts?: number | null;
 }
@@ -201,6 +211,7 @@ export interface RouterQueueMetric {
 
 export interface RouterNode extends BaseTopologyNode {
   readonly type: 'router';
+  readonly detect_intruders?: boolean;
   readonly queues?: readonly RouterQueueMetric[];
   readonly details?: {
     readonly interfaces?: readonly InterfaceDetail[];
@@ -289,6 +300,7 @@ export interface TopologyLink {
   readonly rx_mbps?: number | null;
   readonly tx_mbps?: number | null;
   readonly backhaul?: BackhaulInfo | null;
+  readonly synthetic?: boolean;
 }
 
 export interface CollectorStatus {
@@ -326,6 +338,7 @@ export interface TopologyPayload {
 
 export interface TopologyPrefs {
   readonly expand_all_hosts: boolean;
+  readonly show_status_ear?: boolean;
 }
 
 export interface HistoryPoint {

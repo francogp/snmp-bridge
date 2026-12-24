@@ -11,7 +11,7 @@ export function nodeColor(node: TopologyNode): string {
   if (node.type === 'switch') return '#7c3aed';
   if (node.type === 'hub') return '#f59e0b';
   if (node.type === 'nvr') return '#06b6d4';
-  if (node.type === 'ap') return '#d97706';
+  if (node.type === 'ap') return '#ec4899';
   if (node.type === 'camera') {
     if (node.status === 'up') return '#16a34a';
     return node.dropped ? '#f59e0b' : '#52525b';
@@ -24,7 +24,7 @@ export function nodeColor(node: TopologyNode): string {
   if (
     node.status === 'arp' ||
     node.source === 'arp_fallback' ||
-    (node.source === 'offline_retained' && !node.critical)
+    (node.source === 'offline_retained' && node.alert_mode !== 'critical')
   ) {
     return '#64748b';
   }

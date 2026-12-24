@@ -8,7 +8,6 @@ import { Database } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
 import { loadSettings } from '../src/server/config.ts';
-import { buildCriticalSnapshot, hasCriticalSnapshotChanged } from '../src/server/criticalNodes.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
@@ -202,6 +201,10 @@ describe('server/topologyBuilder', () => {
     expect(payload.nodes.some((n) => n.type === 'hub')).toBe(true);
     expect(payload.nodes.some((n) => n.type === 'nvr')).toBe(true);
     expect(payload.nodes.some((n) => n.type === 'camera')).toBe(true);
+    const nvrLink = payload.links.find((l) => l.target === 'nvr:main');
+    if (nvrLink) expect(nvrLink.status).toBe('up');
+    const camLink = payload.links.find((l) => l.target.startsWith('cam:'));
+    expect(camLink?.status).toBe('up');
     expect(payload.nodes.some((n) => n.type === 'ap')).toBe(true);
     expect(payload.nodes.some((n) => n.type === 'wifi_client' && n.name === 'MyPhone')).toBe(true);
     db.close();
@@ -322,58 +325,62 @@ describe('server/main all endpoints', () => {
     });
     expect(putPrefs.status).toBe(200);
     const getPrefs = await fetch(`${base}/topology/prefs`);
-    await expect(getPrefs.json()).resolves.toEqual({ expand_all_hosts: true });
+    await expect(getPrefs.json()).resolves.toEqual({
+      expand_all_hosts: true,
+      show_status_ear: true
+    });
 
     expect((await fetch(`${base}/topology/history?hours=6`)).status).toBe(200);
     expect((await fetch(`${base}/topology/unknown`)).status).toBe(404);
     expect((await fetch(`${base}/unknown-root`)).status).toBe(404);
 
-    // Critical node API validation and persistence
-    const badJson = await fetch(`${base}/topology/node-critical`, {
+    // Node state API validation and persistence
+    const badJson = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: '{bad'
     });
     expect(badJson.status).toBe(400);
 
-    const badBody = await fetch(`${base}/topology/node-critical`, {
+    const badBody = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: '', critical: 'yes' })
+      body: JSON.stringify({ id: '', saved: 'yes', alert_mode: 'invalid' })
     });
     expect(badBody.status).toBe(400);
 
-    const badOrigin = await fetch(`${base}/topology/node-critical`, {
+    const badOrigin = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', Origin: 'https://evil.example' },
-      body: JSON.stringify({ id: 'host:aa:bb', critical: true })
+      body: JSON.stringify({ id: 'host:aa:bb', saved: true, alert_mode: 'critical' })
     });
     expect(badOrigin.status).toBe(403);
 
-    const unknownNode = await fetch(`${base}/topology/node-critical`, {
+    const unknownNode = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'host:does-not-exist', critical: true })
+      body: JSON.stringify({ id: 'host:does-not-exist', saved: true, alert_mode: 'critical' })
     });
     expect(unknownNode.status).toBe(404);
     expect(db.getNodeOverrides().get('host:does-not-exist')).toBeUndefined();
     expect(() => state.rebuildTopology()).not.toThrow();
 
     db.upsertNodeOverride('host:aa:bb', 'Servidor Critico', 'server', 'rack A', 100);
-    const setCrit = await fetch(`${base}/topology/node-critical`, {
+    const setCrit = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'host:aa:bb', critical: true })
+      body: JSON.stringify({ id: 'host:aa:bb', saved: true, alert_mode: 'critical' })
     });
     expect(setCrit.status).toBe(200);
     expect(setCrit.headers.get('ETag')).toBeTruthy();
     const savedOv = db.getNodeOverrides().get('host:aa:bb');
-    expect(savedOv?.critical).toBe(true);
+    expect(savedOv?.saved).toBe(true);
+    expect(savedOv?.alert_mode).toBe('critical');
     expect(savedOv?.display_name).toBe('Servidor Critico');
     expect(savedOv?.node_kind).toBe('server');
     expect(savedOv?.notes).toBe('rack A');
 
-    // Legacy DB fixture migration (table without critical or last_* columns) run twice
+    // Destructive schema reset when opening a legacy DB without schema_version >= 2
     const legacyPath = join(mkdtempSync(join(tmpdir(), 'sb-legacy-')), 'metrics.sqlite');
     const rawLegacy = new Database(legacyPath);
     rawLegacy.exec(`CREATE TABLE node_overrides (
@@ -384,32 +391,26 @@ describe('server/main all endpoints', () => {
       updated_at INTEGER NOT NULL
     );
     INSERT INTO node_overrides (node_id, display_name, node_kind, notes, updated_at)
-    VALUES ('host:leg', 'Legacy Host', 'server', 'keep me', 1);`);
+    VALUES ('host:leg', 'Legacy Host', 'server', 'wipe me', 1);`);
     rawLegacy.close();
     const mig1 = new MetricsDB(legacyPath, 30);
     mig1.open();
+    expect(mig1.getNodeOverrides().size).toBe(0);
     mig1.close();
-    const mig2 = new MetricsDB(legacyPath, 30);
-    mig2.open();
-    expect(mig2.getNodeOverrides().get('host:leg')).toMatchObject({
-      display_name: 'Legacy Host',
-      node_kind: 'server',
-      notes: 'keep me',
-      critical: false
-    });
-    mig2.close();
 
     // Retained offline critical node keeps parent link and drops volatile metrics
-    const savedOvWithSnap = db.setNodeCritical('host:aa:bb', true, {
-      last_name: 'Srv Real',
-      last_type: 'host',
-      last_ip: '192.168.88.55',
-      last_mac: 'aa:bb:00:00:00:55',
-      last_parent_id: 'r1',
-      last_parent_label: 'ether2',
-      last_seen_ts: 200
+    db.recordOfflineNode({
+      node_id: 'host:aa:bb',
+      name: 'Srv Real',
+      node_type: 'host',
+      ip: '192.168.88.55',
+      mac: 'aa:bb:00:00:00:55',
+      vendor: null,
+      parent_id: 'r1',
+      parent_label: 'ether2',
+      last_online_ts: 200,
+      offline_since_ts: 200
     });
-    expect(savedOvWithSnap.last_parent_id).toBe('r1');
     const retainedPayload = buildTopologyPayload({
       settings,
       devices: new Map([
@@ -437,14 +438,16 @@ describe('server/main all endpoints', () => {
       nvrLastErr: null,
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
-      nodeOverrides: db.getNodeOverrides()
+      nodeOverrides: db.getNodeOverrides(),
+      offlineNodes: db.getOfflineNodes()
     }).payload;
     const retainedNode = retainedPayload.nodes.find((n) => n.id === 'host:aa:bb');
     expect(retainedNode).toMatchObject({
       id: 'host:aa:bb',
       name: 'Servidor Critico',
       status: 'down',
-      critical: true
+      saved: true,
+      alert_mode: 'critical'
     });
     expect(retainedNode?.cpu_pct).toBeUndefined();
     expect(retainedNode?.temp_c).toBeUndefined();
@@ -456,11 +459,10 @@ describe('server/main all endpoints', () => {
       status: 'down'
     });
 
-    // Unmarking clears persisted snapshot columns while preserving display_name/notes
-    const cleared = db.setNodeCritical('host:aa:bb', false);
-    expect(cleared.critical).toBe(false);
-    expect(cleared.last_name).toBeNull();
-    expect(cleared.last_parent_id).toBeNull();
+    // Unmarking preserves display_name/notes
+    const cleared = db.setNodeState('host:aa:bb', false, 'normal');
+    expect(cleared.saved).toBe(false);
+    expect(cleared.alert_mode).toBe('normal');
     expect(cleared.display_name).toBe('Servidor Critico');
     expect(cleared.notes).toBe('rack A');
 
@@ -539,15 +541,9 @@ describe('server/main all endpoints', () => {
             hypervisor_name: null,
             notes: null,
             updated_at: 200,
-            critical: true,
-            ignore_alerts: false,
-            last_name: null,
-            last_type: null,
-            last_ip: null,
-            last_mac: null,
-            last_parent_id: null,
-            last_parent_label: null,
-            last_seen_ts: null
+            saved: true,
+            alert_mode: 'critical',
+            detect_intruders: false
           }
         ]
       ]),
@@ -558,7 +554,8 @@ describe('server/main all endpoints', () => {
       name: 'Router Principal',
       custom_name: 'Router Principal',
       real_name: 'MikroTik-Core',
-      critical: true
+      saved: true,
+      alert_mode: 'critical'
     });
     expect(multiAliasPayload.collectors?.discovery).toEqual({
       active: true,
@@ -566,40 +563,23 @@ describe('server/main all endpoints', () => {
       total: 10
     });
 
-    // ignore_alerts API: validation, mutual exclusivity with critical, and persistence
-    const badIgnore = await fetch(`${base}/topology/node-ignore-alerts`, {
+    // node-state API: forbid ignored when unsaved, allow when saved
+    const badIgnore = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'host:aa:bb', ignore_alerts: 'yes' })
+      body: JSON.stringify({ id: 'host:aa:bb', saved: false, alert_mode: 'ignored' })
     });
     expect(badIgnore.status).toBe(400);
 
-    const unknownIgnore = await fetch(`${base}/topology/node-ignore-alerts`, {
+    const setIgnore = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'host:does-not-exist', ignore_alerts: true })
-    });
-    expect(unknownIgnore.status).toBe(404);
-
-    db.setNodeCritical('host:aa:bb', true, {
-      last_name: 'Srv Real',
-      last_type: 'host',
-      last_ip: '192.168.88.55',
-      last_mac: 'aa:bb:00:00:00:55',
-      last_parent_id: 'r1',
-      last_parent_label: 'ether2',
-      last_seen_ts: 200
-    });
-    const setIgnore = await fetch(`${base}/topology/node-ignore-alerts`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'host:aa:bb', ignore_alerts: true })
+      body: JSON.stringify({ id: 'host:aa:bb', saved: true, alert_mode: 'ignored' })
     });
     expect(setIgnore.status).toBe(200);
     const ignoredOv = db.getNodeOverrides().get('host:aa:bb');
-    expect(ignoredOv?.ignore_alerts).toBe(true);
-    expect(ignoredOv?.critical).toBe(false);
-    expect(ignoredOv?.last_name).toBeNull();
+    expect(ignoredOv?.saved).toBe(true);
+    expect(ignoredOv?.alert_mode).toBe('ignored');
     expect(ignoredOv?.display_name).toBe('Alias Nuevo');
 
     // icon_kind API: validation, preservation of existing overrides (including node_kind), and null reset
@@ -634,7 +614,7 @@ describe('server/main all endpoints', () => {
     const iconOv = db.getNodeOverrides().get('host:aa:bb');
     expect(iconOv?.icon_kind).toBe('printer');
     expect(iconOv?.display_name).toBe('Alias Nuevo');
-    expect(iconOv?.ignore_alerts).toBe(true);
+    expect(iconOv?.alert_mode).toBe('ignored');
 
     const resetIcon = await fetch(`${base}/topology/icon-kind`, {
       method: 'PUT',
@@ -649,89 +629,6 @@ describe('server/main all endpoints', () => {
     expect(disabledPoll.aps).toEqual([]);
     await tplink.shutdown();
     db.close();
-  });
-});
-
-describe('server/criticalNodes', () => {
-  it('builds snapshots with real_name preference and null fallbacks', () => {
-    const snapWithLink = buildCriticalSnapshot(
-      {
-        id: 'host:1',
-        name: 'AliasName',
-        real_name: 'RealHost',
-        type: 'host',
-        status: 'up',
-        ip: '192.168.88.10',
-        mac: 'aa:bb:cc:dd:ee:01'
-      },
-      { source: 'r1', target: 'host:1', label: 'ether2', status: 'up' },
-      500
-    );
-    expect(snapWithLink).toEqual({
-      last_name: 'RealHost',
-      last_type: 'host',
-      last_ip: '192.168.88.10',
-      last_mac: 'aa:bb:cc:dd:ee:01',
-      last_parent_id: 'r1',
-      last_parent_label: 'ether2',
-      last_seen_ts: 500
-    });
-
-    const snapNoLink = buildCriticalSnapshot(
-      { id: 'host:2', name: 'OnlyName', type: 'switch', status: 'up' },
-      undefined,
-      600
-    );
-    expect(snapNoLink).toEqual({
-      last_name: 'OnlyName',
-      last_type: 'switch',
-      last_ip: null,
-      last_mac: null,
-      last_parent_id: null,
-      last_parent_label: null,
-      last_seen_ts: 600
-    });
-  });
-
-  it('detects changes across snapshot fields and ignores unchanged snapshots', () => {
-    const baseOv = {
-      node_id: 'host:1',
-      display_name: null,
-      node_kind: null,
-      icon_kind: null,
-      hypervisor_name: null,
-      notes: null,
-      updated_at: 100,
-      critical: true,
-      ignore_alerts: false,
-      last_name: 'RealHost',
-      last_type: 'host',
-      last_ip: '192.168.88.10',
-      last_mac: 'aa:bb:cc:dd:ee:01',
-      last_parent_id: 'r1',
-      last_parent_label: 'ether2',
-      last_seen_ts: 100
-    };
-    const sameSnap = {
-      last_name: 'RealHost',
-      last_type: 'host',
-      last_ip: '192.168.88.10',
-      last_mac: 'aa:bb:cc:dd:ee:01',
-      last_parent_id: 'r1',
-      last_parent_label: 'ether2',
-      last_seen_ts: 999
-    };
-    expect(hasCriticalSnapshotChanged(sameSnap, baseOv)).toBe(false);
-    expect(hasCriticalSnapshotChanged({ ...sameSnap, last_name: 'Renamed' }, baseOv)).toBe(true);
-    expect(hasCriticalSnapshotChanged({ ...sameSnap, last_type: 'switch' }, baseOv)).toBe(true);
-    expect(hasCriticalSnapshotChanged({ ...sameSnap, last_ip: '192.168.88.99' }, baseOv)).toBe(
-      true
-    );
-    expect(hasCriticalSnapshotChanged({ ...sameSnap, last_mac: null }, baseOv)).toBe(true);
-    expect(hasCriticalSnapshotChanged({ ...sameSnap, last_parent_id: 'sw1' }, baseOv)).toBe(true);
-    expect(hasCriticalSnapshotChanged({ ...sameSnap, last_parent_label: 'Port3' }, baseOv)).toBe(
-      true
-    );
   });
 });
 
@@ -1152,15 +1049,9 @@ describe('server/topologyBuilder regressions', () => {
             hypervisor_name: null,
             notes: null,
             updated_at: 200,
-            critical: true,
-            ignore_alerts: false,
-            last_name: 'laboratorio',
-            last_type: 'host',
-            last_ip: '192.168.0.178',
-            last_mac: mac,
-            last_parent_id: 'router:192.168.0.1',
-            last_parent_label: 'ether2',
-            last_seen_ts: 100
+            saved: true,
+            alert_mode: 'critical' as const,
+            detect_intruders: false
           }
         ]
       ])
@@ -1214,15 +1105,9 @@ describe('server/topologyBuilder regressions', () => {
             hypervisor_name: null,
             notes: null,
             updated_at: 200,
-            critical: false,
-            ignore_alerts: false,
-            last_name: null,
-            last_type: null,
-            last_ip: null,
-            last_mac: null,
-            last_parent_id: null,
-            last_parent_label: null,
-            last_seen_ts: null
+            saved: false,
+            alert_mode: 'normal' as const,
+            detect_intruders: false
           }
         ]
       ])

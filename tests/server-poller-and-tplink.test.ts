@@ -490,7 +490,7 @@ describe('server/poller offline transition semantics', () => {
     expect(db.getOfflineNodes().has(hostId)).toBe(false);
   });
 
-  it('skips offline_nodes for critical nodes (already retained by critical_retained)', () => {
+  it('records offline_nodes for critical nodes so they stay retained without pruning', () => {
     const { state, db } = createOfflineTestState();
     const t1 = 1_700_000_000;
     const t2 = t1 + 300;
@@ -499,7 +499,7 @@ describe('server/poller offline transition semantics', () => {
     const hostNode = state.topologyPayload.nodes.find((n) => n.mac === 'AA:BB:CC:00:00:50');
     const hostId = hostNode?.id ?? '';
     expect(hostId).toBeTruthy();
-    state.setNodeCritical(hostId, true);
+    state.setNodeState(hostId, false, 'critical');
 
     const router = state.devices.get('router');
     const sw = state.devices.get('switch');
@@ -508,10 +508,14 @@ describe('server/poller offline transition semantics', () => {
     if (sw?.topo) sw.topo.fdb = [];
 
     state.rebuildTopology(t2);
-    expect(db.getOfflineNodes().has(hostId)).toBe(false);
+    expect(db.getOfflineNodes().has(hostId)).toBe(true);
+    state.rebuildTopology(t2 + 1);
+    expect(state.topologyPayload.nodes.find((n) => n.id === hostId)?.source).toBe(
+      'critical_retained'
+    );
   });
 
-  it('transitions offline critical node to offline_retained with fresh 72h timer on unpin or ignore_alerts', () => {
+  it('transitions offline critical node to offline_retained with fresh 72h timer on unpin or ignored', () => {
     const { state, db } = createOfflineTestState();
     const t1 = 1_700_000_000;
     const t2 = t1 + 100 * 3600;
@@ -521,7 +525,7 @@ describe('server/poller offline transition semantics', () => {
     const hostId = hostNode?.id ?? '';
     expect(hostId).toBeTruthy();
 
-    state.setNodeCritical(hostId, true);
+    state.setNodeState(hostId, false, 'critical');
     const router = state.devices.get('router');
     const sw = state.devices.get('switch');
     if (router?.topo)
@@ -541,15 +545,17 @@ describe('server/poller offline transition semantics', () => {
       last_online_ts: t1,
       offline_since_ts: t1 - 200 * 3600
     });
+    state.reloadPersistedState();
     state.runDailyCleanup(t2);
     state.rebuildTopology(t2);
     expect(db.getOfflineNodes().has(hostId)).toBe(true);
+    state.rebuildTopology(t2 + 1);
     expect(state.topologyPayload.nodes.find((n) => n.id === hostId)?.source).toBe(
       'critical_retained'
     );
 
     // Unpinning while offline transitions to offline_retained with reset offline_since_ts
-    state.setNodeCritical(hostId, false);
+    state.setNodeState(hostId, false, 'normal');
     const afterUnpin = state.topologyPayload.nodes.find((n) => n.id === hostId);
     expect(afterUnpin?.source).toBe('offline_retained');
     const offAfterUnpin = db.getOfflineNodes().get(hostId);
@@ -561,14 +567,14 @@ describe('server/poller offline transition semantics', () => {
     state.rebuildTopology(before72h);
     expect(db.getOfflineNodes().has(hostId)).toBe(true);
 
-    // Re-pin then switch directly to ignore_alerts while offline
-    state.setNodeCritical(hostId, true);
-    state.setNodeIgnoreAlerts(hostId, true);
+    // Re-save then switch to ignored while offline (saved nodes never expire)
+    state.setNodeState(hostId, true, 'ignored');
     const afterIgnore = state.topologyPayload.nodes.find((n) => n.id === hostId);
     expect(afterIgnore?.source).toBe('offline_retained');
-    expect(afterIgnore?.ignore_alerts).toBe(true);
+    expect(afterIgnore?.alert_mode).toBe('ignored');
 
-    // Now that it is no longer critical, pruning past 72h removes it
+    // Unsaving resets to normal and starts fresh 72h timer; past 72h prunes it
+    state.setNodeState(hostId, false, 'normal');
     const farPast = (db.getOfflineNodes().get(hostId)?.offline_since_ts ?? t2) + 73 * 3600;
     state.runDailyCleanup(farPast);
     state.rebuildTopology(farPast);
@@ -601,20 +607,19 @@ describe('server/poller offline transition semantics', () => {
       { poll: vi.fn(), shutdown: vi.fn() }
     );
     const t1 = 1_700_000_000;
-    db.setNodeCritical(
-      'host:crit-zero',
-      true,
-      {
-        last_name: 'Crit-Zero',
-        last_type: 'host',
-        last_ip: '192.168.88.222',
-        last_mac: 'AA:BB:CC:00:00:77',
-        last_parent_id: null,
-        last_parent_label: null,
-        last_seen_ts: t1
-      },
-      t1
-    );
+    db.setNodeState('host:crit-zero', false, 'critical', t1);
+    db.recordOfflineNode({
+      node_id: 'host:crit-zero',
+      name: 'Crit-Zero',
+      node_type: 'host',
+      ip: '192.168.88.222',
+      mac: 'AA:BB:CC:00:00:77',
+      vendor: null,
+      parent_id: null,
+      parent_label: null,
+      last_online_ts: t1,
+      offline_since_ts: t1
+    });
     state.reloadPersistedState();
     state.runDailyCleanup(t1 + 365 * 24 * 3600);
     state.rebuildTopology(t1 + 365 * 24 * 3600);

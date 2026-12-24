@@ -155,7 +155,7 @@ describe('Deterministic port-based horizontal layout ordering', () => {
         type: 'host',
         status: 'down',
         source: 'critical_retained',
-        critical: true,
+        alert_mode: 'critical',
         ip: '192.168.88.250',
         mac: 'AA:BB:CC:00:00:FA'
       },

@@ -77,8 +77,9 @@ describe('server/security', () => {
       expect(prefsGet1.headers.get('content-security-policy')).toContain(
         "frame-ancestors 'self' http://127.0.0.1:8080"
       );
-      expect((await prefsGet1.json()) as { expand_all_hosts: boolean }).toEqual({
-        expand_all_hosts: false
+      await expect(prefsGet1.json()).resolves.toEqual({
+        expand_all_hosts: false,
+        show_status_ear: true
       });
 
       const prefsPut = await fetch(`${base}/topology/prefs`, {
@@ -87,10 +88,23 @@ describe('server/security', () => {
         body: JSON.stringify({ expand_all_hosts: true })
       });
       expect(prefsPut.status).toBe(200);
-      expect((await prefsPut.json()) as { expand_all_hosts: boolean }).toEqual({
-        expand_all_hosts: true
+      await expect(prefsPut.json()).resolves.toEqual({
+        expand_all_hosts: true,
+        show_status_ear: true
       });
       expect(db.getMeta('ui_expand_all_hosts')).toBe('1');
+
+      const prefsPutEar = await fetch(`${base}/topology/prefs`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ show_status_ear: false })
+      });
+      expect(prefsPutEar.status).toBe(200);
+      await expect(prefsPutEar.json()).resolves.toEqual({
+        expand_all_hosts: true,
+        show_status_ear: false
+      });
+      expect(db.getMeta('ui_show_status_ear')).toBe('0');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();

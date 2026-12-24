@@ -9,11 +9,29 @@ import { Database } from 'node:sqlite';
 import { type DeviceKind, isDeviceKind } from '../shared/deviceKinds.ts';
 import { numOrNull } from '../shared/format.ts';
 import { asText } from '../shared/normalize.ts';
+import { type AlertMode, isAlertMode } from '../shared/types.ts';
 
 const SECONDS_PER_DAY = 86400;
 const SECONDS_PER_HOUR = 3600;
 const HISTORY_BUCKET_SECONDS = 300;
 const BUSY_TIMEOUT_MS = 5000;
+export const SCHEMA_VERSION = 2;
+
+const DROP_ALL_TABLES_SQL = `
+DROP TABLE IF EXISTS router_samples;
+DROP TABLE IF EXISTS interface_samples;
+DROP TABLE IF EXISTS nvr_camera_state;
+DROP TABLE IF EXISTS device_samples;
+DROP TABLE IF EXISTS node_overrides;
+DROP TABLE IF EXISTS oui_cache;
+DROP TABLE IF EXISTS meta;
+DROP TABLE IF EXISTS offline_nodes;
+`;
+
+function parseAlertMode(raw: unknown): AlertMode {
+  if (isAlertMode(raw)) return raw;
+  throw new Error(`Invalid alert_mode in node_overrides: ${String(raw)}`);
+}
 
 export type InterfaceSampleRow = readonly [
   ts: number,
@@ -37,16 +55,6 @@ export interface CameraHistoryEntry {
   readonly last_online_ts: number | null;
 }
 
-export interface CriticalNodeSnapshot {
-  readonly last_name: string | null;
-  readonly last_type: string | null;
-  readonly last_ip: string | null;
-  readonly last_mac: string | null;
-  readonly last_parent_id: string | null;
-  readonly last_parent_label: string | null;
-  readonly last_seen_ts: number | null;
-}
-
 export interface DbOfflineNode {
   readonly node_id: string;
   readonly name: string;
@@ -60,15 +68,16 @@ export interface DbOfflineNode {
   readonly offline_since_ts: number;
 }
 
-export interface DbNodeOverride extends CriticalNodeSnapshot {
+export interface DbNodeOverride {
   readonly node_id: string;
   readonly display_name: string | null;
   readonly node_kind: string | null;
   readonly icon_kind: DeviceKind | null;
   readonly hypervisor_name: string | null;
   readonly notes: string | null;
-  readonly critical: boolean;
-  readonly ignore_alerts: boolean;
+  readonly saved: boolean;
+  readonly alert_mode: AlertMode;
+  readonly detect_intruders: boolean;
   readonly updated_at: number;
 }
 
@@ -183,16 +192,14 @@ CREATE TABLE IF NOT EXISTS node_overrides (
   display_name TEXT,
   node_kind TEXT,
   icon_kind TEXT,
+  hypervisor_name TEXT,
   notes TEXT,
-  critical INTEGER NOT NULL DEFAULT 0,
-  last_name TEXT,
-  last_type TEXT,
-  last_ip TEXT,
-  last_mac TEXT,
-  last_parent_id TEXT,
-  last_parent_label TEXT,
-  last_seen_ts INTEGER,
-  updated_at INTEGER NOT NULL
+  saved INTEGER NOT NULL DEFAULT 0 CHECK (saved IN (0, 1)),
+  alert_mode TEXT NOT NULL DEFAULT 'normal' CHECK (alert_mode IN ('normal', 'critical', 'ignored')),
+  detect_intruders INTEGER NOT NULL DEFAULT 0 CHECK (detect_intruders IN (0, 1)),
+  updated_at INTEGER NOT NULL,
+  CHECK (NOT (alert_mode = 'ignored' AND saved = 0)),
+  CHECK (NOT (detect_intruders = 1 AND saved = 0))
 );
 CREATE TABLE IF NOT EXISTS oui_cache (
   prefix TEXT PRIMARY KEY,
@@ -238,22 +245,14 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
     icon_kind: isDeviceKind(r.icon_kind) ? r.icon_kind : null,
     hypervisor_name: strOrNull(r.hypervisor_name),
     notes: strOrNull(r.notes),
-    critical: Boolean(r.critical),
-    ignore_alerts: Boolean(r.ignore_alerts),
-    last_name: strOrNull(r.last_name),
-    last_type: strOrNull(r.last_type),
-    last_ip: strOrNull(r.last_ip),
-    last_mac: strOrNull(r.last_mac),
-    last_parent_id: strOrNull(r.last_parent_id),
-    last_parent_label: strOrNull(r.last_parent_label),
-    last_seen_ts: numOrNull(r.last_seen_ts),
+    saved: Boolean(r.saved),
+    alert_mode: parseAlertMode(r.alert_mode),
+    detect_intruders: Boolean(r.detect_intruders),
     updated_at: Number(r.updated_at ?? 0)
   };
 }
 
-const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, critical, ignore_alerts,
-  last_name, last_type, last_ip, last_mac,
-  last_parent_id, last_parent_label, last_seen_ts, updated_at
+const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, saved, alert_mode, detect_intruders, updated_at
   FROM node_overrides`;
 
 function strOrNull(v: unknown): string | null {
@@ -287,45 +286,55 @@ export class MetricsDB {
     db.exec('PRAGMA journal_mode=WAL;');
     db.exec(`PRAGMA busy_timeout=${String(BUSY_TIMEOUT_MS)};`);
     db.exec('PRAGMA synchronous=NORMAL;');
-    db.exec(SCHEMA_SQL);
-    this.ensureColumn(db, 'router_samples', 'temp_c', 'REAL');
-    this.ensureColumn(db, 'device_samples', 'temp_c', 'REAL');
-    this.ensureColumn(db, 'node_overrides', 'critical', 'INTEGER NOT NULL DEFAULT 0');
-    this.ensureColumn(db, 'node_overrides', 'icon_kind', 'TEXT');
-    this.ensureColumn(db, 'node_overrides', 'hypervisor_name', 'TEXT');
-    this.ensureColumn(db, 'node_overrides', 'ignore_alerts', 'INTEGER NOT NULL DEFAULT 0');
-    this.ensureColumn(db, 'node_overrides', 'last_name', 'TEXT');
-    this.ensureColumn(db, 'node_overrides', 'last_type', 'TEXT');
-    this.ensureColumn(db, 'node_overrides', 'last_ip', 'TEXT');
-    this.ensureColumn(db, 'node_overrides', 'last_mac', 'TEXT');
-    this.ensureColumn(db, 'node_overrides', 'last_parent_id', 'TEXT');
-    this.ensureColumn(db, 'node_overrides', 'last_parent_label', 'TEXT');
-    this.ensureColumn(db, 'node_overrides', 'last_seen_ts', 'INTEGER');
+    this.initializeOrResetSchema(db);
     this.conn = db;
   }
 
-  private ensureColumn(
-    db: Database,
-    table: 'router_samples' | 'device_samples' | 'node_overrides',
-    column:
-      | 'temp_c'
-      | 'icon_kind'
-      | 'hypervisor_name'
-      | 'critical'
-      | 'ignore_alerts'
-      | 'last_name'
-      | 'last_type'
-      | 'last_ip'
-      | 'last_mac'
-      | 'last_parent_id'
-      | 'last_parent_label'
-      | 'last_seen_ts',
-    ddlType: 'REAL' | 'TEXT' | 'INTEGER' | 'INTEGER NOT NULL DEFAULT 0'
-  ): void {
-    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
-    if (!cols.some((c) => c.name === column)) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddlType}`);
+  private initializeOrResetSchema(db: Database): void {
+    const tables = db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+      .all() as Array<{ name?: string }>;
+    const hasExistingTables = tables.length > 0;
+    const hasMeta = tables.some((t) => t.name === 'meta');
+    let storedVersion: number | null = null;
+    if (hasMeta) {
+      const row = db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get() as
+        | { value?: unknown }
+        | undefined;
+      if (row?.value !== undefined && row.value !== null) {
+        const parsed = Number.parseInt(asText(row.value), 10);
+        storedVersion = Number.isFinite(parsed) ? parsed : null;
+      }
     }
+    if (storedVersion !== null && storedVersion > SCHEMA_VERSION) {
+      db.close();
+      throw new Error(
+        `Unsupported database schema_version=${String(storedVersion)} (max supported: ${String(SCHEMA_VERSION)}). Refusing to downgrade or reset.`
+      );
+    }
+    const applySchema = (): void => {
+      db.exec(SCHEMA_SQL);
+      db.prepare(
+        `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      ).run(String(SCHEMA_VERSION));
+    };
+    if (hasExistingTables && (storedVersion === null || storedVersion < SCHEMA_VERSION)) {
+      console.warn(
+        `[db] Older schema detected (version=${storedVersion === null ? 'legacy/unknown' : String(storedVersion)} < ${String(SCHEMA_VERSION)}); dropping and recreating all tables.`
+      );
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec(DROP_ALL_TABLES_SQL);
+        applySchema();
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return;
+    }
+    applySchema();
   }
 
   private sanitizeTempC(raw: number | null | undefined): number | null {
@@ -639,13 +648,18 @@ export class MetricsDB {
     return out;
   }
 
-  private getNodeOverride(nodeId: string): DbNodeOverride {
+  private findNodeOverride(nodeId: string): DbNodeOverride | undefined {
     const db = this.requireConn();
     const row = db.prepare(`${NODE_OVERRIDE_SELECT} WHERE node_id = ?`).get(nodeId) as
       | Record<string, unknown>
       | undefined;
-    if (!row) throw new Error(`Failed to read node_override for ${nodeId}`);
-    return mapNodeOverrideRow(row);
+    return row ? mapNodeOverrideRow(row) : undefined;
+  }
+
+  private getNodeOverride(nodeId: string): DbNodeOverride {
+    const found = this.findNodeOverride(nodeId);
+    if (!found) throw new Error(`Failed to read node_override for ${nodeId}`);
+    return found;
   }
 
   public getNodeOverrides(): Map<string, DbNodeOverride> {
@@ -757,94 +771,50 @@ export class MetricsDB {
     return this.getNodeOverride(validId);
   }
 
-  public setNodeIgnoreAlerts(
+  public setNodeState(
     nodeId: string,
-    ignoreAlerts: boolean,
+    saved: boolean,
+    alertMode: AlertMode,
     updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbNodeOverride {
     const validId = assertValidNodeId(nodeId);
+    if (alertMode === 'ignored' && !saved) {
+      throw new Error("Cannot set alert_mode='ignored' on an unsaved node");
+    }
     const db = this.requireConn();
-    const ignoreInt = ignoreAlerts ? 1 : 0;
-    const updateClause = ignoreAlerts
-      ? `ignore_alerts = 1,
-         critical = 0,
-         last_name = NULL,
-         last_type = NULL,
-         last_ip = NULL,
-         last_mac = NULL,
-         last_parent_id = NULL,
-         last_parent_label = NULL,
-         last_seen_ts = NULL,
-         updated_at = excluded.updated_at`
-      : `ignore_alerts = 0,
-         updated_at = excluded.updated_at`;
+    const existing = this.findNodeOverride(validId);
+    if (!saved && existing?.detect_intruders) {
+      throw new Error('Cannot unsave a router while detect_intruders is enabled');
+    }
     db.prepare(
-      `INSERT INTO node_overrides (node_id, ignore_alerts, critical, updated_at)
-       VALUES (?, ?, 0, ?)
+      `INSERT INTO node_overrides (node_id, saved, alert_mode, detect_intruders, updated_at)
+       VALUES (?, ?, ?, 0, ?)
        ON CONFLICT(node_id) DO UPDATE SET
-         ${updateClause}`
-    ).run(validId, ignoreInt, updatedAt);
+         saved = excluded.saved,
+         alert_mode = excluded.alert_mode,
+         updated_at = excluded.updated_at`
+    ).run(validId, saved ? 1 : 0, alertMode, updatedAt);
     return this.getNodeOverride(validId);
   }
 
-  public setNodeCritical(
+  public setRouterDetectIntruders(
     nodeId: string,
-    critical: boolean,
-    snapshot?: CriticalNodeSnapshot,
+    detectIntruders: boolean,
     updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbNodeOverride {
     const validId = assertValidNodeId(nodeId);
     const db = this.requireConn();
-    const critInt = critical ? 1 : 0;
-    const snap: CriticalNodeSnapshot = snapshot ?? {
-      last_name: null,
-      last_type: null,
-      last_ip: null,
-      last_mac: null,
-      last_parent_id: null,
-      last_parent_label: null,
-      last_seen_ts: null
-    };
-    const updateClause = critical
-      ? `critical = excluded.critical,
-         ignore_alerts = 0,
-         last_name = COALESCE(excluded.last_name, node_overrides.last_name),
-         last_type = COALESCE(excluded.last_type, node_overrides.last_type),
-         last_ip = COALESCE(excluded.last_ip, node_overrides.last_ip),
-         last_mac = COALESCE(excluded.last_mac, node_overrides.last_mac),
-         last_parent_id = COALESCE(excluded.last_parent_id, node_overrides.last_parent_id),
-         last_parent_label = COALESCE(excluded.last_parent_label, node_overrides.last_parent_label),
-         last_seen_ts = COALESCE(excluded.last_seen_ts, node_overrides.last_seen_ts),
-         updated_at = excluded.updated_at`
-      : `critical = 0,
-         last_name = NULL,
-         last_type = NULL,
-         last_ip = NULL,
-         last_mac = NULL,
-         last_parent_id = NULL,
-         last_parent_label = NULL,
-         last_seen_ts = NULL,
-         updated_at = excluded.updated_at`;
+    const existing = this.findNodeOverride(validId);
+    if (detectIntruders && !existing?.saved) {
+      throw new Error('Cannot enable detect_intruders on an unsaved router');
+    }
     db.prepare(
-      `INSERT INTO node_overrides (
-         node_id, display_name, node_kind, notes, critical,
-         last_name, last_type, last_ip, last_mac,
-         last_parent_id, last_parent_label, last_seen_ts, updated_at
-       )
-       VALUES (?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(node_id) DO UPDATE SET ${updateClause}`
-    ).run(
-      validId,
-      critInt,
-      critical ? snap.last_name : null,
-      critical ? snap.last_type : null,
-      critical ? snap.last_ip : null,
-      critical ? snap.last_mac : null,
-      critical ? snap.last_parent_id : null,
-      critical ? snap.last_parent_label : null,
-      critical ? snap.last_seen_ts : null,
-      updatedAt
-    );
+      `INSERT INTO node_overrides (node_id, saved, alert_mode, detect_intruders, updated_at)
+       VALUES (?, ?, 'normal', ?, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         detect_intruders = excluded.detect_intruders,
+         updated_at = excluded.updated_at`
+    ).run(validId, existing?.saved ? 1 : 0, detectIntruders ? 1 : 0, updatedAt);
     return this.getNodeOverride(validId);
   }
 
@@ -948,6 +918,15 @@ export class MetricsDB {
     );
   }
 
+  public resetOfflineSinceTs(nodeId: string, nowTs: number): void {
+    const validId = assertValidNodeId(nodeId);
+    const db = this.requireConn();
+    db.prepare('UPDATE offline_nodes SET offline_since_ts = ? WHERE node_id = ?').run(
+      nowTs,
+      validId
+    );
+  }
+
   public clearOfflineNodes(nodeIds: readonly string[]): void {
     if (!nodeIds.length) return;
     const db = this.requireConn();
@@ -967,26 +946,27 @@ export class MetricsDB {
     nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): number {
     const db = this.requireConn();
-    if (retentionHours <= 0) {
-      return Number(
-        db
-          .prepare(
-            `DELETE FROM offline_nodes
-             WHERE node_id NOT IN (SELECT node_id FROM node_overrides WHERE critical = 1)`
-          )
-          .run().changes
-      );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const notRetainedClause = `NOT EXISTS (
+        SELECT 1 FROM node_overrides o
+        WHERE o.node_id = offline_nodes.node_id
+          AND (o.saved = 1 OR o.alert_mode = 'critical')
+      )`;
+      const res =
+        retentionHours <= 0
+          ? db.prepare(`DELETE FROM offline_nodes WHERE ${notRetainedClause}`).run()
+          : db
+              .prepare(
+                `DELETE FROM offline_nodes WHERE offline_since_ts < ? AND ${notRetainedClause}`
+              )
+              .run(nowSec - retentionHours * SECONDS_PER_HOUR);
+      db.exec('COMMIT');
+      return Number(res.changes);
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
     }
-    const cutoff = nowSec - retentionHours * SECONDS_PER_HOUR;
-    return Number(
-      db
-        .prepare(
-          `DELETE FROM offline_nodes
-           WHERE offline_since_ts < ?
-             AND node_id NOT IN (SELECT node_id FROM node_overrides WHERE critical = 1)`
-        )
-        .run(cutoff).changes
-    );
   }
 
   public setMeta(key: string, value: string): void {

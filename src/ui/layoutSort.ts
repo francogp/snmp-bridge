@@ -128,7 +128,7 @@ export function compareRootNodes(a: TopologyNode, b: TopologyNode): number {
  * Critical nodes always stay in the primary visible group.
  */
 export function isInactiveOrArpHost(node: TopologyNode): boolean {
-  if (node.critical) return false;
+  if (node.alert_mode === 'critical' || node.is_intruder) return false;
   if (
     node.source === 'arp' ||
     node.source === 'arp_fallback' ||

@@ -21,6 +21,9 @@ Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON 
 - **Mouse wheel**: zoom centered on cursor (`Shift`+wheel or trackpad `deltaX` pans horizontally).
 - **`Centrar todo`**: fit entire visible graph into the viewport.
 - **`Refrescar`**: clears negative discovery cache, reloads `node_overrides`, re-probes `sysName`/`sysDescr` for all known devices, polls metrics/topology, and rebuilds the graph.
+- **`Mostrar estados`** (persistent checkbox next to `Expandir hosts`, default ON via `GET/PUT /topology/prefs`): toggles the integrated right-side **Rack Ear** trust/status strip (`Guardado`, `Crítico`, `Intruso`, `Ignorar alarmas`) while keeping alert badges visible.
+- **Node trust & intruder model (`SCHEMA_VERSION = 2`)**: supports `Guardado` (never pruned), `Normal`, `Crítico` (red offline alert), and `Ignorar alarmas` (requires `Guardado`), plus per-router `Detectar intrusos` policy (nearest-ancestor BFS). `wan` nodes can be saved/marked critical; only `hub` is rejected (`HTTP 400`). Unused empty NVR camera slots are excluded from intruder detection. Intruders are never hidden in collapsed groups or `Caché ARP / Desconectados`, and offline/ARP intruders keep a dashed red border. **Migration note**: upgrading from older DB schemas (`< 2` or legacy missing `schema_version`) automatically drops and recreates SQLite tables.
+- **Grouped legend & AP contrast**: legend entries are grouped under `Equipos`, `Cableado y estado`, `Inalámbrico`, and `Alertas`; AP EasyMesh uses magenta (`#ec4899`) to contrast clearly against Wi-Fi 2.4 GHz (`#f59e0b`).
 
 ## Quick Start (GHCR + Docker Compose / Arcane)
 

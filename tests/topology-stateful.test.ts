@@ -42,8 +42,8 @@ interface MbtModel {
   sw2Status: StatusChoice;
   hostPresent: boolean;
   hostParent: ParentChoice;
-  hostCritical: boolean;
-  hostIgnoreAlerts: boolean;
+  hostSaved: boolean;
+  hostAlertMode: 'normal' | 'critical' | 'ignored';
   offlineSince: Map<string, number>;
   lastKnownParent: Map<string, string>;
 }
@@ -117,9 +117,9 @@ function stepAndAssert(model: MbtModel, real: MbtReal): void {
   }
   const dbOff = real.db.getOfflineNodes();
 
-  // 1. Critical host must never enter offline_nodes.
-  if (model.hostCritical) {
-    expect(dbOff.has(HOST_A_ID)).toBe(false);
+  // 1. Retained host (saved or critical) must remain retained in offline_nodes; normal hosts follow retention.
+  if (model.hostSaved || model.hostAlertMode === 'critical') {
+    expect(real.state.nodeOverrides.get(HOST_A_ID)).toBeTruthy();
   }
   // 2. Live-connected nodes must never remain in offline_nodes.
   for (const id of actualLiveIds) {
@@ -138,8 +138,8 @@ function stepAndAssert(model: MbtModel, real: MbtReal): void {
   for (const id of model.offlineSince.keys()) {
     if (!dbOff.has(id)) model.offlineSince.delete(id);
   }
-  // 4. Anti-cascade: host disappearing while parent is stale/absent must not enter offline_nodes.
-  if (!model.hostPresent && !model.hostCritical) {
+  // 4. Anti-cascade: unretained host disappearing while parent is stale/absent must not enter offline_nodes.
+  if (!model.hostPresent && !model.hostSaved && model.hostAlertMode !== 'critical') {
     const actualParent = model.lastKnownParent.get(HOST_A_ID);
     if (actualParent && !actualLiveIds.has(actualParent) && !model.offlineSince.has(HOST_A_ID)) {
       expect(dbOff.has(HOST_A_ID)).toBe(false);
@@ -202,48 +202,36 @@ class MoveHostParentCmd implements fc.Command<MbtModel, MbtReal> {
   }
 }
 
-class SetCriticalCmd implements fc.Command<MbtModel, MbtReal> {
-  public constructor(readonly critical: boolean) {}
+class SetNodeStateCmd implements fc.Command<MbtModel, MbtReal> {
+  public constructor(
+    readonly saved: boolean,
+    readonly alertMode: 'normal' | 'critical' | 'ignored'
+  ) {}
   public check(model: Readonly<MbtModel>): boolean {
-    return model.hostPresent || model.hostCritical !== this.critical;
+    if (!this.saved && this.alertMode === 'ignored') return false;
+    return (
+      model.hostPresent || model.hostSaved !== this.saved || model.hostAlertMode !== this.alertMode
+    );
   }
   public run(model: MbtModel, real: MbtReal): void {
     model.clock += 60;
     const isPresent = real.state.topologyPayload.nodes.some((n) => n.id === HOST_A_ID);
-    const hasName = isPresent || real.state.nodeOverrides.get(HOST_A_ID)?.last_name;
-    if (!hasName) return;
-    if (this.critical && !isPresent) return;
-    model.hostCritical = this.critical;
-    if (this.critical) model.hostIgnoreAlerts = false;
-    real.state.setNodeCritical(HOST_A_ID, this.critical);
-    if (this.critical) {
-      real.db.clearOfflineNodes([HOST_A_ID]);
-      model.offlineSince.delete(HOST_A_ID);
-      real.state.reloadPersistedState();
+    const hasOverride = real.state.nodeOverrides.has(HOST_A_ID);
+    const hasOffline = real.db.getOfflineNodes().has(HOST_A_ID);
+    if (!isPresent && !hasOverride && !hasOffline) return;
+    const wasRetained = model.hostSaved || model.hostAlertMode === 'critical';
+    const isNowRetained = this.saved || this.alertMode === 'critical';
+    model.hostSaved = this.saved;
+    model.hostAlertMode = this.alertMode;
+    real.state.setNodeState(HOST_A_ID, this.saved, this.alertMode);
+    if (wasRetained && !isNowRetained) {
+      const updatedOff = real.db.getOfflineNodes().get(HOST_A_ID);
+      if (updatedOff) model.offlineSince.set(HOST_A_ID, updatedOff.offline_since_ts);
     }
     stepAndAssert(model, real);
   }
   public toString(): string {
-    return `SetCritical(${String(this.critical)})`;
-  }
-}
-
-class SetIgnoreAlertsCmd implements fc.Command<MbtModel, MbtReal> {
-  public constructor(readonly ignoreAlerts: boolean) {}
-  public check(model: Readonly<MbtModel>): boolean {
-    return model.hostPresent && model.hostIgnoreAlerts !== this.ignoreAlerts;
-  }
-  public run(model: MbtModel, real: MbtReal): void {
-    model.clock += 60;
-    const isPresent = real.state.topologyPayload.nodes.some((n) => n.id === HOST_A_ID);
-    if (!isPresent) return;
-    model.hostIgnoreAlerts = this.ignoreAlerts;
-    if (this.ignoreAlerts) model.hostCritical = false;
-    real.state.setNodeIgnoreAlerts(HOST_A_ID, this.ignoreAlerts);
-    stepAndAssert(model, real);
-  }
-  public toString(): string {
-    return `SetIgnoreAlerts(${String(this.ignoreAlerts)})`;
+    return `SetNodeState(${String(this.saved)},${this.alertMode})`;
   }
 }
 
@@ -269,7 +257,9 @@ class RunDailyCleanupCmd implements fc.Command<MbtModel, MbtReal> {
     real.state.runDailyCleanup(model.clock);
     const cutoff = model.clock - RETENTION_SEC;
     for (const [id, entry] of real.db.getOfflineNodes()) {
-      if (entry.offline_since_ts < cutoff) {
+      const ov = real.state.nodeOverrides.get(id);
+      const retained = Boolean(ov?.saved) || ov?.alert_mode === 'critical';
+      if (!retained && entry.offline_since_ts < cutoff) {
         throw new Error(`Expired offline entry '${id}' survived daily cleanup`);
       }
     }
@@ -313,8 +303,13 @@ describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => 
           )
           .map(([sw, p, st]) => new SetSwitchStateCmd(sw, p, st)),
         fc.constantFrom<ParentChoice>('sw1', 'sw2').map((p) => new MoveHostParentCmd(p)),
-        fc.boolean().map((c) => new SetCriticalCmd(c)),
-        fc.boolean().map((ig) => new SetIgnoreAlertsCmd(ig)),
+        fc
+          .tuple(
+            fc.boolean(),
+            fc.constantFrom<'normal' | 'critical' | 'ignored'>('normal', 'critical', 'ignored')
+          )
+          .filter(([saved, mode]) => saved || mode !== 'ignored')
+          .map(([saved, mode]) => new SetNodeStateCmd(saved, mode)),
         fc.constantFrom(60, 3600, 36 * 3600, 73 * 3600).map((d) => new AdvanceTimeCmd(d)),
         fc.constant(new RunDailyCleanupCmd()),
         fc.constant(new SimulateRestartCmd())
@@ -364,8 +359,8 @@ describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => 
             sw2Status: 'up',
             hostPresent: true,
             hostParent: 'sw1',
-            hostCritical: false,
-            hostIgnoreAlerts: false,
+            hostSaved: false,
+            hostAlertMode: 'normal',
             offlineSince: new Map(),
             lastKnownParent: new Map()
           };

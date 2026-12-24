@@ -334,7 +334,7 @@ describe('server/poller helpers', () => {
     db.close();
   });
 
-  it('never prunes offline_nodes rows whose node_overrides.critical is 1, even past 72h or with retention 0', () => {
+  it('never prunes offline_nodes rows that are saved or critical, even past 72h or with retention 0', () => {
     const dir = mkdtempSync(join(tmpdir(), 'critical-prune-db-'));
     tempDirs.push(dir);
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
@@ -342,20 +342,7 @@ describe('server/poller helpers', () => {
 
     const critId = 'host:AA:BB:CC:DD:EE:99';
     const normalId = 'host:AA:BB:CC:DD:EE:88';
-    db.setNodeCritical(
-      critId,
-      true,
-      {
-        last_name: 'Server-Crit',
-        last_type: 'host',
-        last_ip: '192.168.88.210',
-        last_mac: 'AA:BB:CC:DD:EE:99',
-        last_parent_id: 'switch:1',
-        last_parent_label: 'Port8',
-        last_seen_ts: 1000
-      },
-      1000
-    );
+    db.setNodeState(critId, true, 'critical', 1000);
     db.recordOfflineNode({
       node_id: critId,
       name: 'Server-Crit',

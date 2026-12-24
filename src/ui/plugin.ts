@@ -3,7 +3,9 @@
  * Host applications should import the stylesheet explicitly: `import 'snmp-bridge/plugin.css'`.
  */
 import type { DeviceKind } from '../shared/deviceKinds.ts';
+import { countUnsavedDescendantsForRouter } from '../shared/intruder.ts';
 import type {
+  AlertMode,
   HistoryPayload,
   TopologyLink,
   TopologyNode,
@@ -54,18 +56,33 @@ export interface TopologyWidgetHandle {
 }
 
 const LEGEND_ITEMS: readonly LegendItem[] = [
-  { label: 'WAN / ISP', border: '#0ea5e9' },
-  { label: 'Router', border: '#2563eb' },
-  { label: 'Switch', border: '#7c3aed' },
-  { label: 'Switch no administrable / Multi-MAC', border: '#f59e0b', style: 'sb-dashed' },
-  { label: 'NVR', border: '#06b6d4' },
-  { label: 'AP EasyMesh', border: '#d97706' },
-  { label: 'Cableado / Activo', border: '#16a34a' },
-  { label: 'Wi-Fi 5 GHz', border: '#3b82f6' },
-  { label: 'Wi-Fi 2.4 GHz', border: '#f59e0b' },
-  { label: 'LAN / Caché ARP (sin AP)', border: '#64748b', style: 'sb-dotted' },
-  { label: 'Sin uso / Desconectado', border: '#52525b', style: 'sb-dashed' },
-  { label: 'Alerta critica', border: '#ef4444' }
+  { group: 'Equipos', label: 'WAN / ISP', border: '#0ea5e9' },
+  { group: 'Equipos', label: 'Router', border: '#2563eb' },
+  { group: 'Equipos', label: 'Switch', border: '#7c3aed' },
+  {
+    group: 'Equipos',
+    label: 'Switch no administrable / Multi-MAC',
+    border: '#f59e0b',
+    style: 'sb-dashed'
+  },
+  { group: 'Equipos', label: 'NVR', border: '#06b6d4' },
+  { group: 'Equipos', label: 'AP EasyMesh', border: '#ec4899' },
+  { group: 'Cableado y estado', label: 'Cableado / Activo', border: '#16a34a' },
+  {
+    group: 'Cableado y estado',
+    label: 'LAN / Caché ARP (sin AP)',
+    border: '#64748b',
+    style: 'sb-dotted'
+  },
+  {
+    group: 'Cableado y estado',
+    label: 'Sin uso / Desconectado',
+    border: '#52525b',
+    style: 'sb-dashed'
+  },
+  { group: 'Inalámbrico', label: 'Wi-Fi 5 GHz', border: '#3b82f6' },
+  { group: 'Inalámbrico', label: 'Wi-Fi 2.4 GHz', border: '#f59e0b' },
+  { group: 'Alertas', label: 'Alerta crítica', border: '#ef4444' }
 ];
 
 function resolveTheme(container: HTMLElement, mode: 'dark' | 'light' | 'auto'): 'dark' | 'light' {
@@ -135,7 +152,14 @@ export function mountTopologyWidget(
   expandChk.type = 'checkbox';
   expandLabel.append(expandChk, globalThis.document.createTextNode('Expandir hosts'));
 
-  headerLeft.append(refreshBtn, fitBtn, titleWrap, tabs, expandLabel);
+  const earLabel = hEl('label', 'sb-toggle-opt');
+  const earChk = hEl('input');
+  earChk.id = 'sb-chk-status-ear';
+  earChk.type = 'checkbox';
+  earChk.checked = true;
+  earLabel.append(earChk, globalThis.document.createTextNode('Mostrar estados'));
+
+  headerLeft.append(refreshBtn, fitBtn, titleWrap, tabs, expandLabel, earLabel);
   const statusBar = hEl('div', 'sb-status-row');
   header.append(headerLeft, statusBar);
 
@@ -357,12 +381,16 @@ export function mountTopologyWidget(
     }
   };
 
-  const toggleNodeCritical = async (nodeId: string, critical: boolean): Promise<boolean> =>
+  const saveNodeState = async (
+    nodeId: string,
+    saved: boolean,
+    alertMode: AlertMode
+  ): Promise<boolean> =>
     runNodeMutation(
       nodeId,
-      '/topology/node-critical',
-      { id: nodeId, critical },
-      'updating node critical flag',
+      '/topology/node-state',
+      { id: nodeId, saved, alert_mode: alertMode },
+      'updating node trust and alert state',
       true
     );
 
@@ -388,12 +416,15 @@ export function mountTopologyWidget(
       false
     );
 
-  const toggleNodeIgnoreAlerts = async (nodeId: string, ignoreAlerts: boolean): Promise<boolean> =>
+  const saveRouterIntruderPolicy = async (
+    nodeId: string,
+    detectIntruders: boolean
+  ): Promise<boolean> =>
     runNodeMutation(
       nodeId,
-      '/topology/node-ignore-alerts',
-      { id: nodeId, ignore_alerts: ignoreAlerts },
-      'updating node ignore_alerts flag',
+      '/topology/router-intruder-policy',
+      { id: nodeId, detect_intruders: detectIntruders },
+      'updating router intruder policy',
       false
     );
 
@@ -445,12 +476,13 @@ export function mountTopologyWidget(
         node,
         inc,
         closeDetailPanel,
-        toggleNodeCritical,
+        saveNodeState,
         saveNodeAlias,
-        toggleNodeIgnoreAlerts,
+        saveRouterIntruderPolicy,
         saveNodeIconKind,
         deleteNode,
-        saveNodeHypervisor
+        saveNodeHypervisor,
+        0
       );
       if (lastHistory) renderNodeHistoryCharts(detailPanel, node, lastHistory);
     }
@@ -520,6 +552,7 @@ export function mountTopologyWidget(
     }
   };
   let expandAllHosts = false;
+  let showStatusEar = true;
   let lastEtag: string | null = null;
   let lastData: TopologyPayload | null = null;
   let lastHistory: HistoryPayload | null = null;
@@ -639,6 +672,7 @@ export function mountTopologyWidget(
     const { nodeById, incomingLink, positions, alertsById } = renderTopologySvg(svg, data, {
       expandedParents,
       expandAllHosts,
+      showStatusEar,
       collapsedArpParents,
       onToggleArpSection: (parentId) => {
         toggleArpCollapsed(parentId);
@@ -697,12 +731,15 @@ export function mountTopologyWidget(
           sel,
           incomingLink.get(selectedNodeId),
           closeDetailPanel,
-          toggleNodeCritical,
+          saveNodeState,
           saveNodeAlias,
-          toggleNodeIgnoreAlerts,
+          saveRouterIntruderPolicy,
           saveNodeIconKind,
           deleteNode,
-          saveNodeHypervisor
+          saveNodeHypervisor,
+          sel.type === 'router'
+            ? countUnsavedDescendantsForRouter(data.nodes ?? [], data.links ?? [], sel.id)
+            : 0
         );
         if (lastHistory) renderNodeHistoryCharts(detailPanel, sel, lastHistory);
       }
@@ -807,10 +844,13 @@ export function mountTopologyWidget(
       const res = await fetchFn(`${baseUrl}/topology/prefs`);
       if (!res.ok) return;
       const prefs = (await res.json()) as TopologyPrefs;
-      const next = Boolean(prefs.expand_all_hosts);
-      const changed = next !== expandAllHosts;
-      expandAllHosts = next;
+      const nextExpand = Boolean(prefs.expand_all_hosts);
+      const nextEar = prefs.show_status_ear !== false;
+      const changed = nextExpand !== expandAllHosts || nextEar !== showStatusEar;
+      expandAllHosts = nextExpand;
+      showStatusEar = nextEar;
       expandChk.checked = expandAllHosts;
+      earChk.checked = showStatusEar;
       if (changed && lastData) renderGraph(lastData);
     } catch {
       // Optional endpoint; default false
@@ -851,16 +891,24 @@ export function mountTopologyWidget(
     fitAll();
   });
 
-  bind(expandChk, 'change', () => {
-    expandAllHosts = expandChk.checked;
-    if (lastData) renderGraph(lastData);
+  const persistPrefs = (patch: Partial<TopologyPrefs>): void => {
     void fetchFn(`${baseUrl}/topology/prefs`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expand_all_hosts: expandAllHosts })
+      body: JSON.stringify(patch)
     }).catch((err: unknown) => {
       console.warn('Failed to persist topology prefs:', err);
     });
+  };
+  bind(expandChk, 'change', () => {
+    expandAllHosts = expandChk.checked;
+    if (lastData) renderGraph(lastData);
+    persistPrefs({ expand_all_hosts: expandAllHosts });
+  });
+  bind(earChk, 'change', () => {
+    showStatusEar = earChk.checked;
+    if (lastData) renderGraph(lastData);
+    persistPrefs({ show_status_ear: showStatusEar });
   });
 
   bind(refreshBtn, 'click', () => {

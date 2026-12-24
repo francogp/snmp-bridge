@@ -12,9 +12,9 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - Keep all credentials and device secrets out of source code and logs.
 - Enforce fail-loud validation on domain identifiers and CIDR access checks on HTTP endpoints.
 - Replace `__REFRESH_SECONDS__` (not `__UI_REFRESH_SECONDS__`) when serving `dist/ui/index.html`, escape HTML attributes (`&`, `<`, `>`, `"`) for `__SITE_NAME__`, and verify static asset paths against `DIST_UI_DIR + path.sep` (not a bare prefix match).
-- **Offline transition & anti-cascade semantics**: `offline_nodes` tracks absence from `payload.nodes` (not nodes still present as `'down'` or `'stale'`). Only nodes passing `isNodeLiveConnected()` (non-retained, `status !== 'down' && status !== 'stale'`) advance `lastOnlineTs` and clear `offline_nodes`. Suppress child offline transitions when `prevLink?.source` is not live-connected, evict orphans once `isParentTracked()` is false, and skip `offline_nodes` for `critical` nodes (already covered by `critical_retained`).
+- **Offline transition & anti-cascade semantics**: `offline_nodes` tracks absence from `payload.nodes` (not nodes still present as `'down'` or `'stale'`). Only nodes passing `isNodeLiveConnected()` (non-retained, `status !== 'down' && status !== 'stale'`) advance `lastOnlineTs` and clear `offline_nodes`. Suppress child offline transitions when `prevLink?.source` is not live-connected and evict orphans once `isParentTracked()` is false — **except** for retained nodes (`isRetainedState(saved, alert_mode)`), which bypass anti-cascade skip/evict and pruning so they always enter `offline_nodes`.
 - **Tree inference frontier expansion**: in `topologyTree.ts`, Pass 2 must expand strictly from root-anchored switches (`rootRouterIds.has(pid) || parentMap.has(pid)`) before fallback Pass 3/4 so unparented access switches can never hijack unanchored core switches.
-- **Cross-layer MAC deduplication**: `appendRetainedCriticalNodes()` must add `retainedMac` back into `seenMacs`, and `appendWifiNodes()` must check/update `placedMacs` so no normalized MAC is emitted twice across FDB/ARP/Wi-Fi/retained layers.
+- **Cross-layer MAC deduplication**: `appendRetainedOfflineNodes()` must populate `seenMacs` in Pass 1 before resolving parent links in Pass 2, and `appendWifiNodes()` must check/update `placedMacs` so no normalized MAC is emitted twice across FDB/ARP/Wi-Fi/retained layers.
 - **Deterministic seams & `Temporal`**: honor `input.nowTs` for `generated_at`/`etag` in `buildTopologyPayload()`, expose `reloadPersistedState()`, `runDailyCleanup(nowSec?)`, and `setLocalArpReader()` on `BridgeState` for deterministic tests, and use Node.js 26 `Temporal` API instead of `Date` / `Date.now()`.
 - **Modular TP-Link multi-dialect hierarchy**: Keep `tplinkHttpHelpers.ts` as a strict leaf module (`BaseTplinkClient`, `trimTplinkBaseUrl` allowing only `http:`/`https:`, bounded `undiciFetch` with `redirect: 'manual'`). Inherit shared LuCI AES/stok session logic from `BaseTplinkLuciClient` (`tplinkLuciBase.ts`), keep the module graph strictly acyclic, and fail loudly on unknown dialects in `tplinkProvider.ts`.
 - **Router FDB physical port resolution**: Resolve router child links via `resolveDevicePortLink()` skipping `down` and `/^bridge/i` interfaces, and track `:arp` and `:fdb` empty streaks independently in `collectSingleDeviceTopo()`.
@@ -28,8 +28,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 ## Key Files
 
 - [config.ts](config.ts) — Environment settings loader, CIDR allowlist matching, and MAC normalization helpers.
-- [criticalNodes.ts](criticalNodes.ts) — Critical-node snapshot builders and change-detection helpers.
-- [db.ts](db.ts) — SQLite WAL metrics storage, retention pruning, history queries, and node override persistence.
+- [db.ts](db.ts) — SQLite WAL metrics storage (`SCHEMA_VERSION = 2`), retention pruning, history queries, and node override persistence.
 - [dhcpClient.ts](dhcpClient.ts) — MikroTik RouterOS REST API DHCP lease collector and parser.
 - [healthcheck.ts](healthcheck.ts) — Container HTTP healthcheck probe for `/health`.
 - [httpClient.ts](httpClient.ts) — Bounded HTTP client with timeout, retry, and Digest authentication support.

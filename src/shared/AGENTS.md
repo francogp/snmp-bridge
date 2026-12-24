@@ -17,6 +17,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [deviceKinds.ts](deviceKinds.ts) — Canonical `DEVICE_KINDS` union, type guard, and Spanish labels for UI icon overrides.
 - [diskFormat.ts](diskFormat.ts) — Pure disk name, size formatting, and fullest-volume selection helpers.
 - [format.ts](format.ts) — Pure port and uptime display formatting helpers.
+- [intruder.ts](intruder.ts) — Pure nearest-ancestor router BFS for intruder flagging and unsaved descendant counts.
 - [mac.ts](mac.ts) — Pure MAC address normalization helper.
 - [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.

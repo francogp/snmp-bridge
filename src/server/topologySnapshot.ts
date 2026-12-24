@@ -1,6 +1,7 @@
 /**
  * Non-secret runtime topology snapshot serializer/parser for instant warm restarts.
  */
+import { stripIntruder } from '../shared/intruder.ts';
 import type { CollectorStatus, TopologyPayload } from '../shared/types.ts';
 import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
@@ -353,13 +354,15 @@ function parseTopology(raw: unknown): TopologyPayload | null {
   if (!Array.isArray(raw.nodes) || !Array.isArray(raw.links)) return null;
   const collectors = parseCollectors(raw.collectors);
   if (collectors === null) return null;
-  const nodes = raw.nodes.filter(
-    (n): n is TopologyPayload['nodes'][number] =>
-      isRecord(n) &&
-      typeof n.id === 'string' &&
-      typeof n.name === 'string' &&
-      isTopologyNodeType(n.type)
-  );
+  const nodes = raw.nodes
+    .filter(
+      (n): n is TopologyPayload['nodes'][number] =>
+        isRecord(n) &&
+        typeof n.id === 'string' &&
+        typeof n.name === 'string' &&
+        isTopologyNodeType(n.type)
+    )
+    .map((n) => stripIntruder(n));
   const links = raw.links.filter(
     (l): l is TopologyPayload['links'][number] =>
       isRecord(l) && typeof l.source === 'string' && typeof l.target === 'string'

@@ -595,7 +595,7 @@ describe('ui/plugin', () => {
     const panel = createAlertsPanel('http://all-cats.local', { onSelectNode: vi.fn() });
     panel.update([base]);
     const catLabels = [...panel.element.querySelectorAll('.sb-alert-chk-cat')];
-    expect(catLabels).toHaveLength(8);
+    expect(catLabels).toHaveLength(9);
     expect(catLabels.every((el) => el.classList.contains('sb-alert-chk-empty'))).toBe(true);
     panel.destroy();
   });
@@ -606,7 +606,7 @@ describe('ui/plugin', () => {
       name: 'PC-CRITICA',
       type: 'host',
       status: 'down',
-      critical: true
+      alert_mode: 'critical'
     };
     const hostAlerts = getNodeAlerts(critHost);
     expect(hostAlerts).toHaveLength(1);
@@ -622,7 +622,7 @@ describe('ui/plugin', () => {
       type: 'camera',
       status: 'down',
       dropped: true,
-      critical: true
+      alert_mode: 'critical'
     };
     const camAlerts = getNodeAlerts(critCam);
     expect(camAlerts).toHaveLength(1);
@@ -633,16 +633,13 @@ describe('ui/plugin', () => {
     });
 
     const panel = document.createElement('div');
-    const onToggle = vi.fn(async () => false);
-    const onToggleIgnore = vi.fn(async () => true);
+    const onSaveNodeState = vi.fn(async () => false);
     renderDetailPanel(
       panel,
-      { ...critHost, critical: false },
+      { ...critHost, saved: true, alert_mode: 'normal' },
       undefined,
       () => {},
-      onToggle,
-      undefined,
-      onToggleIgnore
+      onSaveNodeState
     );
     const normalRadio = panel.querySelector(
       '.sb-dp-alert-mode input[type="radio"][value="normal"]'
@@ -651,7 +648,7 @@ describe('ui/plugin', () => {
       '.sb-dp-alert-mode input[type="radio"][value="critical"]'
     ) as HTMLInputElement;
     const ignoreRadio = panel.querySelector(
-      '.sb-dp-alert-mode input[type="radio"][value="ignore"]'
+      '.sb-dp-alert-mode input[type="radio"][value="ignored"]'
     ) as HTMLInputElement;
     expect(normalRadio.checked).toBe(true);
     expect(critRadio.name).toBe(ignoreRadio.name);
@@ -661,21 +658,22 @@ describe('ui/plugin', () => {
     critRadio.checked = true;
     critRadio.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 10));
-    expect(onToggle).toHaveBeenCalledWith('host:crit', true);
+    expect(onSaveNodeState).toHaveBeenCalledWith('host:crit', true, 'critical');
     expect(normalRadio.checked).toBe(true);
     expect(critRadio.checked).toBe(false);
     expect(panel.querySelector('.sb-dp-error')?.textContent).toContain('No se pudo guardar');
 
-    // Successful transition to ignore keeps only ignore active
+    // Successful transition to ignored keeps only ignored active
+    onSaveNodeState.mockResolvedValueOnce(true);
     ignoreRadio.checked = true;
     ignoreRadio.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 10));
-    expect(onToggleIgnore).toHaveBeenCalledWith('host:crit', true);
+    expect(onSaveNodeState).toHaveBeenCalledWith('host:crit', true, 'ignored');
     expect(ignoreRadio.checked).toBe(true);
     expect(critRadio.checked).toBe(false);
   });
 
-  it('renders custom name editor with 3-name hierarchy, keeps critical hosts visible, renders crown badge, and shows scan progress', async () => {
+  it('renders custom name editor with 3-name hierarchy, keeps critical hosts visible, renders trust pill badge, and shows scan progress', async () => {
     const { isDetailAliasEditing } = await import('../src/ui/detailPanel.ts');
     const { renderStandaloneNodeCardSvg } = await import('../src/ui/rendererCards.ts');
     const { renderStatusBar } = await import('../src/ui/renderer.ts');
@@ -690,7 +688,8 @@ describe('ui/plugin', () => {
       alias: 'DHCP Alias',
       type: 'host' as const,
       status: 'up' as const,
-      critical: true
+      saved: true,
+      alert_mode: 'critical' as const
     };
     const panel = document.createElement('div');
     const onSaveAlias = vi.fn(async () => false);
@@ -716,26 +715,25 @@ describe('ui/plugin', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(onSaveAlias).toHaveBeenCalledWith('host:multi', null);
 
-    // ignore_alerts suppresses every alert regardless of status/critical/metrics
+    // alert_mode: 'ignored' suppresses every alert regardless of status/metrics
     expect(
       getNodeAlerts({
         id: 'wan:bak',
         name: 'ETHER-1-WAN-BACKUP',
         type: 'wan',
         status: 'down',
-        critical: true,
-        ignore_alerts: true,
+        saved: true,
+        alert_mode: 'ignored',
         cpu_pct: 99,
         temp_c: 95
       })
     ).toEqual([]);
 
-    // Pin badge rendered on critical standalone card SVG (top-right, inline FA thumbtack, no background circle)
+    // Option C trust pill badge rendered on saved+critical standalone card SVG (top-right)
     const cardSvg = renderStandaloneNodeCardSvg(hostNode);
-    expect(cardSvg.querySelector('.sb-crown-badge')).not.toBeNull();
-    expect(cardSvg.querySelector('.sb-crown-badge svg path')).not.toBeNull();
-    expect(cardSvg.querySelector('.sb-crown-badge')?.textContent).not.toContain('📌');
-    expect(cardSvg.querySelector('.sb-crown-badge rect')).toBeNull();
+    expect(cardSvg.querySelector('.sb-trust-pill')).not.toBeNull();
+    expect(cardSvg.querySelectorAll('.sb-trust-pill svg path')).toHaveLength(2);
+    expect(cardSvg.querySelector('.sb-trust-pill')?.textContent).not.toContain('📌');
     expect(cardSvg.querySelector('path.sb-card-stripe')).not.toBeNull();
     expect(cardSvg.querySelector('clipPath')).toBeNull();
     const alertCardSvg = renderStandaloneNodeCardSvg({ ...hostNode, status: 'down' });
@@ -1092,7 +1090,7 @@ describe('ui/plugin', () => {
       ip: '192.168.88.99',
       status: 'down',
       source: 'critical_retained',
-      critical: true
+      alert_mode: 'critical'
     };
 
     expect(getNodeAlerts(quietRetained)).toEqual([]);

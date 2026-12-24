@@ -9,6 +9,7 @@ export interface LegendItem {
   readonly label: string;
   readonly border: string;
   readonly style?: string;
+  readonly group?: string;
 }
 
 export interface LegendPanelOptions {
@@ -78,12 +79,23 @@ export function createLegendPanel(
   head.append(title, closeBtn);
 
   const body = hEl('div', 'sb-legend-body');
+  let activeGroupKey: string | null = null;
+  let activeGroupEl: HTMLElement | null = null;
   for (const li of items) {
+    const groupKey = li.group ?? '';
+    if (!activeGroupEl || activeGroupKey !== groupKey) {
+      activeGroupKey = groupKey;
+      activeGroupEl = hEl('div', 'sb-lg-group');
+      if (li.group) {
+        activeGroupEl.appendChild(hEl('div', 'sb-lg-group-title', li.group));
+      }
+      body.appendChild(activeGroupEl);
+    }
     const row = hEl('div', 'sb-lg-item');
     const sw = hEl('span', `sb-lg-swatch${li.style ? ` ${li.style}` : ''}`);
     sw.style.borderColor = li.border;
     row.append(sw, globalThis.document.createTextNode(li.label));
-    body.appendChild(row);
+    activeGroupEl.appendChild(row);
   }
   inner.append(head, body);
   aside.append(tabBtn, inner);

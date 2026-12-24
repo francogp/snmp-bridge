@@ -14,9 +14,10 @@ import { extname, join, resolve, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 import { isDeviceKind } from '../shared/deviceKinds.ts';
+import { isAlertMode } from '../shared/types.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
 import { assertValidNodeId, MetricsDB, normalizeNodeAlias } from './db.ts';
-import { BridgeState } from './poller.ts';
+import { BridgeState, NodeMutationError } from './poller.ts';
 import { SnmpClient } from './snmpClient.ts';
 import { TplinkClient } from './tplinkClient.ts';
 
@@ -391,6 +392,36 @@ function serveTopologyHtml(req: IncomingMessage, res: ServerResponse, settings: 
   res.end(body);
 }
 
+function readTopologyPrefs(state: BridgeState): {
+  expand_all_hosts: boolean;
+  show_status_ear: boolean;
+} {
+  const rawExpand = state.db.getMeta('ui_expand_all_hosts', '0') ?? '0';
+  const rawEar = state.db.getMeta('ui_show_status_ear', '1') ?? '1';
+  return {
+    expand_all_hosts: ['1', 'true', 'yes'].includes(rawExpand.trim().toLowerCase()),
+    show_status_ear: !['0', 'false', 'no'].includes(rawEar.trim().toLowerCase())
+  };
+}
+
+async function handleTopologyPrefs(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  state: BridgeState
+): Promise<void> {
+  if (method === 'PUT') {
+    const body = await readJsonBody(req);
+    if (typeof body.expand_all_hosts === 'boolean') {
+      state.db.setMeta('ui_expand_all_hosts', body.expand_all_hosts ? '1' : '0');
+    }
+    if (typeof body.show_status_ear === 'boolean') {
+      state.db.setMeta('ui_show_status_ear', body.show_status_ear ? '1' : '0');
+    }
+  }
+  sendJson(res, HTTP_OK, readTopologyPrefs(state));
+}
+
 async function handleTopologyRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -429,22 +460,12 @@ async function handleTopologyRequest(
     );
     return;
   }
-  if (pathname === '/topology/prefs' && method === 'GET') {
-    const raw = state.db.getMeta('ui_expand_all_hosts', '0') ?? '0';
-    sendJson(res, HTTP_OK, {
-      expand_all_hosts: ['1', 'true', 'yes'].includes(raw.trim().toLowerCase())
-    });
+  if (pathname === '/topology/prefs' && (method === 'GET' || method === 'PUT')) {
+    await handleTopologyPrefs(req, res, method, state);
     return;
   }
-  if (pathname === '/topology/prefs' && method === 'PUT') {
-    const body = await readJsonBody(req);
-    const enabled = Boolean(body.expand_all_hosts);
-    state.db.setMeta('ui_expand_all_hosts', enabled ? '1' : '0');
-    sendJson(res, HTTP_OK, { expand_all_hosts: enabled });
-    return;
-  }
-  if (pathname === '/topology/node-critical' && method === 'PUT') {
-    await handleSetNodeCritical(req, res, state);
+  if (pathname === '/topology/node-state' && method === 'PUT') {
+    await handleSetNodeState(req, res, state);
     return;
   }
   if (pathname === '/topology/node-alias' && method === 'PUT') {
@@ -455,8 +476,8 @@ async function handleTopologyRequest(
     await handleSetNodeHypervisor(req, res, state);
     return;
   }
-  if (pathname === '/topology/node-ignore-alerts' && method === 'PUT') {
-    await handleSetNodeIgnoreAlerts(req, res, state);
+  if (pathname === '/topology/router-intruder-policy' && method === 'PUT') {
+    await handleSetRouterIntruderPolicy(req, res, state);
     return;
   }
   if (pathname === '/topology/icon-kind' && method === 'PUT') {
@@ -506,6 +527,10 @@ function sendNodeMutationResult(
     const result = run();
     sendJson(res, HTTP_OK, result, { ETag: result.etag });
   } catch (err) {
+    if (err instanceof NodeMutationError) {
+      sendJson(res, err.status, { detail: err.message });
+      return;
+    }
     const msg = err instanceof Error ? err.message : 'Node not found';
     if (msg.includes('not found')) {
       sendJson(res, HTTP_NOT_FOUND, { detail: msg });
@@ -515,36 +540,41 @@ function sendNodeMutationResult(
   }
 }
 
-async function handleSetNodeCritical(
+async function handleSetNodeState(
   req: IncomingMessage,
   res: ServerResponse,
   state: BridgeState
 ): Promise<void> {
   const parsed = await readValidatedNodeBody(req, res);
   if (!parsed) return;
-  if (typeof parsed.body.critical !== 'boolean') {
-    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Expected { id: string, critical: boolean }' });
-    return;
-  }
-  const critical = parsed.body.critical;
-  sendNodeMutationResult(res, () => state.setNodeCritical(parsed.validId, critical));
-}
-
-async function handleSetNodeIgnoreAlerts(
-  req: IncomingMessage,
-  res: ServerResponse,
-  state: BridgeState
-): Promise<void> {
-  const parsed = await readValidatedNodeBody(req, res);
-  if (!parsed) return;
-  if (typeof parsed.body.ignore_alerts !== 'boolean') {
+  if (typeof parsed.body.saved !== 'boolean' || !isAlertMode(parsed.body.alert_mode)) {
     sendJson(res, HTTP_BAD_REQUEST, {
-      detail: 'Expected { id: string, ignore_alerts: boolean }'
+      detail: "Expected { id: string, saved: boolean, alert_mode: 'normal'|'critical'|'ignored' }"
     });
     return;
   }
-  const ignoreAlerts = parsed.body.ignore_alerts;
-  sendNodeMutationResult(res, () => state.setNodeIgnoreAlerts(parsed.validId, ignoreAlerts));
+  const saved = parsed.body.saved;
+  const alertMode = parsed.body.alert_mode;
+  sendNodeMutationResult(res, () => state.setNodeState(parsed.validId, saved, alertMode));
+}
+
+async function handleSetRouterIntruderPolicy(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  if (typeof parsed.body.detect_intruders !== 'boolean') {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected { id: string, detect_intruders: boolean }'
+    });
+    return;
+  }
+  const detectIntruders = parsed.body.detect_intruders;
+  sendNodeMutationResult(res, () =>
+    state.setRouterDetectIntruders(parsed.validId, detectIntruders)
+  );
 }
 
 async function handleSetNodeIconKind(

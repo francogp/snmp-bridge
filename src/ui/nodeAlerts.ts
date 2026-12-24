@@ -19,7 +19,16 @@ import {
   WIFI_WEAK_RSSI_DBM
 } from './metricThresholds.ts';
 
-export type AlertCategory = 'offline' | 'temp' | 'disk' | 'cpu' | 'mem' | 'fan' | 'camera' | 'wifi';
+export type AlertCategory =
+  | 'intruder'
+  | 'offline'
+  | 'temp'
+  | 'disk'
+  | 'cpu'
+  | 'mem'
+  | 'fan'
+  | 'camera'
+  | 'wifi';
 
 export interface AlertCategoryMeta {
   readonly icon: AlertIconKey;
@@ -30,6 +39,7 @@ export const ALERT_CATEGORY_META: ReadonlyMap<AlertCategory, AlertCategoryMeta> 
   AlertCategory,
   AlertCategoryMeta
 >([
+  ['intruder', { icon: 'intruder', label: 'Intruso' }],
   ['offline', { icon: 'offline', label: 'Offline' }],
   ['temp', { icon: 'temp', label: 'Calor' }],
   ['disk', { icon: 'disk', label: 'Disco' }],
@@ -192,10 +202,26 @@ function pushFanAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
 }
 
 export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
-  if (node.ignore_alerts) return [];
+  if (node.alert_mode === 'ignored') {
+    if (node.is_intruder) {
+      console.warn(
+        `[nodeAlerts] Unexpected state: node '${node.id}' has is_intruder=true with alert_mode='ignored'`
+      );
+    }
+    return [];
+  }
+  const isCritical = node.alert_mode === 'critical';
   const alerts: NodeAlert[] = [];
+  if (node.is_intruder) {
+    alerts.push({
+      icon: 'intruder',
+      level: 'crit',
+      label: 'Intruso',
+      category: 'intruder'
+    });
+  }
   if (node.type === 'camera') {
-    if (node.critical && (node.status === 'down' || node.dropped)) {
+    if (isCritical && (node.status === 'down' || node.dropped)) {
       alerts.push({
         icon: 'offline',
         level: 'crit',
@@ -210,13 +236,13 @@ export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
     return alerts;
   }
   if (node.status === 'down') {
-    if (node.source === 'offline_retained' && !node.critical) {
+    if (node.source === 'offline_retained' && !isCritical) {
       return alerts;
     }
     alerts.push({
       icon: 'offline',
       level: 'crit',
-      label: node.critical ? 'Offline (Crítico)' : 'Offline',
+      label: isCritical ? 'Offline (Crítico)' : 'Offline',
       category: 'offline'
     });
   } else if (node.status === 'stale') {

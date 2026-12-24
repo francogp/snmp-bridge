@@ -7,7 +7,12 @@ import {
   type DeviceKind,
   isDeviceKind
 } from '../shared/deviceKinds.ts';
-import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import {
+  type AlertMode,
+  isAlertMode,
+  type TopologyLink,
+  type TopologyNode
+} from '../shared/types.ts';
 import { buildNodeFields } from './detailFields.ts';
 import {
   appendHypervisorEditor,
@@ -24,8 +29,15 @@ import {
 } from './deviceIcons.ts';
 import { hEl } from './svgDom.ts';
 
-export type ToggleCriticalHandler = (nodeId: string, critical: boolean) => Promise<boolean>;
-export type ToggleIgnoreAlertsHandler = (nodeId: string, ignoreAlerts: boolean) => Promise<boolean>;
+export type SaveNodeStateHandler = (
+  nodeId: string,
+  saved: boolean,
+  alertMode: AlertMode
+) => Promise<boolean>;
+export type SaveRouterIntruderPolicyHandler = (
+  nodeId: string,
+  detectIntruders: boolean
+) => Promise<boolean>;
 export type SaveAliasHandler = (nodeId: string, alias: string | null) => Promise<boolean>;
 export type SaveIconKindHandler = (nodeId: string, iconKind: DeviceKind | null) => Promise<boolean>;
 
@@ -147,21 +159,81 @@ function appendAliasEditor(
   };
 }
 
-type AlertMode = 'normal' | 'critical' | 'ignore';
+const IGNORE_LOCKED_HINT = 'Guardar primero para ignorar alertas';
+const DETECT_LOCKED_HINT = 'Guardar primero para activar detección de intrusos';
+
+function createOptionBody(title: string, desc: string): { body: HTMLElement; descEl: HTMLElement } {
+  const body = hEl('span', 'sb-dp-opt-body');
+  const descEl = hEl('span', 'sb-dp-opt-desc', desc);
+  body.append(hEl('span', 'sb-dp-opt-title', title), descEl);
+  return { body, descEl };
+}
+
+function createRouterPolicySection(opts: {
+  readonly unsavedDescendantCount: number;
+  readonly saved: boolean;
+  readonly detectIntruders: boolean;
+}): { box: HTMLElement; checkbox: HTMLInputElement; label: HTMLElement; descEl: HTMLElement } {
+  const policyBox = hEl('div', 'sb-dp-router-policy');
+  const policyLabel = hEl('label', 'sb-dp-trust-check sb-dp-trust-check-danger');
+  const detectChk = globalThis.document.createElement('input');
+  detectChk.type = 'checkbox';
+  detectChk.checked = opts.detectIntruders;
+  if (!opts.saved) {
+    policyLabel.title = DETECT_LOCKED_HINT;
+    detectChk.title = DETECT_LOCKED_HINT;
+  }
+  const desc = !opts.saved ? DETECT_LOCKED_HINT : 'Marca dispositivos no guardados en rojo';
+  const optBody = createOptionBody('Detectar intrusos', desc);
+  policyLabel.append(
+    detectChk,
+    createFaIconSvg(FA_ALERT_ICONS.intruder, { size: PIN_RADIO_ICON_SIZE, fill: '#ef4444' }),
+    optBody.body
+  );
+  policyBox.appendChild(policyLabel);
+  if (!opts.detectIntruders && opts.unsavedDescendantCount > 0) {
+    policyBox.appendChild(
+      hEl(
+        'div',
+        'sb-dp-policy-count',
+        `(${String(opts.unsavedDescendantCount)} equipo(s) sin guardar pasarán a Intruso)`
+      )
+    );
+  }
+  return { box: policyBox, checkbox: detectChk, label: policyLabel, descEl: optBody.descEl };
+}
+
+function createUnsaveConfirmDialog(onConfirm: () => void, onCancel: () => void): HTMLElement {
+  const box = hEl('div', 'sb-dp-unsave-confirm');
+  box.setAttribute('role', 'alertdialog');
+  box.setAttribute('aria-label', 'Confirmar desactivación de detección de intrusos');
+  box.appendChild(
+    hEl(
+      'div',
+      'sb-dp-alert-mode-hint',
+      'Al quitar Guardado también se desactivará Detectar intrusos en este router.'
+    )
+  );
+  const actions = hEl('div', 'sb-dp-unsave-actions');
+  const confirmBtn = hEl('button', 'sb-btn sb-btn-danger', 'Desactivar y quitar');
+  confirmBtn.type = 'button';
+  const cancelBtn = hEl('button', 'sb-btn', 'Cancelar');
+  cancelBtn.type = 'button';
+  cancelBtn.addEventListener('click', onCancel);
+  confirmBtn.addEventListener('click', onConfirm);
+  actions.append(confirmBtn, cancelBtn);
+  box.appendChild(actions);
+  return box;
+}
 
 let alertModeSeq = 0;
-
-function resolveInitialAlertMode(node: TopologyNode): AlertMode {
-  if (node.ignore_alerts) return 'ignore';
-  if (node.critical) return 'critical';
-  return 'normal';
-}
 
 function appendAlertModeSelector(
   panel: HTMLElement,
   node: TopologyNode,
-  onToggleCritical?: ToggleCriticalHandler,
-  onToggleIgnoreAlerts?: ToggleIgnoreAlertsHandler
+  onSaveNodeState?: SaveNodeStateHandler,
+  onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler,
+  unsavedDescendantCount = 0
 ): () => void {
   alertModeSeq += 1;
   const groupName = `sb-alert-mode-${String(alertModeSeq)}`;
@@ -170,59 +242,127 @@ function appendAlertModeSelector(
   fieldset.className = 'sb-dp-alert-mode';
   const legend = globalThis.document.createElement('legend');
   legend.className = 'sb-dp-alert-mode-legend';
-  legend.textContent = 'Modo de alertas';
+  legend.textContent = 'Estado y alertas';
   fieldset.appendChild(legend);
 
+  let currentSaved = Boolean(node.saved);
+  let currentMode: AlertMode = node.alert_mode ?? 'normal';
+  let currentDetectIntruders = node.type === 'router' && Boolean(node.detect_intruders);
+  let confirmBox: HTMLElement | null = null;
+  let busy = false;
+
+  const isHub = node.type === 'hub';
+  const savedLabel = hEl('label', 'sb-dp-trust-check sb-dp-trust-check-saved');
+  const savedChk = globalThis.document.createElement('input');
+  savedChk.type = 'checkbox';
+  savedChk.checked = currentSaved;
+  savedChk.disabled = isHub || !onSaveNodeState;
+  savedLabel.append(
+    savedChk,
+    createFaIconSvg(FA_ALERT_ICONS.shield, { size: PIN_RADIO_ICON_SIZE, fill: '#22c55e' }),
+    createOptionBody('Guardado', 'No se borra al desconectarse').body
+  );
+  fieldset.appendChild(savedLabel);
+
+  fieldset.appendChild(hEl('div', 'sb-dp-sublabel', 'Modo de alertas'));
+
   const list = hEl('div', 'sb-dp-alert-mode-list');
-  const options: Array<{ value: AlertMode; label: string; enabled: boolean }> = [
-    { value: 'normal', label: 'Normal', enabled: true },
+  const options: Array<{ value: AlertMode; title: string; desc: string }> = [
+    { value: 'normal', title: 'Normal', desc: 'Alertas estándar según umbrales' },
+    { value: 'critical', title: 'Crítico', desc: 'Alerta roja si queda offline' },
     {
-      value: 'critical',
-      label: ' Crítico (alertar si queda offline)',
-      enabled: Boolean(onToggleCritical)
-    },
-    {
-      value: 'ignore',
-      label: 'Ignorar alarmas (sin alertas)',
-      enabled: Boolean(onToggleIgnoreAlerts)
+      value: 'ignored',
+      title: 'Ignorar alarmas',
+      desc: currentSaved ? 'Silencia todas las alertas' : IGNORE_LOCKED_HINT
     }
   ];
 
-  let currentMode: AlertMode = resolveInitialAlertMode(node);
   const radios: HTMLInputElement[] = [];
+  let ignoreLabel: HTMLElement | null = null;
+  let ignoreDescEl: HTMLElement | null = null;
+  let detectChk: HTMLInputElement | null = null;
+  let policyLabelEl: HTMLElement | null = null;
+  let policyDescEl: HTMLElement | null = null;
 
-  const setCheckedMode = (mode: AlertMode): void => {
-    for (const r of radios) r.checked = r.value === mode;
-  };
-  const setDisabledAll = (busy: boolean): void => {
-    for (const r of radios) {
-      const opt = options.find((o) => o.value === r.value);
-      r.disabled = busy || !opt?.enabled;
+  const syncIgnoredMeta = (radio: HTMLInputElement, lockedIgnored: boolean): void => {
+    const hint = lockedIgnored ? IGNORE_LOCKED_HINT : '';
+    radio.title = hint;
+    if (ignoreLabel) ignoreLabel.title = hint;
+    if (ignoreDescEl) {
+      ignoreDescEl.textContent = currentSaved ? 'Silencia todas las alertas' : IGNORE_LOCKED_HINT;
     }
   };
 
+  const syncDetectControl = (): void => {
+    if (!detectChk) return;
+    detectChk.checked = currentDetectIntruders;
+    const lockedDetect = !currentSaved;
+    detectChk.disabled = busy || !onSaveRouterIntruderPolicy || lockedDetect;
+    const hint = lockedDetect ? DETECT_LOCKED_HINT : '';
+    detectChk.title = hint;
+    if (policyLabelEl) policyLabelEl.title = hint;
+    if (policyDescEl) {
+      policyDescEl.textContent = lockedDetect
+        ? DETECT_LOCKED_HINT
+        : 'Marca dispositivos no guardados en rojo';
+    }
+  };
+
+  const syncControls = (): void => {
+    savedChk.checked = currentSaved;
+    savedChk.disabled = busy || isHub || !onSaveNodeState;
+    for (const r of radios) {
+      r.checked = r.value === currentMode;
+      const lockedIgnored = r.value === 'ignored' && !currentSaved;
+      r.disabled = busy || isHub || !onSaveNodeState || lockedIgnored;
+      if (r.value === 'ignored') syncIgnoredMeta(r, lockedIgnored);
+    }
+    syncDetectControl();
+  };
+
   for (const opt of options) {
-    if (!opt.enabled && opt.value !== 'normal') continue;
-    const label = hEl('label', 'sb-dp-alert-mode-opt');
+    const label = hEl('label', `sb-dp-alert-mode-opt sb-dp-opt-${opt.value}`);
     const radio = globalThis.document.createElement('input');
     radio.type = 'radio';
     radio.name = groupName;
     radio.value = opt.value;
-    radio.checked = opt.value === currentMode;
-    radio.disabled = !opt.enabled;
     radios.push(radio);
+    const optBody = createOptionBody(opt.title, opt.desc);
+    const body = optBody.body;
+    if (opt.value === 'ignored') {
+      ignoreLabel = label;
+      ignoreDescEl = optBody.descEl;
+    }
     if (opt.value === 'critical') {
       label.append(
         radio,
         createFaIconSvg(FA_ALERT_ICONS.pin, { size: PIN_RADIO_ICON_SIZE, fill: '#f59e0b' }),
-        globalThis.document.createTextNode(opt.label)
+        body
+      );
+    } else if (opt.value === 'ignored') {
+      label.append(
+        radio,
+        createFaIconSvg(FA_ALERT_ICONS.disabled, { size: PIN_RADIO_ICON_SIZE, fill: '#94a3b8' }),
+        body
       );
     } else {
-      label.append(radio, globalThis.document.createTextNode(opt.label));
+      label.append(radio, body);
     }
     list.appendChild(label);
   }
   fieldset.appendChild(list);
+
+  if (node.type === 'router' && onSaveRouterIntruderPolicy) {
+    const policy = createRouterPolicySection({
+      unsavedDescendantCount,
+      saved: currentSaved,
+      detectIntruders: currentDetectIntruders
+    });
+    detectChk = policy.checkbox;
+    policyLabelEl = policy.label;
+    policyDescEl = policy.descEl;
+    fieldset.appendChild(policy.box);
+  }
 
   if (node.type === 'hub' || node.type === 'wan') {
     fieldset.appendChild(
@@ -241,47 +381,134 @@ function appendAlertModeSelector(
   errEl.setAttribute('aria-live', 'polite');
   fieldset.appendChild(errEl);
 
-  const runTransition = async (next: AlertMode): Promise<boolean> => {
-    if (next === 'critical') return onToggleCritical ? onToggleCritical(node.id, true) : false;
-    if (next === 'ignore')
-      return onToggleIgnoreAlerts ? onToggleIgnoreAlerts(node.id, true) : false;
-    if (currentMode === 'critical' && onToggleCritical) {
-      return onToggleCritical(node.id, false);
+  const removeConfirm = (): void => {
+    confirmBox?.remove();
+    confirmBox = null;
+  };
+
+  const runBusyUpdate = async <T>(
+    task: () => Promise<T>,
+    connectionError: string,
+    fallbackValue: T
+  ): Promise<T> => {
+    busy = true;
+    errEl.textContent = '';
+    syncControls();
+    try {
+      return await task();
+    } catch {
+      errEl.textContent = connectionError;
+      return fallbackValue;
+    } finally {
+      busy = false;
+      syncControls();
     }
-    if (currentMode === 'ignore' && onToggleIgnoreAlerts) {
-      return onToggleIgnoreAlerts(node.id, false);
+  };
+
+  const applyStateUpdate = async (nextSaved: boolean, nextMode: AlertMode): Promise<boolean> => {
+    if (!onSaveNodeState) return false;
+    return runBusyUpdate(
+      async () => {
+        const ok = await onSaveNodeState(node.id, nextSaved, nextMode);
+        if (ok) {
+          currentSaved = nextSaved;
+          currentMode = nextMode;
+          return true;
+        }
+        errEl.textContent = 'No se pudo guardar el estado del nodo.';
+        return false;
+      },
+      'Error de conexión al guardar el estado del nodo.',
+      false
+    );
+  };
+
+  const onSavedChange = (): void => {
+    removeConfirm();
+    const nextSaved = savedChk.checked;
+    if (
+      !nextSaved &&
+      node.type === 'router' &&
+      currentDetectIntruders &&
+      onSaveRouterIntruderPolicy
+    ) {
+      savedChk.checked = true;
+      confirmBox = createUnsaveConfirmDialog(
+        () => {
+          void runBusyUpdate(
+            async () => {
+              const policyOk = await onSaveRouterIntruderPolicy(node.id, false);
+              if (!policyOk) {
+                errEl.textContent = 'No se pudo desactivar la detección de intrusos.';
+                return false;
+              }
+              currentDetectIntruders = false;
+              removeConfirm();
+              const nextMode: AlertMode = currentMode === 'ignored' ? 'normal' : currentMode;
+              const stateOk = await (onSaveNodeState
+                ? onSaveNodeState(node.id, false, nextMode)
+                : Promise.resolve(false));
+              if (stateOk) {
+                currentSaved = false;
+                currentMode = nextMode;
+              } else {
+                errEl.textContent = 'Se desactivó intrusos, pero falló quitar Guardado.';
+              }
+              return stateOk;
+            },
+            'Error de conexión al actualizar la política del router.',
+            false
+          );
+        },
+        () => {
+          removeConfirm();
+          syncControls();
+        }
+      );
+      fieldset.appendChild(confirmBox);
+      return;
     }
-    return true;
+    const nextMode: AlertMode = !nextSaved && currentMode === 'ignored' ? 'normal' : currentMode;
+    void applyStateUpdate(nextSaved, nextMode);
   };
 
   const onChange = (ev: Event): void => {
     const target = ev.target;
     if (!(target instanceof globalThis.HTMLInputElement) || target.type !== 'radio') return;
-    const next = target.value as AlertMode;
-    if (next === currentMode) return;
-    const prevMode = currentMode;
-    errEl.textContent = '';
-    setDisabledAll(true);
-    void runTransition(next)
-      .then((ok) => {
-        if (ok) {
-          currentMode = next;
-        } else {
-          setCheckedMode(prevMode);
-          errEl.textContent = 'No se pudo guardar el modo de alertas.';
-        }
-      })
-      .catch(() => {
-        setCheckedMode(prevMode);
-        errEl.textContent = 'Error de conexión al guardar el modo de alertas.';
-      })
-      .finally(() => {
-        setDisabledAll(false);
-      });
+    if (!isAlertMode(target.value) || target.value === currentMode) return;
+    void applyStateUpdate(currentSaved, target.value);
   };
-  fieldset.addEventListener('change', onChange);
+
+  const onDetectChange = (): void => {
+    if (!detectChk || !onSaveRouterIntruderPolicy) return;
+    const nextDetect = detectChk.checked;
+    void runBusyUpdate(
+      async () => {
+        const ok = await onSaveRouterIntruderPolicy(node.id, nextDetect);
+        if (ok) {
+          currentDetectIntruders = nextDetect;
+        } else {
+          errEl.textContent = 'No se pudo guardar la política de intrusos.';
+        }
+        return ok;
+      },
+      'Error de conexión al guardar la política de intrusos.',
+      false
+    );
+  };
+
+  syncControls();
+  savedChk.addEventListener('change', onSavedChange);
+  list.addEventListener('change', onChange);
+  detectChk?.addEventListener('change', onDetectChange);
   panel.appendChild(fieldset);
-  return () => fieldset.removeEventListener('change', onChange);
+
+  return () => {
+    removeConfirm();
+    savedChk.removeEventListener('change', onSavedChange);
+    list.removeEventListener('change', onChange);
+    detectChk?.removeEventListener('change', onDetectChange);
+  };
 }
 
 const ICON_PICKER_SIZE = 14;
@@ -579,12 +806,13 @@ export function renderDetailPanel(
   node: TopologyNode,
   linkInfo: TopologyLink | undefined,
   onClose: () => void,
-  onToggleCritical?: ToggleCriticalHandler,
+  onSaveNodeState?: SaveNodeStateHandler,
   onSaveAlias?: SaveAliasHandler,
-  onToggleIgnoreAlerts?: ToggleIgnoreAlertsHandler,
+  onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler,
   onSaveIconKind?: SaveIconKindHandler,
   onDeleteNode?: DeleteNodeHandler,
-  onSaveHypervisor?: SaveHypervisorHandler
+  onSaveHypervisor?: SaveHypervisorHandler,
+  unsavedDescendantCount = 0
 ): void {
   panelCleanups.get(panel)?.();
   panelCleanups.delete(panel);
@@ -606,8 +834,16 @@ export function renderDetailPanel(
   panel.appendChild(head);
 
   const cleanups: Array<() => void> = [];
-  if (onToggleCritical || onToggleIgnoreAlerts) {
-    cleanups.push(appendAlertModeSelector(panel, node, onToggleCritical, onToggleIgnoreAlerts));
+  if (onSaveNodeState || onSaveRouterIntruderPolicy) {
+    cleanups.push(
+      appendAlertModeSelector(
+        panel,
+        node,
+        onSaveNodeState,
+        onSaveRouterIntruderPolicy,
+        unsavedDescendantCount
+      )
+    );
   }
   if (onSaveAlias) cleanups.push(appendAliasEditor(panel, node, onSaveAlias));
   if (onSaveHypervisor && node.type === 'host') {

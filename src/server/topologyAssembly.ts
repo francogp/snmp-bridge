@@ -61,8 +61,10 @@ export function createNodePusher(
     seen.add(node.id);
     const ov = nodeOverrides?.get(node.id);
     const customName = ov?.display_name?.trim() || undefined;
-    const isCritical = ov?.critical === true;
-    const ignoreAlerts = ov?.ignore_alerts === true;
+    const saved = ov?.saved === true;
+    const alertMode = ov?.alert_mode ?? 'normal';
+    const isRouter = node.type === 'router';
+    const detectIntruders = isRouter ? ov?.detect_intruders === true : false;
     const iconKind = ov?.icon_kind && isDeviceKind(ov.icon_kind) ? ov.icon_kind : undefined;
     const resolvedVendor =
       node.vendor ?? (node.mac ? (oui.lookup(node.mac) ?? undefined) : undefined);
@@ -75,31 +77,20 @@ export function createNodePusher(
     const addVmVendor = vmNicVendor !== 'unknown' && node.vm_nic_vendor !== vmNicVendor;
     const hypervisorName = ov?.hypervisor_name?.trim() || undefined;
     const vmNotes = ov?.notes?.trim() || undefined;
-    if (
-      !customName &&
-      !isCritical &&
-      !ignoreAlerts &&
-      !addVendor &&
-      !iconKind &&
-      !addVmVendor &&
-      !hypervisorName &&
-      !vmNotes
-    ) {
-      nodes.push(node);
-      return;
-    }
     const realName = node.real_name ?? node.name;
-    nodes.push({
+    const enriched: TopologyNode = {
       ...node,
       ...(customName ? { name: customName, custom_name: customName, real_name: realName } : {}),
-      ...(isCritical ? { critical: true } : {}),
-      ...(ignoreAlerts ? { ignore_alerts: true } : {}),
+      saved,
+      alert_mode: alertMode,
+      ...(isRouter ? { detect_intruders: detectIntruders } : {}),
       ...(iconKind ? { icon_kind: iconKind } : {}),
       ...(addVendor ? { vendor: resolvedVendor } : {}),
       ...(addVmVendor ? { vm_nic_vendor: vmNicVendor } : {}),
       ...(hypervisorName ? { hypervisor_name: hypervisorName } : {}),
       ...(vmNotes ? { vm_notes: vmNotes } : {})
-    });
+    };
+    nodes.push(enriched);
   };
 }
 

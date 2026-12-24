@@ -17,6 +17,7 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 
 ## Key Files
 
+- [node-trust-model.test.ts](node-trust-model.test.ts) — Unit/integration tests for schema v2 reset, CHECK constraints, shared intruder BFS, HTTP 400/404 contracts, offline pruning/countdown reset, anti-cascade bypass, `deletedDuringPoll`, UI alerts/badges, and router un-save dialog.
 - [server-clients.test.ts](server-clients.test.ts) — Unit tests for DHCP, NVR, and Windows exporter client parsers.
 - [server-collectors-mock.test.ts](server-collectors-mock.test.ts) — Mock HTTP integration tests for DHCP, NVR Digest, TP-Link RSA/AES, and main HTTP routes.
 - [server-core.test.ts](server-core.test.ts) — Unit tests for server config loading, CIDR checks, and SQLite DB operations.

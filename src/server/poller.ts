@@ -5,24 +5,20 @@ import { gzipSync } from 'node:zlib';
 
 import type { DeviceKind } from '../shared/deviceKinds.ts';
 import { normalizeMac } from '../shared/mac.ts';
-import type {
-  MeshAp,
-  MeshClient,
-  TopologyLink,
-  TopologyNode,
-  TopologyPayload
+import {
+  type AlertMode,
+  isRetainedState,
+  type MeshAp,
+  type MeshClient,
+  type TopologyLink,
+  type TopologyNode,
+  type TopologyPayload
 } from '../shared/types.ts';
 import { isIpInCidr, type Settings } from './config.ts';
-import { buildCriticalSnapshot, hasCriticalSnapshotChanged } from './criticalNodes.ts';
 import type { DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
 import { collectDhcpLeases, type DhcpLeaseEntry } from './dhcpClient.ts';
 import { collectNvr, type NvrPayload } from './nvrClient.ts';
-import {
-  buildUnpinnedOfflineEntry,
-  commitUnpinnedOfflineTransition,
-  type OfflineTrackerState,
-  syncOfflineTransitions
-} from './pollerOffline.ts';
+import { type OfflineTrackerState, syncOfflineTransitions } from './pollerOffline.ts';
 import {
   ageSec,
   collectAllSwitchPortLabels,
@@ -69,6 +65,19 @@ const MAX_SWEEP_HOSTS = 1024;
 const INITIAL_DISCOVERY_DELAY_MS = 2000;
 const MAX_EMPTY_TOPO_STREAK = 3;
 const MAX_HOST_SNMP_MISSES = 3;
+
+const HTTP_BAD_REQUEST = 400;
+const HTTP_NOT_FOUND = 404;
+
+export class NodeMutationError extends Error {
+  public readonly status: typeof HTTP_BAD_REQUEST | typeof HTTP_NOT_FOUND;
+
+  public constructor(status: typeof HTTP_BAD_REQUEST | typeof HTTP_NOT_FOUND, message: string) {
+    super(message);
+    this.name = 'NodeMutationError';
+    this.status = status;
+  }
+}
 
 function isNodeLiveConnected(node: TopologyNode): boolean {
   if (node.source === 'critical_retained' || node.source === 'offline_retained') return false;
@@ -122,6 +131,8 @@ export class BridgeState {
   private lastKnownNodes = new Map<string, TopologyNode>();
   private lastKnownLinks = new Map<string, TopologyLink>();
   private lastOnlineTs = new Map<string, number>();
+  private readonly deletedDuringPoll = new Set<string>();
+  private pollInFlight = false;
   private readLocalArp: () => ReadonlyArray<{ readonly ip: string; readonly mac: string }> =
     readLocalArpTable;
   private readonly lastLocalArpByMac = new Map<
@@ -276,17 +287,23 @@ export class BridgeState {
   }
 
   public async pollAllOnce(): Promise<void> {
-    await this.seedConfiguredDevices();
-    const skipOpts = { skipRebuild: true };
-    await Promise.allSettled([
-      this.collectMetricsOnce(skipOpts),
-      this.collectTopoOnce(skipOpts),
-      this.collectWifiOnce(skipOpts),
-      this.collectNvrOnce(skipOpts),
-      this.collectDhcpOnce()
-    ]);
-    await this.collectWinOnce();
-    this.rebuildTopology();
+    this.pollInFlight = true;
+    try {
+      await this.seedConfiguredDevices();
+      const skipOpts = { skipRebuild: true };
+      await Promise.allSettled([
+        this.collectMetricsOnce(skipOpts),
+        this.collectTopoOnce(skipOpts),
+        this.collectWifiOnce(skipOpts),
+        this.collectNvrOnce(skipOpts),
+        this.collectDhcpOnce()
+      ]);
+      await this.collectWinOnce();
+      this.rebuildTopology();
+    } finally {
+      this.deletedDuringPoll.clear();
+      this.pollInFlight = false;
+    }
   }
 
   public async seedConfiguredDevices(): Promise<void> {
@@ -958,6 +975,7 @@ export class BridgeState {
   }
 
   public deleteNode(nodeId: string): { topology: TopologyPayload; etag: string } {
+    if (this.pollInFlight) this.deletedDuringPoll.add(nodeId);
     this.db.clearOfflineNodes([nodeId]);
     this.db.deleteNodeOverride(nodeId);
     this.offlineNodes.delete(nodeId);
@@ -970,52 +988,71 @@ export class BridgeState {
     return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
 
-  public setNodeIgnoreAlerts(
+  public setNodeState(
     nodeId: string,
-    ignoreAlerts: boolean
+    saved: boolean,
+    alertMode: AlertMode
   ): { topology: TopologyPayload; etag: string } {
-    const { nowTs, liveNode, existingOv } = this.resolveNodeMutationContext(nodeId);
-    if (!liveNode && !existingOv) {
-      throw new Error(`Node '${nodeId}' not found`);
+    if (!saved && alertMode === 'ignored') {
+      throw new NodeMutationError(HTTP_BAD_REQUEST, 'Cannot ignore alerts on an unsaved node');
     }
-    const willTransition =
-      ignoreAlerts && Boolean(existingOv?.critical) && !this.isLiveConnectedNode(nodeId);
-    const offlineEntry = willTransition
-      ? this.buildUnpinnedOfflineEntry(nodeId, existingOv, nowTs)
-      : null;
-    const saved = this.db.setNodeIgnoreAlerts(nodeId, ignoreAlerts, nowTs);
-    if (saved) this.nodeOverrides.set(saved.node_id, saved);
-    if (willTransition) this.commitUnpinnedOfflineTransition(nodeId, offlineEntry);
+    const { nowTs, liveNode, existingOv } = this.resolveNodeMutationContext(nodeId);
+    const offlineRow = this.offlineNodes.get(nodeId);
+    if (!liveNode && !existingOv && !offlineRow) {
+      throw new NodeMutationError(HTTP_NOT_FOUND, `Node '${nodeId}' not found`);
+    }
+    const nodeType = liveNode?.type ?? offlineRow?.node_type;
+    if (nodeType === 'hub') {
+      throw new NodeMutationError(
+        HTTP_BAD_REQUEST,
+        `Node type '${nodeType}' does not support trust state`
+      );
+    }
+    if (!saved && existingOv?.detect_intruders === true) {
+      throw new NodeMutationError(
+        HTTP_BAD_REQUEST,
+        'Disable intruder detection on this router before unsaving it'
+      );
+    }
+    const wasRetained = isRetainedState(
+      existingOv?.saved ?? false,
+      existingOv?.alert_mode ?? 'normal'
+    );
+    const isNowRetained = isRetainedState(saved, alertMode);
+    const nextOv = this.db.setNodeState(nodeId, saved, alertMode, nowTs);
+    this.nodeOverrides.set(nextOv.node_id, nextOv);
+    if (wasRetained && !isNowRetained && !this.isLiveConnectedNode(nodeId) && offlineRow) {
+      this.db.resetOfflineSinceTs(nodeId, nowTs);
+      this.offlineNodes.set(nodeId, { ...offlineRow, offline_since_ts: nowTs });
+    }
     this.rebuildTopology();
     return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
 
-  public setNodeCritical(
+  public setRouterDetectIntruders(
     nodeId: string,
-    critical: boolean
+    detectIntruders: boolean
   ): { topology: TopologyPayload; etag: string } {
     const { nowTs, liveNode, existingOv } = this.resolveNodeMutationContext(nodeId);
-    if (critical && !liveNode) {
-      const hasNameSnapshot = Boolean((existingOv?.display_name ?? existingOv?.last_name)?.trim());
-      if (!hasNameSnapshot) {
-        throw new Error(`Node '${nodeId}' not found and has no persisted name snapshot`);
-      }
+    const offlineRow = this.offlineNodes.get(nodeId);
+    const nodeType = liveNode?.type ?? offlineRow?.node_type;
+    if (!nodeType) {
+      throw new NodeMutationError(HTTP_NOT_FOUND, `Node '${nodeId}' not found`);
     }
-    const liveLink =
-      this.topologyPayload.links.find((l) => l.target === nodeId) ??
-      this.lastKnownLinks.get(nodeId);
-    const snapshot =
-      critical && liveNode ? buildCriticalSnapshot(liveNode, liveLink, nowTs) : undefined;
-    const willTransition =
-      !critical && Boolean(existingOv?.critical) && !this.isLiveConnectedNode(nodeId);
-    const offlineEntry = willTransition
-      ? this.buildUnpinnedOfflineEntry(nodeId, existingOv, nowTs)
-      : null;
-    const saved = this.db.setNodeCritical(nodeId, critical, snapshot, nowTs);
-    this.nodeOverrides.set(saved.node_id, saved);
-    if (!critical && !this.isLiveConnectedNode(nodeId)) {
-      this.commitUnpinnedOfflineTransition(nodeId, offlineEntry);
+    if (nodeType !== 'router') {
+      throw new NodeMutationError(
+        HTTP_BAD_REQUEST,
+        'Intruder detection policy is only valid for router nodes'
+      );
     }
+    if (detectIntruders && !(existingOv?.saved ?? false)) {
+      throw new NodeMutationError(
+        HTTP_BAD_REQUEST,
+        'Router must be saved before enabling intruder detection'
+      );
+    }
+    const nextOv = this.db.setRouterDetectIntruders(nodeId, detectIntruders, nowTs);
+    this.nodeOverrides.set(nextOv.node_id, nextOv);
     this.rebuildTopology();
     return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
@@ -1035,18 +1072,6 @@ export class BridgeState {
       lastKnownLinks: this.lastKnownLinks,
       lastOnlineTs: this.lastOnlineTs
     };
-  }
-
-  private buildUnpinnedOfflineEntry(
-    nodeId: string,
-    prevOv: DbNodeOverride | undefined,
-    nowTs: number
-  ): DbOfflineNode | null {
-    return buildUnpinnedOfflineEntry(this.offlineTracker(), nodeId, prevOv, nowTs);
-  }
-
-  private commitUnpinnedOfflineTransition(nodeId: string, entry: DbOfflineNode | null): void {
-    commitUnpinnedOfflineTransition(this.offlineTracker(), nodeId, entry);
   }
 
   private syncOfflineTransitions(
@@ -1115,6 +1140,7 @@ export class BridgeState {
     const presentIds = new Set<string>();
     for (const n of payload.nodes) {
       if (n.source === 'critical_retained' || n.source === 'offline_retained') continue;
+      if (this.deletedDuringPoll.has(n.id)) continue;
       presentIds.add(n.id);
       if (!isNodeLiveConnected(n)) continue;
       liveConnectedIds.add(n.id);
@@ -1126,13 +1152,6 @@ export class BridgeState {
       this.lastKnownNodes.set(n.id, n);
       const inc = linkByTarget.get(n.id);
       if (inc) this.lastKnownLinks.set(n.id, inc);
-      const ov = this.nodeOverrides.get(n.id);
-      if (ov?.critical && n.status === 'up') {
-        const snap = buildCriticalSnapshot(n, inc, nowTs);
-        if (hasCriticalSnapshotChanged(snap, ov)) {
-          this.nodeOverrides.set(n.id, this.db.setNodeCritical(n.id, true, snap, nowTs));
-        }
-      }
     }
     if (reconnectedIds.length > 0) this.db.clearOfflineNodes(reconnectedIds);
     this.syncOfflineTransitions(liveConnectedIds, presentIds, nowTs);

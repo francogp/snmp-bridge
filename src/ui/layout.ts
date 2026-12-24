@@ -115,7 +115,12 @@ function partitionTopologyLinks(
       hasParent.add(tgt.id);
       continue;
     }
-    if (tgt.type === 'host' && !tgt.is_hypervisor && !tgt.critical) {
+    if (
+      tgt.type === 'host' &&
+      !tgt.is_hypervisor &&
+      tgt.alert_mode !== 'critical' &&
+      !tgt.is_intruder
+    ) {
       collapsibleHostCounts.set(src.id, (collapsibleHostCounts.get(src.id) ?? 0) + 1);
       if (!expandAllHosts && !expandedParents.has(src.id)) {
         hiddenHostCounts.set(src.id, (hiddenHostCounts.get(src.id) ?? 0) + 1);

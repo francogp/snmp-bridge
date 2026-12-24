@@ -1,7 +1,7 @@
 /**
  * Pure offline-node retention and anti-cascade transition helpers for BridgeState.
  */
-import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import { isRetainedState, type TopologyLink, type TopologyNode } from '../shared/types.ts';
 import type { DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 
@@ -30,51 +30,6 @@ function evictLastKnownNode(state: OfflineTrackerState, nodeId: string): void {
   state.lastOnlineTs.delete(nodeId);
 }
 
-export function buildUnpinnedOfflineEntry(
-  state: OfflineTrackerState,
-  nodeId: string,
-  prevOv: DbNodeOverride | undefined,
-  nowTs: number
-): DbOfflineNode | null {
-  if (!prevOv?.critical || state.offlineRetentionHours <= 0) return null;
-  const memNode = state.lastKnownNodes.get(nodeId);
-  const memLink = state.lastKnownLinks.get(nodeId);
-  const resolvedName = (
-    memNode?.real_name ??
-    memNode?.name ??
-    prevOv.last_name ??
-    prevOv.display_name
-  )?.trim();
-  if (!resolvedName) {
-    throw new Error(`Cannot transition unpinned critical node '${nodeId}' without a name`);
-  }
-  return {
-    node_id: nodeId,
-    name: resolvedName,
-    node_type: memNode?.type ?? prevOv.last_type ?? 'host',
-    ip: memNode?.ip ?? prevOv.last_ip ?? null,
-    mac: memNode?.mac ?? prevOv.last_mac ?? null,
-    vendor: memNode?.vendor ?? null,
-    parent_id: memLink?.source ?? prevOv.last_parent_id ?? null,
-    parent_label: memLink?.label ?? prevOv.last_parent_label ?? null,
-    last_online_ts: state.lastOnlineTs.get(nodeId) ?? prevOv.last_seen_ts ?? nowTs,
-    offline_since_ts: nowTs
-  };
-}
-
-export function commitUnpinnedOfflineTransition(
-  state: OfflineTrackerState,
-  nodeId: string,
-  entry: DbOfflineNode | null
-): void {
-  if (entry) {
-    state.db.clearOfflineNodes([nodeId]);
-    state.db.recordOfflineNode(entry);
-    state.offlineNodes.set(nodeId, entry);
-  }
-  evictLastKnownNode(state, nodeId);
-}
-
 export function syncOfflineTransitions(
   state: OfflineTrackerState,
   liveConnectedIds: ReadonlySet<string>,
@@ -87,14 +42,16 @@ export function syncOfflineTransitions(
       evictLastKnownNode(state, id);
       continue;
     }
-    if (state.nodeOverrides.get(id)?.critical) continue;
+    const ov = state.nodeOverrides.get(id);
+    const retained = isRetainedState(ov?.saved ?? false, ov?.alert_mode ?? 'normal');
     const prevLink = state.lastKnownLinks.get(id);
     const parentId = prevLink?.source;
-    if (parentId && parentId !== id && !liveConnectedIds.has(parentId)) {
+    // Bypass anti-cascade skip/evict for saved or critical nodes so they always enter offline_nodes.
+    if (!retained && parentId && parentId !== id && !liveConnectedIds.has(parentId)) {
       if (!isParentTracked(state, parentId)) evictLastKnownNode(state, id);
       continue;
     }
-    if (state.offlineRetentionHours > 0 && !state.offlineNodes.has(id)) {
+    if ((state.offlineRetentionHours > 0 || retained) && !state.offlineNodes.has(id)) {
       const lastOnline = state.lastOnlineTs.get(id);
       if (lastOnline === undefined) {
         throw new Error(`Missing lastOnlineTs invariant for node '${id}'`);

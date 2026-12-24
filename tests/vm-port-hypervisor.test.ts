@@ -123,15 +123,9 @@ describe('VM port and hypervisor identification', () => {
           icon_kind: null,
           hypervisor_name: 'ESXi-DC-01',
           notes: 'vmnic1 trunk',
-          critical: false,
-          ignore_alerts: false,
-          last_name: null,
-          last_type: null,
-          last_ip: null,
-          last_mac: null,
-          last_parent_id: null,
-          last_parent_label: null,
-          last_seen_ts: null,
+          saved: false,
+          alert_mode: 'normal' as const,
+          detect_intruders: false,
           updated_at: 1700000000
         }
       ]

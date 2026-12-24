@@ -22,6 +22,7 @@ import {
 import type { NodePosition } from './layout.ts';
 import { createLegendPanel, type LegendItem } from './legendPanel.ts';
 import { nodeSize } from './nodeGeometry.ts';
+import { centerViewBoxOnPoint, findMatchingNodeIds } from './nodeSearch.ts';
 import {
   cancelTooltip,
   destroyTooltipCache,
@@ -29,6 +30,7 @@ import {
   renderTopologySvg,
   showTooltip
 } from './renderer.ts';
+import { createSearchPanel } from './searchPanel.ts';
 import { attachSvgCamera } from './svgCamera.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
@@ -139,11 +141,17 @@ export function mountTopologyWidget(
 
   const main = hEl('main', 'sb-main');
   const topoView = hEl('div', 'sb-topo-view');
+  const topLeftStack = hEl('div', 'sb-top-left-stack');
+  const searchPanel = createSearchPanel({
+    onQueryChange: (q) => handleSearchQuery(q),
+    onNavigate: (delta) => navigateSearch(delta)
+  });
   const legendPanel = createLegendPanel(LEGEND_ITEMS, {
     storageKey: `sb_legend_collapsed:${baseUrl}`
   });
+  topLeftStack.append(searchPanel.element, legendPanel.element);
   const svg = svgEl('svg', { class: 'sb-svg', viewBox: '0 0 1320 760' });
-  topoView.append(legendPanel.element, svg);
+  topoView.append(topLeftStack, svg);
 
   const histView = hEl('div', 'sb-hist-view');
   const histToolbar = hEl('div', 'sb-hist-toolbar');
@@ -197,6 +205,69 @@ export function mountTopologyWidget(
 
   let lastPositions = new Map<string, NodePosition>();
   let lastIncomingLink = new Map<string, TopologyLink>();
+  let searchQuery = '';
+  let searchMatches: string[] = [];
+  let searchIndex = -1;
+
+  const applySearchHighlight = (): void => {
+    const hasQuery = searchQuery.trim().length > 0;
+    const matchSet = new Set(searchMatches);
+    const activeId = searchIndex >= 0 ? searchMatches[searchIndex] : undefined;
+    const nodes = svg.querySelectorAll<SVGGElement>('.sb-layer-nodes > g[data-node-id]');
+    for (const el of nodes) {
+      const id = el.getAttribute('data-node-id');
+      if (!id) continue;
+      const isMatch = hasQuery && matchSet.has(id);
+      const isActive = hasQuery && id === activeId;
+      el.classList.toggle('sb-search-match', isMatch);
+      el.classList.toggle('sb-search-active', isActive);
+      el.classList.toggle('sb-search-dim', hasQuery && !isMatch);
+    }
+    searchPanel.setMatchState(searchIndex, searchMatches.length);
+  };
+
+  const focusSearchMatch = (index: number): void => {
+    if (searchMatches.length === 0 || !lastData) return;
+    const len = searchMatches.length;
+    searchIndex = ((index % len) + len) % len;
+    const nodeId = searchMatches[searchIndex];
+    if (!nodeId) return;
+    let pos = lastPositions.get(nodeId);
+    if (!pos) {
+      expandAncestors(nodeId, lastData);
+      const inc = lastIncomingLink.get(nodeId);
+      if (inc && collapsedArpParents.has(inc.source)) {
+        toggleArpCollapsed(inc.source);
+      }
+      renderGraph(lastData);
+      pos = lastPositions.get(nodeId);
+    }
+    applySearchHighlight();
+    if (pos) {
+      vb = centerViewBoxOnPoint(vb, pos.x, pos.y);
+      userMoved = true;
+      applyVbNow();
+      scheduleSaveVb();
+    }
+  };
+
+  const handleSearchQuery = (query: string): void => {
+    searchQuery = query;
+    if (!lastData || !query.trim()) {
+      searchMatches = [];
+      searchIndex = -1;
+      applySearchHighlight();
+      return;
+    }
+    searchMatches = findMatchingNodeIds(lastData.nodes ?? [], lastIncomingLink, query);
+    searchIndex = searchMatches.length > 0 ? 0 : -1;
+    applySearchHighlight();
+  };
+
+  const navigateSearch = (delta: -1 | 1): void => {
+    if (searchMatches.length === 0) return;
+    focusSearchMatch(searchIndex + delta);
+  };
 
   const showTopoTab = (): void => {
     tabTopo.classList.add('sb-active');
@@ -601,6 +672,21 @@ export function mountTopologyWidget(
     lastNodeById = nodeById;
     lastIncomingLink = incomingLink;
     lastPositions = positions;
+    if (searchQuery.trim()) {
+      const prevId = searchIndex >= 0 ? searchMatches[searchIndex] : undefined;
+      searchMatches = findMatchingNodeIds(data.nodes ?? [], incomingLink, searchQuery);
+      if (searchMatches.length === 0) {
+        searchIndex = -1;
+      } else if (prevId && searchMatches.includes(prevId)) {
+        searchIndex = searchMatches.indexOf(prevId);
+      } else {
+        searchIndex = Math.min(Math.max(0, searchIndex), searchMatches.length - 1);
+      }
+    } else {
+      searchMatches = [];
+      searchIndex = -1;
+    }
+    applySearchHighlight();
     alertsPanel.update(data.nodes ?? [], alertsById);
     const editingAlias = !forceDetailRefresh && isDetailAliasEditing(detailPanel);
     if (selectedNodeId && !detailMutationInFlight && !editingAlias) {
@@ -866,6 +952,7 @@ export function mountTopologyWidget(
       }
       destroyTooltipCache(tooltip);
       destroyDetailPanel(detailPanel);
+      searchPanel.destroy();
       legendPanel.destroy();
       alertsPanel.destroy();
       for (const cleanup of cleanups) cleanup();

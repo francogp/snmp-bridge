@@ -35,6 +35,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [httpClient.ts](httpClient.ts) — Bounded HTTP client with timeout, retry, and Digest authentication support.
 - [ipUtils.ts](ipUtils.ts) — Pure IPv4/IPv6 public/private address classification helpers.
 - [main.ts](main.ts) — Native HTTP server entrypoint exposing all API endpoints and built UI assets.
+- [mloCorrelation.ts](mloCorrelation.ts) — Vendor-agnostic Wi-Fi 7 MLO and IP-less LAA /40 secondary-MAC correlation (`mld-link-addresses`, EasyMesh `linked_macs`, FDB deduplication).
 - [nvrClient.ts](nvrClient.ts) — Hikvision NVR ISAPI collector for camera status and disk health.
 - [poller.ts](poller.ts) — Polling orchestrator, rate calculation, ETag caching, and device state management.
 - [pollerOffline.ts](pollerOffline.ts) — Offline-node retention and anti-cascade transition helpers.
@@ -46,6 +47,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [routerRestConfig.ts](routerRestConfig.ts) — Multi-router RouterOS v7 REST target and credential override parser.
 - [routerRestHttp.ts](routerRestHttp.ts) — Shared MikroTik RouterOS REST API HTTP and primitive parsing helpers.
 - [routerWifi.ts](routerWifi.ts) — MikroTik RouterOS REST API Wi-Fi registration table collector for direct-radio signal/band telemetry.
+- [routerWifiParsers.ts](routerWifiParsers.ts) — Pure field parsers for RouterOS Wi-Fi registration rows (`mld-link-addresses`, band, RSSI).
 - [snmpClient.ts](snmpClient.ts) — `net-snmp` CLI wrapper executing safe SNMPv2c/v3 walks and scalar gets.
 - [snmpOids.ts](snmpOids.ts) — Numeric SNMP OID constants used by collectors and parsers.
 - [snmpNeighborParsers.ts](snmpNeighborParsers.ts) — Pure parsers for LLDP remote neighbors and MikroTik Simple Queue SNMP tables.

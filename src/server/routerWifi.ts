@@ -6,6 +6,7 @@ import { normalizeMac } from '../shared/mac.ts';
 import type { WifiBand } from '../shared/types.ts';
 import type { RouterRestTarget } from './config.ts';
 import { fetchRouterRestArray, toTrimmedOrNull } from './routerRestHttp.ts';
+import { parseLinkMacs, parseWifiBand, parseWifiRssi } from './routerWifiParsers.ts';
 
 export interface RouterWifiClient {
   readonly mac: string;
@@ -15,29 +16,7 @@ export interface RouterWifiClient {
   readonly ssid: string | null;
   readonly band: WifiBand;
   readonly rssi: number | null;
-}
-
-function parseBand(raw: unknown, iface: string | null): WifiBand {
-  const s = (typeof raw === 'string' ? raw : '').trim().toLowerCase();
-  if (s.startsWith('2') || s.includes('2.4')) return '2.4G';
-  if (s.startsWith('5')) return '5G';
-  if (s.startsWith('6')) return '6G';
-  const ifLow = (iface ?? '').toLowerCase();
-  if (ifLow.includes('2g') || ifLow.includes('2.4')) return '2.4G';
-  if (ifLow.includes('5g')) return '5G';
-  if (ifLow.includes('6g')) return '6G';
-  return 'unknown';
-}
-
-function parseRssi(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const parsed = Number.parseFloat(trimmed);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
+  readonly link_macs?: readonly string[];
 }
 
 export function parseRouterWifiClients(rawRows: readonly unknown[]): Map<string, RouterWifiClient> {
@@ -48,14 +27,16 @@ export function parseRouterWifiClients(rawRows: readonly unknown[]): Map<string,
     const mac = normalizeMac(typeof rec['mac-address'] === 'string' ? rec['mac-address'] : null);
     if (!mac) continue;
     const iface = toTrimmedOrNull(rec.interface);
+    const linkMacs = parseLinkMacs(rec['mld-link-addresses'], mac);
     out.set(mac, {
       mac,
       ip: toTrimmedOrNull(rec['dhcp-address']),
       hostname: toTrimmedOrNull(rec['dhcp-hostname']),
       iface,
       ssid: toTrimmedOrNull(rec.ssid),
-      band: parseBand(rec.band, iface),
-      rssi: parseRssi(rec.signal)
+      band: parseWifiBand(rec.band, iface),
+      rssi: parseWifiRssi(rec.signal),
+      ...(linkMacs.length > 0 ? { link_macs: linkMacs } : {})
     });
   }
   return out;

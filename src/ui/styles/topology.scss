@@ -307,12 +307,120 @@
   }
 }
 
-.sb-legend {
+.sb-top-left-stack {
   position: absolute;
   top: 10px;
   left: 12px;
   z-index: var(--sb-z-legend);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sb-gap-sm);
   max-width: calc(100% - 24px);
+  pointer-events: none;
+}
+
+.sb-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sb-gap-xs);
+  width: 248px;
+  max-width: 100%;
+  padding: 4px 6px 4px 8px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-md);
+  background: var(--sb-legend-bg);
+  color: var(--sb-text);
+  font-size: var(--sb-font-size-xs);
+  pointer-events: auto;
+  box-shadow: var(--sb-shadow-tooltip);
+}
+
+.sb-search-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--sb-muted);
+  flex-shrink: 0;
+}
+
+.sb-search-input {
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--sb-text);
+  font-size: var(--sb-font-size-xs);
+  flex: 1;
+  outline: none;
+
+  &::placeholder {
+    color: var(--sb-muted);
+  }
+}
+
+.sb-search-count {
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sb-search-btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+  background: var(--sb-btn-bg);
+  color: var(--sb-text);
+  cursor: pointer;
+  touch-action: manipulation;
+
+  @media (hover: hover) {
+    &:hover:not(:disabled) {
+      background: var(--sb-btn-hover);
+      border-color: var(--sb-muted);
+    }
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--sb-blue);
+    outline-offset: 1px;
+  }
+}
+
+.sb-layer-nodes > g {
+  &.sb-search-dim {
+    opacity: 0.25;
+    transition: opacity 150ms ease;
+  }
+
+  &.sb-search-match {
+    opacity: 1;
+    filter: Drop-Shadow(0 0 6px var(--sb-amber));
+  }
+
+  &.sb-search-active {
+    opacity: 1;
+    filter: Drop-Shadow(0 0 10px var(--sb-amber));
+
+    > rect:first-of-type {
+      stroke: var(--sb-amber);
+      stroke-width: 2.8px;
+    }
+  }
+}
+
+.sb-legend {
+  max-width: 100%;
   border: 1px solid var(--sb-border);
   border-radius: var(--sb-radius-md);
   background: var(--sb-legend-bg);
@@ -798,6 +906,7 @@
 
   .sb-btn,
   .sb-legend-tab,
+  .sb-search-btn,
   .sb-legend-toggle,
   .sb-alerts-tab,
   .sb-alerts-toggle,

@@ -1,7 +1,7 @@
 /**
  * Pure parsers, client merging, and ghost-duplicate filtering helpers for TP-Link EasyMesh responses.
  */
-import { normalizeMac } from '../shared/mac.ts';
+import { macLaaKey, mergeLinkedMacs, normalizeMac } from '../shared/mac.ts';
 import { asText } from '../shared/normalize.ts';
 import type {
   BackhaulBandInfo,
@@ -14,10 +14,6 @@ import type {
 const PERCENT_SCALE = 100;
 const TENTHS_PER_UNIT = 10;
 const KBPS_PER_MBPS = 1000;
-const MAC_PARTS_COUNT = 6;
-const HEX_RADIX = 16;
-const LAA_BIT = 0x02;
-const LAATAIL_END_INDEX = 5;
 
 export interface FirmwareInfo {
   readonly model: string | null;
@@ -63,48 +59,56 @@ function normalizeHostKey(raw: unknown): string {
   return typeof raw === 'string' ? raw.toLowerCase().replaceAll(/[^a-z0-9]/g, '') : '';
 }
 
-function macLaaKey(mac: string): { isLaa: boolean; key: string } | null {
-  const parts = mac.split(':');
-  if (parts.length !== MAC_PARTS_COUNT || !parts[0]) return null;
-  const b0 = Number.parseInt(parts[0], HEX_RADIX);
-  return {
-    isLaa: (b0 & LAA_BIT) !== 0,
-    key: `${String(b0 & ~LAA_BIT)}:${parts.slice(1, LAATAIL_END_INDEX).join(':')}`
-  };
-}
+type GhostResolution =
+  | { readonly kind: 'keep' }
+  | { readonly kind: 'drop'; readonly owner?: string };
 
-function isGhostEntry(
+function resolveGhostOwner(
   mac: string,
   entry: MeshClient,
-  knownNames: ReadonlySet<string>,
-  knownLaaTails: ReadonlySet<string>
-): boolean {
-  if (isPlaceholderMac(mac, entry.ip)) return true;
-  if (entry.ip) return false;
+  primaryByHost: ReadonlyMap<string, string>,
+  primaryByLaaKey: ReadonlyMap<string, string>
+): GhostResolution {
+  if (isPlaceholderMac(mac, entry.ip)) return { kind: 'drop' };
+  if (entry.ip) return { kind: 'keep' };
   const hostKey = normalizeHostKey(entry.hostname);
-  if (hostKey && knownNames.has(hostKey)) return true;
+  const hostOwner = hostKey ? primaryByHost.get(hostKey) : undefined;
+  if (hostOwner) return { kind: 'drop', owner: hostOwner };
   const laa = macLaaKey(mac);
-  return Boolean(laa && laa.isLaa && knownLaaTails.has(laa.key));
+  const laaOwner = laa?.isLaa ? primaryByLaaKey.get(laa.key) : undefined;
+  if (laaOwner) return { kind: 'drop', owner: laaOwner };
+  return { kind: 'keep' };
 }
 
 export function filterGhostDuplicates(clientsByMac: ReadonlyMap<string, MeshClient>): MeshClient[] {
-  const knownNames = new Set<string>();
-  const knownLaaTails = new Set<string>();
+  const primaryByHost = new Map<string, string>();
+  const primaryByLaaKey = new Map<string, string>();
   for (const [mac, c] of clientsByMac) {
     if (!c.ip) continue;
     const hostKey = normalizeHostKey(c.hostname);
-    if (hostKey) knownNames.add(hostKey);
+    if (hostKey && !primaryByHost.has(hostKey)) primaryByHost.set(hostKey, mac);
     const laa = macLaaKey(mac);
-    if (laa) knownLaaTails.add(laa.key);
+    if (laa && !primaryByLaaKey.has(laa.key)) primaryByLaaKey.set(laa.key, mac);
   }
 
-  const out: MeshClient[] = [];
+  const linkedByPrimary = new Map<string, Set<string>>();
+  const kept: MeshClient[] = [];
   for (const [mac, entry] of clientsByMac) {
-    if (!isGhostEntry(mac, entry, knownNames, knownLaaTails)) {
-      out.push(entry);
+    const resolution = resolveGhostOwner(mac, entry, primaryByHost, primaryByLaaKey);
+    if (resolution.kind === 'keep') {
+      kept.push(entry);
+      continue;
+    }
+    if (resolution.owner && resolution.owner !== mac) {
+      const set = linkedByPrimary.get(resolution.owner) ?? new Set<string>();
+      set.add(mac);
+      linkedByPrimary.set(resolution.owner, set);
     }
   }
-  return out;
+  return kept.map((entry) => {
+    const merged = mergeLinkedMacs(entry.linked_macs, linkedByPrimary.get(entry.mac));
+    return merged ? { ...entry, linked_macs: merged } : entry;
+  });
 }
 
 export function mergeClientRecord(existing: MeshClient, incoming: MeshClient): MeshClient {
@@ -183,9 +187,15 @@ function parseMeshTopologyClients(
     const ipRaw = nonEmptyStr(c.ip) ?? nonEmptyStr(c.ipaddr);
     const ip = ipRaw && ipRaw !== '0.0.0.0' ? ipRaw : null;
     if (isPlaceholderMac(cmac, ip)) continue;
-    const band = enumBand(c.connection_type ?? c.conn_type ?? c.wire_type ?? c.type);
+    const deviceTag = asText(c.deviceTag).toLowerCase();
+    const rawBand = enumBand(c.connection_type ?? c.conn_type ?? c.wire_type ?? c.type);
+    const band: WifiBand = deviceTag === 'mlo' && rawBand === 'wired' ? 'unknown' : rawBand;
     const rssiRaw = c.signal_strength ?? c.signal;
     const rssi = typeof rssiRaw === 'number' && Number.isFinite(rssiRaw) ? rssiRaw : null;
+    const txRate =
+      roundMbps(c.txrate, false) ?? roundMbps(c.tx_rate, true) ?? roundMbps(c.txrateMlo, false);
+    const rxRate =
+      roundMbps(c.rxrate, false) ?? roundMbps(c.rx_rate, true) ?? roundMbps(c.rxrateMlo, false);
     const incoming: MeshClient = {
       mac: cmac,
       ip,
@@ -193,9 +203,9 @@ function parseMeshTopologyClients(
       band,
       rssi,
       ap_mac: satMac,
-      tx_rate_mbps: roundMbps(c.txrate, false) ?? roundMbps(c.tx_rate, true),
-      rx_rate_mbps: roundMbps(c.rxrate, false) ?? roundMbps(c.rx_rate, true),
-      is_wired: band === 'wired'
+      tx_rate_mbps: txRate,
+      rx_rate_mbps: rxRate,
+      is_wired: deviceTag !== 'mlo' && band === 'wired'
     };
     const prev = clientsByMac.get(cmac);
     clientsByMac.set(cmac, prev ? mergeClientRecord(prev, incoming) : incoming);

@@ -47,6 +47,7 @@ export interface MeshClient {
   readonly tx_rate_mbps?: number | null;
   readonly rx_rate_mbps?: number | null;
   readonly is_wired?: boolean;
+  readonly linked_macs?: readonly string[];
 }
 
 export interface StorageVolume {
@@ -138,6 +139,7 @@ export interface BaseTopologyNode {
   readonly ip?: string | null;
   readonly all_ips?: readonly string[];
   readonly mac?: string | null;
+  readonly linked_macs?: readonly string[];
   readonly vendor?: string | null;
   readonly icon_kind?: DeviceKind | null;
   readonly status?: NodeStatus;
@@ -171,6 +173,8 @@ export interface BaseTopologyNode {
   readonly storage_used_pct?: number | null;
   readonly critical?: boolean;
   readonly ignore_alerts?: boolean;
+  readonly last_seen_ts?: number | null;
+  readonly delete_at_ts?: number | null;
 }
 
 export interface WanNode extends BaseTopologyNode {

@@ -20,3 +20,28 @@ export function normalizeMac(raw: string | null | undefined): string | null {
   }
   return parts.join(':');
 }
+
+const MAC_PARTS_COUNT = 6;
+const HEX_RADIX = 16;
+const LAA_BIT = 0x02;
+const LAA_TAIL_END_INDEX = 5;
+
+export function macLaaKey(mac: string): { readonly isLaa: boolean; readonly key: string } | null {
+  const parts = mac.split(':');
+  if (parts.length !== MAC_PARTS_COUNT || !parts[0]) return null;
+  const b0 = Number.parseInt(parts[0], HEX_RADIX);
+  if (!Number.isFinite(b0)) return null;
+  return {
+    isLaa: (b0 & LAA_BIT) !== 0,
+    key: `${String(b0 & ~LAA_BIT)}:${parts.slice(1, LAA_TAIL_END_INDEX).join(':')}`
+  };
+}
+
+export function mergeLinkedMacs(
+  existing: readonly string[] | undefined,
+  extras: ReadonlySet<string> | undefined
+): string[] | undefined {
+  if (!extras?.size) return undefined;
+  const merged = new Set([...(existing ?? []), ...extras]);
+  return [...merged].sort();
+}

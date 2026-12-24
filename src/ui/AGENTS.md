@@ -15,9 +15,9 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - Keep `LEGEND_ITEMS` labels verbatim in sync with `app/static/topology.html`, and guard `data-refresh-seconds` parsing against empty or whitespace-only strings before calling `Number(...)`.
 - **Offline retained quiet state vs critical nodes**: Render `source === 'offline_retained' && !critical` with `#64748b` slate stroke (`stroke-dasharray="2,3"`) and the discreet `.sb-ghost-badge` without emitting a red alert or Alerts sidebar entry; keep red `Offline (Crítico)` alerts exclusively for `critical: true` nodes.
 - **Online-first host ordering & collapsible ARP section**: Group confirmed online hosts (`!isInactiveOrArpHost(node)`) above unconfirmed ARP/offline/stale hosts. Render inactive non-critical hosts beneath a collapsible SVG header bar (`Caché ARP / Desconectados (N)`) expanded by default and persisted via `globalThis.localStorage` key `sb_arp_collapsed:<parentId>`; `critical: true` nodes always stay in the visible primary group.
-- **Router Wi-Fi signal pill precedence & width-aware bounds**: `isWirelessBand()` (`2.4G`/`5G`/`6G` or `rssi !== undefined`) must run **before** `isRouterAccessPortLink()` in `rendererLinks.ts`, and `routerWifiClients` must be placed directly under the router **before** `HUB_MIN_MACS` in `topologyNodes.ts`. `wrapNodeTitle()` and `shortVendor()` derive limits from real card inner width (`w - stripeW`), and `computeBounds()` derives bounds from placed nodes + `arpSections` without forcing `minX = -460`.
+- **Router Wi-Fi signal pill precedence & width-aware bounds**: `isWirelessBand()` (`2.4G`/`5G`/`6G` or `rssi !== undefined`) must run **before** `isRouterAccessPortLink()` in `rendererLinkLabels.ts`, and `routerWifiClients` must be placed directly under the router **before** `HUB_MIN_MACS` in `topologyNodes.ts`. `wrapNodeTitle()` and `shortVendor()` derive limits from real card inner width (`w - stripeW`), and `computeBounds()` derives bounds from placed nodes + `arpSections` without forcing `minX = -460`.
 - **Collapsible router simple queues**: Render real queue names in the expanded `QUEUES (N)` card section using an SVG `<path>` chevron, real bandwidth scaling (`QUEUE_REF_MBPS = 100`), persistent `globalThis.localStorage` collapse state keyed by `sb_queues_collapsed:<nodeId>`, hierarchical `depth` indentation with SVG `L`-connectors, and dimmed `[X]`/`[I]` markers for disabled/invalid queues (mirrored in `detailTables.ts`).
-- **Router child port pills**: `drawLinkLabel()` in `rendererLinks.ts` must render port/rate pills for `tgtType === 'router'` alongside `tgtType === 'switch'`.
+- **Router child port pills**: `drawLinkLabel()` in `rendererLinkLabels.ts` must render port/rate pills for `tgtType === 'router'` alongside `tgtType === 'switch'`.
 - **SVG, tooltip & layout performance**: Avoid per-card `<defs><clipPath>` (use rounded-left `<path class="sb-card-stripe">`), memoize `sizeById`/`alertsById` per topology payload, cache tooltip `hostRect` via `ResizeObserver` with cancelable `rAF`, pause polling on `visibilitychange`, and compute real asymmetric `fitsBesideSingleInfra` spacing without artificial mirror padding.
 - **Collapsible legend & touch camera**: `legendPanel.ts` defaults collapsed on `(max-width: 720px), (pointer: coarse)` and persists state via `sb_legend_collapsed:<baseUrl>`. `svgCamera.ts` handles unified Pointer Events (1-finger/primary drag pan past `5px`, 2-finger pinch-to-zoom + pan with re-anchor on release, double-tap zoom/fitAll, mouse `wheel`, and `data-no-pan` guards).
 - **Bottom IP standardization & expand pill clearance**: Render IP pills/chips at the bottom of cards (excluding `wan` and `camera`) via `nodeIpChips.ts`, and anchor expand pills (`+N hosts` / `− hosts`) strictly below `h / 2` so they never overlap bottom IP chips.
@@ -27,6 +27,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 ## Key Files
 
 - [alertsPanel.ts](alertsPanel.ts) — Collapsible right-hand active alerts sidebar with persisted severity and category filters.
+- [detailFieldExtra.ts](detailFieldExtra.ts) — Supplemental hub, virtualization, disk, metric, and timestamp field builders for node details.
 - [detailFields.ts](detailFields.ts) — Pure node detail field builders for tooltips and the detail drawer.
 - [detailHypervisorEditor.ts](detailHypervisorEditor.ts) — Inline hypervisor host and VM notes editor section for the detail panel.
 - [detailPanel.ts](detailPanel.ts) — Interactive node detail drawer rendering metadata and alerts.
@@ -45,13 +46,17 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [nodeGeometry.ts](nodeGeometry.ts) — Node bounding box sizing helpers.
 - [nodeSizeParts.ts](nodeSizeParts.ts) — Internal base width, vendor/VM line, and queue sizing helpers for `nodeGeometry`.
 - [nodeIpChips.ts](nodeIpChips.ts) — Bottom IP chip layout calculations shared between `nodeGeometry` and `rendererCards`.
+- [nodeSearch.ts](nodeSearch.ts) — Pure topology node search matching and zoom-preserving camera centering helpers.
 - [nodeTitle.ts](nodeTitle.ts) — Node title resolution and line-wrapping helpers for SVG topology cards.
 - [plugin.ts](plugin.ts) — Embeddable plugin entrypoint exported via `snmp-bridge/plugin`.
 - [renderer.ts](renderer.ts) — Topology SVG canvas coordinator, status bar, and tooltip rendering.
 - [rendererCards.ts](rendererCards.ts) — SVG node card, gauge bar, alert badge, and host-expand pill rendering helpers.
+- [rendererLinkLabels.ts](rendererLinkLabels.ts) — SVG link label rendering helpers for Wi-Fi signal pills, backhaul lines, and port pills.
+- [rendererLinkPaths.ts](rendererLinkPaths.ts) — Orthogonal SVG link path builders for shared-trunk bus and ARP section routing.
 - [rendererLinks.ts](rendererLinks.ts) — SVG link path routing and link label rendering helpers.
 - [rendererPills.ts](rendererPills.ts) — SVG pill and signal-bar badge helpers for topology links.
 - [scss.d.ts](scss.d.ts) — Ambient module declaration for SCSS side-effect imports.
+- [searchPanel.ts](searchPanel.ts) — Floating node search/filter bar placed above the color legend with match counter and prev/next navigation.
 - [svgCamera.ts](svgCamera.ts) — Unified Pointer Events camera controller for SVG pan, pinch-to-zoom, wheel zoom, and double-tap.
 - [svgDom.ts](svgDom.ts) — Shared SVG and HTML DOM element creation helpers.
 

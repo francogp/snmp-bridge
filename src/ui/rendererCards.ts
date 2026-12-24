@@ -1119,6 +1119,7 @@ export function renderTopologyNode(
   cb: NodeCardCallbacks
 ): void {
   const { group: g, width: w, height: h } = renderNodeCardGraphic(n, cb);
+  g.setAttribute('data-node-id', n.id);
   g.setAttribute('transform', `translate(${p.x},${p.y})`);
   g.style.cursor = 'pointer';
   if (cb.selectedNodeId === n.id) {

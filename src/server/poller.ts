@@ -1097,6 +1097,7 @@ export class BridgeState {
       lastKnownNodes: this.lastKnownNodes,
       lastKnownLinks: this.lastKnownLinks,
       offlineNodes: this.offlineNodes,
+      lastOnlineTs: this.lastOnlineTs,
       offlineRetentionHours: this.s.offlineRetentionHours,
       nowTs,
       localArpRows: localArpRowsParam ?? this.readStickyLocalArp(nowTs),

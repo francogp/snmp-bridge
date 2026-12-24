@@ -15,6 +15,7 @@ import type {
 import type { Settings } from './config.ts';
 import type { DbNodeOverride, DbOfflineNode } from './db.ts';
 import type { DhcpLeaseEntry } from './dhcpClient.ts';
+import { collapseLaaFdbDuplicates, seedExplicitLinkedMacs } from './mloCorrelation.ts';
 import type { NvrPayload } from './nvrClient.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import type { OuiResolver } from './portClassifier.ts';
@@ -68,6 +69,7 @@ export interface TopologyBuildInput {
   readonly lastKnownNodes?: ReadonlyMap<string, TopologyNode>;
   readonly lastKnownLinks?: ReadonlyMap<string, TopologyLink>;
   readonly offlineNodes?: ReadonlyMap<string, DbOfflineNode>;
+  readonly lastOnlineTs?: ReadonlyMap<string, number>;
   readonly offlineRetentionHours?: number;
   readonly nowTs?: number;
   readonly localArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
@@ -138,6 +140,11 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     depthMap,
     defaultParentId: routers[0]?.id
   };
+  const linkedByPrimary = seedExplicitLinkedMacs(
+    input.wifiData.clients,
+    input.routerWifiClients,
+    placedMacs
+  );
   appendRouterNodes(routers, parentMap, ctx, pushNode, links);
   appendWifiNodes(input, wifiLinkCtx, lanArpByIp, placedMacs, nodes, pushNode, links);
   appendSwitchNodes(
@@ -156,9 +163,34 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   appendRetainedCriticalNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);
   appendRetainedOfflineNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);
 
-  const enrichedNodes = enrichHypervisorAndUplinkPorts(nodes, links);
+  const SECONDS_PER_HOUR = 3600;
+  const retentionHrs = input.offlineRetentionHours ?? input.settings.offlineRetentionHours;
+  const correlated = collapseLaaFdbDuplicates(nodes, links, linkedByPrimary);
+  const enrichedNodes = enrichHypervisorAndUplinkPorts(correlated.nodes, correlated.links).map(
+    (node) => {
+      const offline = input.offlineNodes?.get(node.id);
+      const lastSeen =
+        input.lastOnlineTs?.get(node.id) ??
+        offline?.last_online_ts ??
+        input.nodeOverrides?.get(node.id)?.last_seen_ts ??
+        (node.status === 'up' ? (input.nowTs ?? null) : null);
+      const deleteAt =
+        offline && retentionHrs > 0
+          ? offline.offline_since_ts + retentionHrs * SECONDS_PER_HOUR
+          : null;
+      return lastSeen !== null || deleteAt !== null
+        ? {
+            ...node,
+            ...(lastSeen !== null ? { last_seen_ts: lastSeen } : {}),
+            ...(deleteAt !== null ? { delete_at_ts: deleteAt } : {})
+          }
+        : node;
+    }
+  );
   const validNodeIds = new Set(enrichedNodes.map((n) => n.id));
-  const cleanLinks = links.filter((l) => validNodeIds.has(l.source) && validNodeIds.has(l.target));
+  const cleanLinks = correlated.links.filter(
+    (l) => validNodeIds.has(l.source) && validNodeIds.has(l.target)
+  );
 
   const rOnline = routers.filter(
     (r) => r.last_ok_ts !== null && r.miss_count < MAX_STALE_MISSES

@@ -3,6 +3,7 @@
  */
 import { isIP } from 'node:net';
 
+import type { RuntimeSettingKey } from '../shared/thresholds.ts';
 import { parseRouterRestTargets, type RouterRestTarget } from './routerRestConfig.ts';
 
 export type { RouterRestTarget };
@@ -70,6 +71,7 @@ export interface Settings {
   readonly rdnsEnabled: boolean;
   readonly logLevel: string;
   readonly siteName: string;
+  readonly runtimeSources: Record<RuntimeSettingKey, 'default' | 'env'>;
 
   readonly snmpMetricsInterval: number;
   readonly snmpTopoInterval: number;
@@ -351,6 +353,18 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     rawCredentials: readStr(env, 'ROUTER_REST_CREDENTIALS', '')
   });
 
+  const hasEnvValue = (name: string): 'default' | 'env' => {
+    const raw = env[name];
+    return raw !== undefined && raw.trim() !== '' ? 'env' : 'default';
+  };
+  const runtimeSources: Record<RuntimeSettingKey, 'default' | 'env'> = {
+    site_name: hasEnvValue('SITE_NAME'),
+    topology_ui_refresh_seconds: hasEnvValue('TOPOLOGY_UI_REFRESH_SECONDS'),
+    offline_retention_hours: hasEnvValue('OFFLINE_RETENTION_HOURS'),
+    retention_days: hasEnvValue('RETENTION_DAYS'),
+    db_cleanup_hour: hasEnvValue('DB_CLEANUP_HOUR')
+  };
+
   return {
     bindHost: readStr(env, 'BRIDGE_BIND_HOST', '127.0.0.1'),
     port: readInt(env, 'BRIDGE_PORT', DEFAULT_PORT, 1),
@@ -362,6 +376,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     rdnsEnabled: readBool(env, 'RDNS_ENABLED', false),
     logLevel: readStr(env, 'LOG_LEVEL', 'INFO').toUpperCase(),
     siteName: readStr(env, 'SITE_NAME', 'Homelab') || 'Homelab',
+    runtimeSources,
 
     snmpMetricsInterval: readInt(env, 'SNMP_METRICS_INTERVAL_SECONDS', DEFAULT_METRICS_INTERVAL, 5),
     snmpTopoInterval: readInt(

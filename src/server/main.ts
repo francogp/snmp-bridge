@@ -1,5 +1,5 @@
 /**
- * Native Node.js HTTP server exposing all 15 SNMP Bridge endpoints and dist/ui assets.
+ * Native Node.js HTTP server exposing SNMP Bridge endpoints and dist/ui assets.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -14,6 +14,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 import { isDeviceKind } from '../shared/deviceKinds.ts';
+import { validateSettingsUpdatePatch } from '../shared/thresholds.ts';
 import { isAlertMode } from '../shared/types.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
 import { assertValidNodeId, MetricsDB, normalizeNodeAlias } from './db.ts';
@@ -184,7 +185,7 @@ function sendJson(
   res.end(payload);
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readRawJsonBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -196,8 +197,21 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     chunks.push(buf);
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
-  if (!text) return {};
+  if (!text) {
+    throw new Error('Empty JSON body');
+  }
   const parsed: unknown = JSON.parse(text);
+  return parsed;
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let parsed: unknown;
+  try {
+    parsed = await readRawJsonBody(req);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Empty JSON body') return {};
+    throw err;
+  }
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
     ? (parsed as Record<string, unknown>)
     : {};
@@ -314,7 +328,11 @@ const API_GET_ROUTES = new Map<string, (state: BridgeState, url: URL, s: Setting
   ['/api/wifi', (state) => state.getWifiPayload()],
   ['/api/nvr', (state) => state.getNvrPayload()],
   ['/api/topology', (state) => state.getTopologyPayload()],
-  ['/api/history', (state, url, s) => formatHistoryJson(state, clampHours(url, s.retentionDays))]
+  [
+    '/api/history',
+    (state, url) =>
+      formatHistoryJson(state, clampHours(url, state.getEffectiveRuntimeSettings().retentionDays))
+  ]
 ]);
 
 function handleApiRequest(
@@ -346,7 +364,10 @@ function handleApiRequest(
     return;
   }
   if (url.pathname === '/api/history') {
-    const entry = getOrBuildHistoryEntry(state, clampHours(url, settings.retentionDays));
+    const entry = getOrBuildHistoryEntry(
+      state,
+      clampHours(url, state.getEffectiveRuntimeSettings().retentionDays)
+    );
     sendCachedBuffer(req, res, entry, 'application/json; charset=utf-8', 'no-store');
     return;
   }
@@ -358,7 +379,7 @@ function handleApiRequest(
   sendJson(res, HTTP_OK, handler(state, url, settings));
 }
 
-function serveTopologyHtml(req: IncomingMessage, res: ServerResponse, settings: Settings): void {
+function serveTopologyHtml(req: IncomingMessage, res: ServerResponse, state: BridgeState): void {
   const indexPath = join(DIST_UI_DIR, 'index.html');
   const st = statSync(indexPath, { throwIfNoEntry: false });
   if (!st?.isFile()) {
@@ -367,11 +388,12 @@ function serveTopologyHtml(req: IncomingMessage, res: ServerResponse, settings: 
     });
     return;
   }
-  const key = `${String(settings.topologyUiRefresh)}:${settings.siteName}`;
+  const eff = state.getEffectiveRuntimeSettings();
+  const key = `${String(eff.topologyUiRefresh)}:${eff.siteName}`;
   if (!cachedHtml || cachedHtml.mtimeMs !== st.mtimeMs || cachedHtml.key !== key) {
     const html = readFileSync(indexPath, 'utf8')
-      .replaceAll('__REFRESH_SECONDS__', String(settings.topologyUiRefresh))
-      .replaceAll('__SITE_NAME__', escapeHtmlAttr(settings.siteName));
+      .replaceAll('__REFRESH_SECONDS__', String(eff.topologyUiRefresh))
+      .replaceAll('__SITE_NAME__', escapeHtmlAttr(eff.siteName));
     const raw = Buffer.from(html, 'utf8');
     cachedHtml = {
       raw,
@@ -422,6 +444,36 @@ async function handleTopologyPrefs(
   sendJson(res, HTTP_OK, readTopologyPrefs(state));
 }
 
+async function handleTopologySettings(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  state: BridgeState
+): Promise<void> {
+  if (method === 'GET') {
+    sendJson(res, HTTP_OK, state.getSettingsPayload());
+    return;
+  }
+  let raw: unknown;
+  try {
+    raw = await readRawJsonBody(req);
+  } catch (err) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: err instanceof Error ? err.message : 'Invalid JSON body'
+    });
+    return;
+  }
+  try {
+    const patch = validateSettingsUpdatePatch(raw);
+    const updated = state.applySettingsPatch(patch);
+    sendJson(res, HTTP_OK, updated);
+  } catch (err) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: err instanceof Error ? err.message : 'Invalid settings payload'
+    });
+  }
+}
+
 async function handleTopologyRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -437,7 +489,7 @@ async function handleTopologyRequest(
   }
   const { pathname } = url;
   if (pathname === '/topology' && method === 'GET') {
-    serveTopologyHtml(req, res, settings);
+    serveTopologyHtml(req, res, state);
     return;
   }
   if (pathname === '/topology/data' && method === 'GET') {
@@ -462,6 +514,10 @@ async function handleTopologyRequest(
   }
   if (pathname === '/topology/prefs' && (method === 'GET' || method === 'PUT')) {
     await handleTopologyPrefs(req, res, method, state);
+    return;
+  }
+  if (pathname === '/topology/settings' && (method === 'GET' || method === 'PUT')) {
+    await handleTopologySettings(req, res, method, state);
     return;
   }
   if (pathname === '/topology/node-state' && method === 'PUT') {
@@ -489,7 +545,10 @@ async function handleTopologyRequest(
     return;
   }
   if (pathname === '/topology/history' && method === 'GET') {
-    const entry = getOrBuildHistoryEntry(state, clampHours(url, settings.retentionDays));
+    const entry = getOrBuildHistoryEntry(
+      state,
+      clampHours(url, state.getEffectiveRuntimeSettings().retentionDays)
+    );
     sendCachedBuffer(req, res, entry, 'application/json; charset=utf-8', 'no-store');
     return;
   }

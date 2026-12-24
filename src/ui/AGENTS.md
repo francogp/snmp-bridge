@@ -26,6 +26,8 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - **Unified Rack Ear, status toggle, intruder visibility & AP contrast**: Render `.sb-trust-pill.sb-rack-ear` inside a single outer `<rect>` (`w + earW`), toggled by the persistent `#sb-chk-status-ear` header checkbox (`GET/PUT /topology/prefs`, `ui_show_status_ear`, default ON). Intruders (`is_intruder === true`) are never hidden inside collapsed host groups or `Caché ARP / Desconectados`, and offline/ARP intruders (`arp_fallback`, `offline_retained`, `source === 'arp'`, `status === 'arp'`, `status === 'down'`) keep a dashed red border (`2,3`, `#ef4444`). AP EasyMesh uses `#ec4899` to contrast clearly with Wi-Fi 2.4 GHz (`#f59e0b`).
 - **Grouped legend & lint target constraints**: Keep `LEGEND_ITEMS` grouped into `Equipos`, `Cableado y estado`, `Inalámbrico`, and `Alertas` (`legendPanel.ts` + `plugin.ts`). In `e2e/`, use `[...arr].sort(...)` instead of `toSorted()` (`TS2550`); keep capitalized `Scale(...)` in `src/ui/styles/topology.scss` for Stylelint `sass-traps/collision-casing`; keep `synthetic?: boolean` in `src/shared/` for `@francogp/domain-type(no-boolean-literal-annotation)`.
 - **Live node-backed history labels & quick filters**: Resolve titles for all `Histórico 24h` charts (`device`, `router`, `wan`, `switch_port`) and quick-filter dropdown options (`listHistoryFilterOptions(data, nodes)`) from live topology nodes via `buildNodeLabelMap(nodes)` in `historyView.ts` while keeping stable SQLite keys (e.g. `'nvr'` maps to the live `nvr` node name).
+- **Alert badge severity colors, centering & animation placement**: Never place pulsing critical animations inside the toggleable Rack Ear (`#sb-chk-status-ear`); render `.sb-intruder-halo` on `.sb-alert-badge` (always visible), apply the animated diagonal hazard stripe (`.sb-intruder-hazard`) on intruder left stripes, center icons mathematically via `startX = bx + (bw - contentW) / 2`, color each icon by its own worst severity using exact bar tokens (`COLOR_CRIT` / `COLOR_WARN`), and keep `.sb-btn` as `display: inline-flex; align-items: center; gap: var(--sb-gap-sm)` for exact vertical alignment.
+- **Unique alert icons & intruder-first sidebar ordering**: Keep zero duplicate SVG paths inside `FA_ALERT_ICONS` (1:1 mapping in `nodeAlerts.ts`, `heat` fire exclusive to `temp_c >= crit`). Sort `alertsPanel.ts` entries strictly by `hasIntruder` first, then `hasCrit`, then alphabetical title.
 
 ## Key Files
 
@@ -62,6 +64,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [rendererPills.ts](rendererPills.ts) — SVG pill and signal-bar badge helpers for topology links.
 - [scss.d.ts](scss.d.ts) — Ambient module declaration for SCSS side-effect imports.
 - [searchPanel.ts](searchPanel.ts) — Floating node search/filter bar placed above the color legend with match counter and prev/next navigation.
+- [settingsPanel.ts](settingsPanel.ts) — Persistent gear-tab settings panel for global thresholds, sparse per-`DeviceKind` overrides, and Phase 1 safe `.env` runtime options with hot-reload.
 - [svgCamera.ts](svgCamera.ts) — Unified Pointer Events camera controller for SVG pan, pinch-to-zoom, wheel zoom, and double-tap.
 - [svgDom.ts](svgDom.ts) — Shared SVG and HTML DOM element creation helpers.
 

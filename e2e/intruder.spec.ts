@@ -62,9 +62,12 @@ test('renders Option C trust pill, Animation 1C halo, intruder filter chip, disa
     'Intruso'
   );
   await expect(
-    page.locator('[data-node-id="host:intruder"] .sb-trust-pill .sb-intruder-halo')
+    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-intruder-halo')
   ).toBeVisible();
-  await expect(page.locator('[data-node-id="host:intruder"] .sb-intruder-card-aura')).toBeVisible();
+  await expect(
+    page.locator('[data-node-id="host:intruder"] .sb-trust-pill .sb-intruder-halo')
+  ).toHaveCount(0);
+  await expect(page.locator('[data-node-id="host:intruder"] .sb-intruder-hazard')).toBeVisible();
   await expect(page.locator('[data-node-id="host:saved"] .sb-trust-pill')).toBeVisible();
 
   // Alerts panel shows Intruso critical alert and (when filters expanded) the Intruso filter chip
@@ -103,12 +106,16 @@ test('renders Option C trust pill, Animation 1C halo, intruder filter chip, disa
   await expect(page.locator('[data-node-id="host:intruder"] .sb-alert-badge')).toBeVisible();
   await statusEarChk.uncheck();
   await expect(page.locator('[data-node-id="host:intruder"] .sb-rack-ear')).toHaveCount(0);
-  await expect(page.locator('[data-node-id="host:intruder"] .sb-alert-badge')).toBeVisible();
+  await expect(
+    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-intruder-halo')
+  ).toBeVisible();
 
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('#sb-chk-status-ear')).not.toBeChecked();
   await expect(page.locator('[data-node-id="host:intruder"] .sb-rack-ear')).toHaveCount(0);
-  await expect(page.locator('[data-node-id="host:intruder"] .sb-alert-badge')).toBeVisible();
+  await expect(
+    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-intruder-halo')
+  ).toBeVisible();
 
   expect(errors).toEqual([]);
 });

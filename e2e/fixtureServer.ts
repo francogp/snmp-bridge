@@ -3,6 +3,14 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve, sep } from 'node:path';
 
+import {
+  applyThresholdsPatch,
+  DEFAULT_THRESHOLDS,
+  validateSettingsUpdatePatch,
+  type SettingsApiPayload,
+  type ThresholdsConfig
+} from '../src/shared/thresholds.ts';
+
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
 
 export interface FixtureServerHandle {
@@ -34,6 +42,36 @@ export function startTopologyFixtureServer(
     expand_all_hosts: prefs.expand_all_hosts,
     show_status_ear: prefs.show_status_ear ?? true
   };
+  let currentThresholds: ThresholdsConfig = DEFAULT_THRESHOLDS;
+  const currentRuntime = {
+    site_name: 'Homelab',
+    topology_ui_refresh_seconds: 30,
+    offline_retention_hours: 168,
+    retention_days: 30,
+    db_cleanup_hour: 4
+  };
+  const currentSources: SettingsApiPayload['runtime_sources'] = {
+    site_name: 'default',
+    topology_ui_refresh_seconds: 'default',
+    offline_retention_hours: 'default',
+    retention_days: 'default',
+    db_cleanup_hour: 'default'
+  };
+  const buildSettingsPayload = (): SettingsApiPayload => ({
+    thresholds: currentThresholds,
+    defaults: {
+      thresholds: DEFAULT_THRESHOLDS,
+      runtime: {
+        site_name: 'Homelab',
+        topology_ui_refresh_seconds: 30,
+        offline_retention_hours: 168,
+        retention_days: 30,
+        db_cleanup_hour: 4
+      }
+    },
+    runtime: { ...currentRuntime },
+    runtime_sources: { ...currentSources }
+  });
   const srv: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (url.pathname === '/topology') {
@@ -70,6 +108,38 @@ export function startTopologyFixtureServer(
       }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(currentPrefs));
+      return;
+    }
+    if (url.pathname === '/topology/settings') {
+      if (req.method === 'PUT') {
+        readFixtureJsonBody(req, (parsed) => {
+          try {
+            const patch = validateSettingsUpdatePatch(parsed);
+            if (patch.thresholds) {
+              currentThresholds = applyThresholdsPatch(currentThresholds, patch.thresholds);
+            }
+            if (patch.runtime) {
+              for (const [k, v] of Object.entries(patch.runtime)) {
+                const key = k as keyof typeof currentRuntime;
+                if (v === null) {
+                  currentSources[key] = 'default';
+                } else if (v !== undefined) {
+                  (currentRuntime as Record<string, string | number>)[key] = v;
+                  currentSources[key] = 'db';
+                }
+              }
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(buildSettingsPayload()));
+          } catch (err) {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+        });
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(buildSettingsPayload()));
       return;
     }
     if (

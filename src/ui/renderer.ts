@@ -1,6 +1,7 @@
 /**
  * SVG topology renderer using orthogonal shared-trunk bus routing and textContent-only escaping.
  */
+import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type {
   CollectorsMap,
   HistoryPayload,
@@ -116,6 +117,7 @@ interface TooltipCache {
   node: TopologyNode;
   linkInfo: TopologyLink | undefined;
   historyRef: HistoryPayload | null | undefined;
+  thresholdsRef: ThresholdsConfig | undefined;
   ttW: number;
   ttH: number;
   hostContainer: HTMLElement;
@@ -170,19 +172,23 @@ export function showTooltip(
   event: MouseEvent,
   node: TopologyNode,
   linkInfo?: TopologyLink,
-  history?: HistoryPayload | null
+  history?: HistoryPayload | null,
+  thresholdsConfig?: ThresholdsConfig
 ): void {
   const existing = tooltipCaches.get(tooltip);
   const needsContent =
     !existing ||
     existing.node !== node ||
     existing.linkInfo !== linkInfo ||
-    existing.historyRef !== history;
+    existing.historyRef !== history ||
+    existing.thresholdsRef !== thresholdsConfig;
   let activeCache: TooltipCache;
 
   if (needsContent) {
     tooltip.textContent = '';
-    for (const f of buildNodeFields(node, linkInfo).filter((fld) => fld.critical)) {
+    for (const f of buildNodeFields(node, linkInfo, thresholdsConfig).filter(
+      (fld) => fld.critical
+    )) {
       const line = hEl('div');
       line.appendChild(hEl('strong', '', `${f.k}: `));
       line.appendChild(document.createTextNode(f.v));
@@ -200,6 +206,7 @@ export function showTooltip(
       node,
       linkInfo,
       historyRef: history,
+      thresholdsRef: thresholdsConfig,
       ttW: tooltip.offsetWidth,
       ttH: tooltip.offsetHeight,
       hostContainer,
@@ -213,6 +220,7 @@ export function showTooltip(
     activeCache.node = node;
     activeCache.linkInfo = linkInfo;
     activeCache.historyRef = history;
+    activeCache.thresholdsRef = thresholdsConfig;
     activeCache.ttW = tooltip.offsetWidth;
     activeCache.ttH = tooltip.offsetHeight;
     activeCache.hostRect = null;
@@ -373,7 +381,7 @@ export function renderTopologySvg(
   const alertsById = new Map<string, NodeAlert[]>();
   for (const n of nodes) {
     sizeById.set(n.id, nodeSize(n));
-    alertsById.set(n.id, getNodeAlerts(n));
+    alertsById.set(n.id, getNodeAlerts(n, cb.thresholdsConfig));
   }
   const enrichedCb: RenderCallbacks = { ...cb, sizeById, alertsById };
   const { positions, hiddenHostCounts, collapsibleHostCounts, arpSections, bounds } = computeLayout(

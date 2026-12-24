@@ -413,10 +413,12 @@ export class MetricsDB {
   }
 
   public cleanupOld(
-    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000),
+    retentionDaysOverride?: number
   ): number {
     const db = this.requireConn();
-    const cutoff = nowSec - this.retentionDays * SECONDS_PER_DAY;
+    const days = retentionDaysOverride ?? this.retentionDays;
+    const cutoff = nowSec - days * SECONDS_PER_DAY;
     const r1 = db.prepare('DELETE FROM router_samples WHERE ts < ?').run(cutoff);
     const r2 = db.prepare('DELETE FROM interface_samples WHERE ts < ?').run(cutoff);
     const r3 = db.prepare('DELETE FROM device_samples WHERE ts < ?').run(cutoff);
@@ -975,6 +977,27 @@ export class MetricsDB {
       `INSERT INTO meta (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`
     ).run(key, value);
+  }
+
+  public setMetaBatch(entries: ReadonlyArray<readonly [string, string | null]>): void {
+    if (entries.length === 0) return;
+    const db = this.requireConn();
+    const upsert = db.prepare(
+      `INSERT INTO meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    );
+    const del = db.prepare('DELETE FROM meta WHERE key = ?');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [key, value] of entries) {
+        if (value === null) del.run(key);
+        else upsert.run(key, value);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   private static readonly RUNTIME_SNAPSHOT_META_KEY = 'runtime_snapshot_v1';

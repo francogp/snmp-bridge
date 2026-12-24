@@ -153,7 +153,7 @@ describe('ui/gauges', () => {
       status: 'stale',
       cpu_pct: 78,
       mem_used_pct: 88,
-      temp_c: 68,
+      temp_c: 72,
       hdd_temp_c: 50,
       storage_used_pct: 82
     };
@@ -161,7 +161,7 @@ describe('ui/gauges', () => {
     expect(warnAlerts.some((a) => a.label === 'Sin actualizar')).toBe(true);
     expect(warnAlerts.some((a) => a.label.includes('CPU 78%'))).toBe(true);
     expect(warnAlerts.some((a) => a.label.includes('RAM 88%'))).toBe(true);
-    expect(warnAlerts.some((a) => a.label.includes('Temp 68'))).toBe(true);
+    expect(warnAlerts.some((a) => a.label.includes('Temp 72'))).toBe(true);
     expect(warnAlerts.some((a) => a.label.includes('alto'))).toBe(true);
     expect(warnAlerts.some((a) => a.label.includes('Disco 82%'))).toBe(true);
 
@@ -350,7 +350,7 @@ describe('ui/plugin', () => {
       type: 'switch',
       ip: '192.168.1.169',
       status: 'up',
-      temp_c: 65
+      temp_c: 72
     };
     const downCrit: TopologyNode = {
       id: 'wan-down',
@@ -488,7 +488,7 @@ describe('ui/plugin', () => {
       type: 'switch',
       ip: '192.168.1.169',
       status: 'up',
-      temp_c: 65
+      temp_c: 72
     };
     const payload: TopologyPayload = {
       nodes: [ROUTER, hotWarn],

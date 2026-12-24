@@ -21,6 +21,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [mac.ts](mac.ts) — Pure MAC address normalization helper.
 - [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
+- [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults, per-`DeviceKind` resolution, and fail-loud validation for runtime settings overrides.
 - [types.ts](types.ts) — Canonical topology, device, alert, history, and API payload TypeScript interfaces.
 - [vmVendor.ts](vmVendor.ts) — Closed `VmNicVendor` detection and display labels shared by server and UI.
 

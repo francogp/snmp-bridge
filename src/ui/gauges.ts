@@ -2,27 +2,24 @@
  * Metric gauge entries and color thresholds for the SVG topology UI.
  */
 import { fullestDisk, shortDiskLabel } from '../shared/diskFormat.ts';
+import {
+  DEFAULT_THRESHOLDS,
+  resolveThresholdsForKind,
+  type FanThresholds,
+  type ThresholdsConfig
+} from '../shared/thresholds.ts';
 import type { TopologyNode } from '../shared/types.ts';
+import { resolveDeviceKind } from './deviceIcons.ts';
 import {
   COLOR_CRIT,
   COLOR_OK,
   COLOR_WARN,
-  CPU_CRIT_PCT,
-  CPU_WARN_PCT,
-  DISK_CRIT_PCT,
-  DISK_WARN_PCT,
   evalFanLevel,
   FAN_MAX_RPM,
   HDD_BASE_C,
-  HDD_CRIT_C,
   HDD_SPAN_C,
-  HDD_WARN_C,
-  MEM_CRIT_PCT,
-  MEM_WARN_PCT,
   TEMP_BASE_C,
-  TEMP_CRIT_C,
-  TEMP_SPAN_C,
-  TEMP_WARN_C
+  TEMP_SPAN_C
 } from './metricThresholds.ts';
 
 const MIN_GAUGE_PCT = 2;
@@ -67,22 +64,26 @@ function gaugeColorPct(val: number, warn: number, crit: number): string {
   return COLOR_OK;
 }
 
-function fanGaugeColor(rpm: number): string {
-  const level = evalFanLevel(rpm);
+function fanGaugeColor(rpm: number, fan: FanThresholds): string {
+  const level = evalFanLevel(rpm, fan);
   if (level === 'crit') return COLOR_CRIT;
   if (level === 'warn') return COLOR_WARN;
   return COLOR_OK;
 }
 
-export function nodeGauges(node: TopologyNode): GaugeEntry[] {
+export function nodeGauges(node: TopologyNode, thresholdsConfig?: ThresholdsConfig): GaugeEntry[] {
   if (node.type === 'wan' || node.type === 'camera') return [];
+  const th = resolveThresholdsForKind(
+    resolveDeviceKind(node),
+    thresholdsConfig ?? DEFAULT_THRESHOLDS
+  );
   const gauges: GaugeEntry[] = [];
   if (node.cpu_pct !== null && node.cpu_pct !== undefined) {
     gauges.push({
       label: 'CPU',
       pct: Math.max(MIN_GAUGE_PCT, Math.min(MAX_PCT, node.cpu_pct)),
       text: `${Math.round(node.cpu_pct)}%`,
-      color: gaugeColorPct(node.cpu_pct, CPU_WARN_PCT, CPU_CRIT_PCT)
+      color: gaugeColorPct(node.cpu_pct, th.cpu.warn, th.cpu.crit)
     });
   }
   if (node.mem_used_pct !== null && node.mem_used_pct !== undefined) {
@@ -90,7 +91,7 @@ export function nodeGauges(node: TopologyNode): GaugeEntry[] {
       label: 'RAM',
       pct: Math.max(MIN_GAUGE_PCT, Math.min(MAX_PCT, node.mem_used_pct)),
       text: `${Math.round(node.mem_used_pct)}%`,
-      color: gaugeColorPct(node.mem_used_pct, MEM_WARN_PCT, MEM_CRIT_PCT)
+      color: gaugeColorPct(node.mem_used_pct, th.mem.warn, th.mem.crit)
     });
   }
   if (node.temp_c !== null && node.temp_c !== undefined) {
@@ -102,7 +103,7 @@ export function nodeGauges(node: TopologyNode): GaugeEntry[] {
       label: 'TMP',
       pct,
       text: `${Math.round(node.temp_c)}°C`,
-      color: gaugeColorPct(node.temp_c, TEMP_WARN_C, TEMP_CRIT_C)
+      color: gaugeColorPct(node.temp_c, th.temp.warn, th.temp.crit)
     });
   }
   const hddTemp = node.hdd_temp_c ?? node.hdd?.temp_c;
@@ -115,7 +116,7 @@ export function nodeGauges(node: TopologyNode): GaugeEntry[] {
       label: 'HDD°',
       pct,
       text: `${Math.round(hddTemp)}°C`,
-      color: gaugeColorPct(hddTemp, HDD_WARN_C, HDD_CRIT_C)
+      color: gaugeColorPct(hddTemp, th.hdd_temp.warn, th.hdd_temp.crit)
     });
   }
   if (node.fan_rpm !== null && node.fan_rpm !== undefined) {
@@ -124,7 +125,7 @@ export function nodeGauges(node: TopologyNode): GaugeEntry[] {
       label: 'FAN',
       pct,
       text: `${Math.round(node.fan_rpm)} RPM`,
-      color: fanGaugeColor(node.fan_rpm)
+      color: fanGaugeColor(node.fan_rpm, th.fan)
     });
   }
   if (
@@ -138,7 +139,7 @@ export function nodeGauges(node: TopologyNode): GaugeEntry[] {
       label: shortDiskLabel(fd?.name, multi),
       pct: Math.max(MIN_GAUGE_PCT, Math.min(MAX_PCT, node.storage_used_pct)),
       text: `${Math.round(node.storage_used_pct)}%`,
-      color: gaugeColorPct(node.storage_used_pct, DISK_WARN_PCT, DISK_CRIT_PCT)
+      color: gaugeColorPct(node.storage_used_pct, th.disk.warn, th.disk.crit)
     });
   }
   return gauges;

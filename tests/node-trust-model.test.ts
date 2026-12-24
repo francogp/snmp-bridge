@@ -460,9 +460,10 @@ describe('UI intruder alerts, badges, animation layers, and router un-save dialo
     });
     expect(svg.querySelector('.sb-trust-pill.sb-rack-ear')).not.toBeNull();
     expect(svg.querySelector('.sb-trust-pill title')?.textContent).toContain('Intruso');
-    expect(svg.querySelector('.sb-trust-pill .sb-intruder-halo')).not.toBeNull();
+    expect(svg.querySelector('.sb-trust-pill .sb-intruder-halo')).toBeNull();
+    expect(svg.querySelector('.sb-alert-badge .sb-intruder-halo')).not.toBeNull();
     expect(svg.querySelector('.sb-rack-ear line')?.getAttribute('stroke')).toBe('#ef4444');
-    expect(svg.querySelector('.sb-intruder-card-aura')).not.toBeNull();
+    expect(svg.querySelector('.sb-intruder-hazard')).not.toBeNull();
 
     const savedIgnoredSvg = renderStandaloneNodeCardSvg({
       id: 'host:ignored',

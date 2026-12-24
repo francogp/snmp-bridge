@@ -2,6 +2,7 @@
  * SVG node card, gauge bar, alert badge, and host-expand pill rendering helpers.
  */
 import { fmtUptime } from '../shared/format.ts';
+import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import {
   createFaIconSvg,
@@ -21,6 +22,7 @@ import {
   type GaugeEntry
 } from './gauges.ts';
 import type { NodePosition } from './layout.ts';
+import { COLOR_CRIT, COLOR_WARN } from './metricThresholds.ts';
 import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
 import { nodeColor } from './nodeColors.ts';
 import { nodeSize } from './nodeGeometry.ts';
@@ -94,6 +96,7 @@ export interface NodeCardCallbacks {
   readonly selectedNodeId?: string | null;
   readonly sizeById?: ReadonlyMap<string, { readonly w: number; readonly h: number }>;
   readonly alertsById?: ReadonlyMap<string, readonly NodeAlert[]>;
+  readonly thresholdsConfig?: ThresholdsConfig;
   readonly isDragging: () => boolean;
   readonly shouldSelect: (clientX: number, clientY: number) => boolean;
   readonly onSelectNode: (node: TopologyNode, linkInfo?: TopologyLink) => void;
@@ -352,8 +355,7 @@ const RACK_EAR_SURFACE = '#14161b';
 const RACK_EAR_SURFACE_INTRUDER = '#241418';
 const RACK_EAR_DIVIDER_OPACITY = '0.45';
 const RACK_EAR_STROKE_PAD = 1;
-const RACK_EAR_STROKE_W_CRIT = 2;
-const INTRUDER_AURA_PAD = 4;
+const RACK_EAR_STROKE_W_CRIT = 2.6;
 
 interface TrustEarSegment {
   readonly key: 'critical' | 'intruder' | 'saved' | 'ignored';
@@ -420,19 +422,6 @@ function renderTrustPillBadge(
       const boxS = RACK_EAR_ICON_SIZE + RACK_EAR_INTRUDER_PAD * DOUBLE;
       const bx = ex + (RACK_EAR_W - boxS) / DOUBLE;
       const by = curY - RACK_EAR_INTRUDER_PAD;
-      badge.appendChild(
-        svgEl('rect', {
-          class: 'sb-intruder-halo',
-          x: bx - RACK_EAR_STROKE_PAD,
-          y: by - RACK_EAR_STROKE_PAD,
-          width: boxS + RACK_EAR_STROKE_PAD * DOUBLE,
-          height: boxS + RACK_EAR_STROKE_PAD * DOUBLE,
-          rx: ALERT_RX + RACK_EAR_STROKE_PAD,
-          fill: 'none',
-          stroke: '#ef4444',
-          'stroke-width': RACK_EAR_STROKE_W_CRIT
-        })
-      );
       badge.appendChild(
         svgEl('rect', {
           x: bx,
@@ -699,16 +688,35 @@ function renderAlertBadge(
   hasCrit: boolean,
   borderStroke: string
 ): void {
-  const iconKeys = [...new Set(alerts.map((a) => a.icon))];
-  const bw = Math.max(
-    ALERT_MIN_W,
-    iconKeys.length * ALERT_ICON_SIZE +
-      (iconKeys.length - 1) * ALERT_ICON_GAP +
-      ALERT_PILL_PAD * DOUBLE
-  );
+  const iconSeverity = new Map<NodeAlert['icon'], NodeAlert['level']>();
+  for (const a of alerts) {
+    const prev = iconSeverity.get(a.icon);
+    if (prev !== 'crit') {
+      iconSeverity.set(a.icon, a.level);
+    }
+  }
+  const iconEntries = [...iconSeverity.entries()];
+  const contentW = iconEntries.length * ALERT_ICON_SIZE + (iconEntries.length - 1) * ALERT_ICON_GAP;
+  const bw = Math.max(ALERT_MIN_W, contentW + ALERT_PILL_PAD * DOUBLE);
   const bx = rightEdge - bw + ALERT_OFFSET_X;
   const by = -h / DOUBLE - ALERT_OFFSET_Y;
+  const startX = bx + (bw - contentW) / DOUBLE;
   const badge = svgEl('g', { class: 'sb-alert-badge' });
+  if (hasCrit) {
+    badge.appendChild(
+      svgEl('rect', {
+        class: 'sb-intruder-halo',
+        x: bx - RACK_EAR_STROKE_PAD,
+        y: by - RACK_EAR_STROKE_PAD,
+        width: bw + RACK_EAR_STROKE_PAD * DOUBLE,
+        height: ALERT_H + RACK_EAR_STROKE_PAD * DOUBLE,
+        rx: ALERT_RX + RACK_EAR_STROKE_PAD,
+        fill: 'none',
+        stroke: '#ef4444',
+        'stroke-width': RACK_EAR_STROKE_W_CRIT
+      })
+    );
+  }
   badge.appendChild(
     svgEl('rect', {
       x: bx,
@@ -722,12 +730,12 @@ function renderAlertBadge(
     })
   );
   const iconY = by + (ALERT_H - ALERT_ICON_SIZE) / DOUBLE;
-  iconKeys.forEach((key, idx) => {
+  iconEntries.forEach(([key, level], idx) => {
     badge.appendChild(
       createFaIconSvg(FA_ALERT_ICONS[key], {
         size: ALERT_ICON_SIZE,
-        fill: hasCrit ? '#fca5a5' : '#fcd34d',
-        x: bx + ALERT_PILL_PAD + idx * (ALERT_ICON_SIZE + ALERT_ICON_GAP),
+        fill: level === 'crit' ? COLOR_CRIT : COLOR_WARN,
+        x: startX + idx * (ALERT_ICON_SIZE + ALERT_ICON_GAP),
         y: iconY
       })
     );
@@ -929,14 +937,44 @@ function appendDeviceStripe(
   const y0 = -h / DOUBLE;
   const y1 = h / DOUBLE;
   const r = Math.min(CARD_RX, stripeW, h / DOUBLE);
-  const d = `M ${String(x0 + r)} ${String(y0)} H ${String(x0 + stripeW)} V ${String(y1)} H ${String(x0 + r)} A ${String(r)} ${String(r)} 0 0 1 ${String(x0)} ${String(y1 - r)} V ${String(y0 + r)} A ${String(r)} ${String(r)} 0 0 1 ${String(x0 + r)} ${String(y0)} Z`;
+  const stripePath = `M ${String(x0 + r)} ${String(y0)} H ${String(x0 + stripeW)} V ${String(y1)} H ${String(x0 + r)} A ${String(r)} ${String(r)} 0 0 1 ${String(x0)} ${String(y1 - r)} V ${String(y0 + r)} A ${String(r)} ${String(r)} 0 0 1 ${String(x0 + r)} ${String(y0)} Z`;
   g.appendChild(
     svgEl('path', {
       class: 'sb-card-stripe',
-      d,
+      d: stripePath,
       fill: borderStroke
     })
   );
+
+  if (node.is_intruder) {
+    const clipId = `sb-hazard-clip-${node.id.replaceAll(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const defs = svgEl('defs');
+    const clip = svgEl('clipPath', { id: clipId });
+    clip.appendChild(svgEl('path', { d: stripePath }));
+    defs.appendChild(clip);
+    g.appendChild(defs);
+
+    const hazardWrap = svgEl('g', { 'clip-path': `url(#${clipId})`, class: 'sb-intruder-hazard' });
+    const hazardInner = svgEl('g', { class: 'sb-intruder-hazard-scroll' });
+    const STRIPE_STEP = 16;
+    const STRIPE_PAD = 24;
+    const STRIPE_SLANT = 18;
+    const STRIPE_X_PAD = 6;
+    for (let yy = y0 - STRIPE_PAD; yy < y1 + STRIPE_PAD; yy += STRIPE_STEP) {
+      hazardInner.appendChild(
+        svgEl('line', {
+          x1: x0 - STRIPE_X_PAD,
+          y1: yy,
+          x2: x0 + stripeW + STRIPE_X_PAD,
+          y2: yy + STRIPE_SLANT,
+          stroke: '#7f1d1d',
+          'stroke-width': '6'
+        })
+      );
+    }
+    hazardWrap.appendChild(hazardInner);
+    g.appendChild(hazardWrap);
+  }
 
   const isCam = node.type === 'camera';
   const iconSize = isCam ? STRIPE_ICON_CAM : STRIPE_ICON_STD;
@@ -1173,7 +1211,7 @@ function renderNodeCardGraphic(
 } {
   const { w, h } = cb?.sizeById?.get(n.id) ?? nodeSize(n);
   const stripeW = iconStripeWidth(n);
-  const alerts = cb?.alertsById?.get(n.id) ?? getNodeAlerts(n);
+  const alerts = cb?.alertsById?.get(n.id) ?? getNodeAlerts(n, cb?.thresholdsConfig);
   const hasCrit = alerts.some((a) => a.level === 'crit');
   const hasWarn = alerts.some((a) => a.level === 'warn');
   const borderStroke = hasCrit ? '#ef4444' : hasWarn ? '#f59e0b' : nodeColor(n);
@@ -1196,23 +1234,6 @@ function renderNodeCardGraphic(
   const earW = earSegments.length > 0 ? RACK_EAR_W : 0;
   const outerW = w + earW;
 
-  // Pre-rendered compositor-only intruder card aura (pad 4px between HV_RING_PAD=3 and AURA_PAD=5).
-  if (n.is_intruder) {
-    g.appendChild(
-      svgEl('rect', {
-        class: 'sb-intruder-card-aura',
-        x: -w / DOUBLE - INTRUDER_AURA_PAD,
-        y: -h / DOUBLE - INTRUDER_AURA_PAD,
-        width: outerW + INTRUDER_AURA_PAD * DOUBLE,
-        height: h + INTRUDER_AURA_PAD * DOUBLE,
-        rx: CARD_RX + INTRUDER_AURA_PAD,
-        fill: 'none',
-        stroke: '#ef4444',
-        'stroke-opacity': '0.55',
-        'stroke-width': '1.2'
-      })
-    );
-  }
   // Option D: subtle outer halo ring for promoted real hypervisor nodes.
   if (n.is_hypervisor === true && n.status !== 'down') {
     const HV_RING_PAD = 3;
@@ -1242,7 +1263,7 @@ function renderNodeCardGraphic(
 
   const isCam = n.type === 'camera';
   const titleLines = wrapNodeTitle(resolveNodeTitleText(n), isCam, w - stripeW);
-  const gauges = nodeGauges(n);
+  const gauges = nodeGauges(n, cb?.thresholdsConfig);
   if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h, stripeW);
   else renderCardText(g, n, titleLines, isCam, stripeW, w);
   renderRouterQueuesSection(g, n, w, h, stripeW, cb);
@@ -1255,8 +1276,26 @@ function renderNodeCardGraphic(
   return { group: g, width: w, height: h };
 }
 
-export function renderStandaloneNodeCardSvg(n: TopologyNode): SVGSVGElement {
-  const { group, width, height } = renderNodeCardGraphic(n);
+export function renderStandaloneNodeCardSvg(
+  n: TopologyNode,
+  thresholdsConfig?: ThresholdsConfig
+): SVGSVGElement {
+  const { group, width, height } = renderNodeCardGraphic(
+    n,
+    thresholdsConfig
+      ? {
+          expandedParents: new Set<string>(),
+          expandAllHosts: true,
+          thresholdsConfig,
+          isDragging: () => false,
+          shouldSelect: () => false,
+          onSelectNode: () => {},
+          onToggleExpand: () => {},
+          onHoverNode: () => {},
+          onLeaveNode: () => {}
+        }
+      : undefined
+  );
   const extraRight = trustEarWidth(n);
   const vbW = width + CARD_PAD_X * DOUBLE + extraRight;
   const vbH = height + CARD_PAD_TOP + CARD_PAD_BOT;

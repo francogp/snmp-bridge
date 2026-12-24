@@ -6,6 +6,19 @@ import { gzipSync } from 'node:zlib';
 import type { DeviceKind } from '../shared/deviceKinds.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import {
+  applyThresholdsPatch,
+  DEFAULT_THRESHOLDS,
+  type RuntimeSettingKey,
+  type RuntimeSettingsOverrides,
+  type RuntimeSettingsValues,
+  type SettingSource,
+  type SettingsApiPayload,
+  type SettingsUpdatePatch,
+  type ThresholdsConfig,
+  validateRuntimeSettingsOverrides,
+  validateThresholdsConfig
+} from '../shared/thresholds.ts';
+import {
   type AlertMode,
   isRetainedState,
   type MeshAp,
@@ -158,7 +171,12 @@ export class BridgeState {
   private wifiInFlight: Promise<void> | null = null;
   private nvrInFlight: Promise<void> | null = null;
   private timers: NodeJS.Timeout[] = [];
+  private cleanupTimer: NodeJS.Timeout | null = null;
   private snapshotTimer: NodeJS.Timeout | null = null;
+  private thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS;
+  private runtimeOverrides: RuntimeSettingsOverrides = {};
+  private static readonly THRESHOLDS_META_KEY = 'ui_thresholds_v1';
+  private static readonly RUNTIME_SETTINGS_META_KEY = 'runtime_settings_v1';
   private snapshotDirty = false;
   private lastRefreshMono = 0;
 
@@ -235,27 +253,35 @@ export class BridgeState {
       this.timers.push(nvrTimer);
     }
 
-    const scheduleNextDailyCleanup = (): void => {
-      const delayMs = msUntilNextCleanupHour(
-        Temporal.Now.instant().epochMilliseconds,
-        this.s.dbCleanupHour
-      );
-      const timer = setTimeout(() => {
-        try {
-          this.runDailyCleanup();
-        } catch {
-          // Keep loop alive
-        } finally {
-          scheduleNextDailyCleanup();
-        }
-      }, delayMs);
-      timer.unref();
-      this.timers.push(timer);
-    };
-    scheduleNextDailyCleanup();
+    this.rescheduleDailyCleanup();
+  }
+
+  private rescheduleDailyCleanup(): void {
+    if (this.cleanupTimer !== null) {
+      clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+    const { dbCleanupHour } = this.getEffectiveRuntimeSettings();
+    const delayMs = msUntilNextCleanupHour(Temporal.Now.instant().epochMilliseconds, dbCleanupHour);
+    const timer = setTimeout(() => {
+      this.cleanupTimer = null;
+      try {
+        this.runDailyCleanup();
+      } catch {
+        // Keep loop alive
+      } finally {
+        this.rescheduleDailyCleanup();
+      }
+    }, delayMs);
+    timer.unref();
+    this.cleanupTimer = timer;
   }
 
   public stop(): void {
+    if (this.cleanupTimer !== null) {
+      clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
     if (this.snapshotTimer !== null) {
       clearTimeout(this.snapshotTimer);
       this.snapshotTimer = null;
@@ -1061,10 +1087,115 @@ export class BridgeState {
     return this.topologyPayload.nodes.some((n) => n.id === nodeId && isNodeLiveConnected(n));
   }
 
+  public getEffectiveRuntimeSettings(): {
+    readonly siteName: string;
+    readonly topologyUiRefresh: number;
+    readonly offlineRetentionHours: number;
+    readonly retentionDays: number;
+    readonly dbCleanupHour: number;
+  } {
+    return {
+      siteName: this.runtimeOverrides.site_name ?? this.s.siteName,
+      topologyUiRefresh:
+        this.runtimeOverrides.topology_ui_refresh_seconds ?? this.s.topologyUiRefresh,
+      offlineRetentionHours:
+        this.runtimeOverrides.offline_retention_hours ?? this.s.offlineRetentionHours,
+      retentionDays: this.runtimeOverrides.retention_days ?? this.s.retentionDays,
+      dbCleanupHour: this.runtimeOverrides.db_cleanup_hour ?? this.s.dbCleanupHour
+    };
+  }
+
+  public getSettingsPayload(): SettingsApiPayload {
+    const eff = this.getEffectiveRuntimeSettings();
+    const defaultsRuntime: RuntimeSettingsValues = {
+      site_name: this.s.siteName,
+      topology_ui_refresh_seconds: this.s.topologyUiRefresh,
+      offline_retention_hours: this.s.offlineRetentionHours,
+      retention_days: this.s.retentionDays,
+      db_cleanup_hour: this.s.dbCleanupHour
+    };
+    const runtime: RuntimeSettingsValues = {
+      site_name: eff.siteName,
+      topology_ui_refresh_seconds: eff.topologyUiRefresh,
+      offline_retention_hours: eff.offlineRetentionHours,
+      retention_days: eff.retentionDays,
+      db_cleanup_hour: eff.dbCleanupHour
+    };
+    const runtimeSources: Record<RuntimeSettingKey, SettingSource> = {
+      site_name:
+        this.runtimeOverrides.site_name !== undefined ? 'db' : this.s.runtimeSources.site_name,
+      topology_ui_refresh_seconds:
+        this.runtimeOverrides.topology_ui_refresh_seconds !== undefined
+          ? 'db'
+          : this.s.runtimeSources.topology_ui_refresh_seconds,
+      offline_retention_hours:
+        this.runtimeOverrides.offline_retention_hours !== undefined
+          ? 'db'
+          : this.s.runtimeSources.offline_retention_hours,
+      retention_days:
+        this.runtimeOverrides.retention_days !== undefined
+          ? 'db'
+          : this.s.runtimeSources.retention_days,
+      db_cleanup_hour:
+        this.runtimeOverrides.db_cleanup_hour !== undefined
+          ? 'db'
+          : this.s.runtimeSources.db_cleanup_hour
+    };
+    return {
+      thresholds: this.thresholdsConfig,
+      defaults: {
+        thresholds: DEFAULT_THRESHOLDS,
+        runtime: defaultsRuntime
+      },
+      runtime,
+      runtime_sources: runtimeSources
+    };
+  }
+
+  public applySettingsPatch(patch: SettingsUpdatePatch): SettingsApiPayload {
+    const prevCleanupHour = this.getEffectiveRuntimeSettings().dbCleanupHour;
+    const nextThresholds = patch.thresholds
+      ? applyThresholdsPatch(this.thresholdsConfig, patch.thresholds)
+      : this.thresholdsConfig;
+    const nextRuntimeMutable: Partial<Record<RuntimeSettingKey, string | number>> = {
+      ...this.runtimeOverrides
+    };
+    if (patch.runtime) {
+      for (const key of Object.keys(patch.runtime) as RuntimeSettingKey[]) {
+        const val = patch.runtime[key];
+        if (val === null) delete nextRuntimeMutable[key];
+        else if (val !== undefined) nextRuntimeMutable[key] = val;
+      }
+    }
+    const nextRuntime: RuntimeSettingsOverrides = nextRuntimeMutable as RuntimeSettingsOverrides;
+    const entries: Array<readonly [string, string | null]> = [];
+    if (patch.thresholds) {
+      entries.push([BridgeState.THRESHOLDS_META_KEY, JSON.stringify(nextThresholds)]);
+    }
+    if (patch.runtime) {
+      entries.push([
+        BridgeState.RUNTIME_SETTINGS_META_KEY,
+        Object.keys(nextRuntime).length > 0 ? JSON.stringify(nextRuntime) : null
+      ]);
+    }
+    // Commit to SQLite BEFORE updating in-memory state so failures never diverge.
+    this.db.setMetaBatch(entries);
+    this.thresholdsConfig = nextThresholds;
+    this.runtimeOverrides = nextRuntime;
+    const nextCleanupHour = this.getEffectiveRuntimeSettings().dbCleanupHour;
+    if (this.cleanupTimer !== null && nextCleanupHour !== prevCleanupHour) {
+      this.rescheduleDailyCleanup();
+    }
+    if (patch.runtime?.offline_retention_hours !== undefined) {
+      this.rebuildTopology();
+    }
+    return this.getSettingsPayload();
+  }
+
   private offlineTracker(): OfflineTrackerState {
     return {
       db: this.db,
-      offlineRetentionHours: this.s.offlineRetentionHours,
+      offlineRetentionHours: this.getEffectiveRuntimeSettings().offlineRetentionHours,
       devices: this.devices,
       nodeOverrides: this.nodeOverrides,
       offlineNodes: this.offlineNodes,
@@ -1085,6 +1216,14 @@ export class BridgeState {
   public reloadPersistedState(): void {
     this.nodeOverrides = this.db.getNodeOverrides();
     this.offlineNodes = this.db.getOfflineNodes();
+    const rawThresholds = this.db.getMeta(BridgeState.THRESHOLDS_META_KEY);
+    if (rawThresholds !== null) {
+      this.thresholdsConfig = validateThresholdsConfig(JSON.parse(rawThresholds));
+    }
+    const rawRuntime = this.db.getMeta(BridgeState.RUNTIME_SETTINGS_META_KEY);
+    if (rawRuntime !== null) {
+      this.runtimeOverrides = validateRuntimeSettingsOverrides(JSON.parse(rawRuntime));
+    }
   }
 
   public setLocalArpReader(
@@ -1094,8 +1233,9 @@ export class BridgeState {
   }
 
   public runDailyCleanup(nowSec?: number): void {
-    this.db.cleanupOld();
-    this.db.pruneExpiredOfflineNodes(this.s.offlineRetentionHours, nowSec);
+    const eff = this.getEffectiveRuntimeSettings();
+    this.db.cleanupOld(nowSec, eff.retentionDays);
+    this.db.pruneExpiredOfflineNodes(eff.offlineRetentionHours, nowSec);
     this.offlineNodes = this.db.getOfflineNodes();
     this.historyVersion += 1;
   }
@@ -1123,7 +1263,7 @@ export class BridgeState {
       lastKnownLinks: this.lastKnownLinks,
       offlineNodes: this.offlineNodes,
       lastOnlineTs: this.lastOnlineTs,
-      offlineRetentionHours: this.s.offlineRetentionHours,
+      offlineRetentionHours: this.getEffectiveRuntimeSettings().offlineRetentionHours,
       nowTs,
       localArpRows: localArpRowsParam ?? this.readStickyLocalArp(nowTs),
       initialDiscoveryDone: this.initialDiscoveryDone,
@@ -1181,7 +1321,7 @@ export class BridgeState {
     const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
     try {
       const json = serializeRuntimeSnapshot({
-        siteName: this.s.siteName,
+        siteName: this.getEffectiveRuntimeSettings().siteName,
         savedAt: nowTs,
         devices: this.devices,
         topology: this.topologyPayload,
@@ -1228,7 +1368,7 @@ export class BridgeState {
 
   public loadSnapshotFromDb(): boolean {
     const raw = this.db.loadRuntimeSnapshot();
-    const restored = parseRuntimeSnapshot(raw, this.s.siteName);
+    const restored = parseRuntimeSnapshot(raw, this.getEffectiveRuntimeSettings().siteName);
     if (!restored) return false;
     for (const [id, dev] of restored.devices) {
       this.devices.set(id, dev);

@@ -2,22 +2,15 @@
  * Threshold-based alert evaluation for topology nodes.
  */
 import { fullestDisk } from '../shared/diskFormat.ts';
-import type { TopologyNode } from '../shared/types.ts';
-import type { AlertIconKey } from './deviceIcons.ts';
 import {
-  CPU_CRIT_PCT,
-  CPU_WARN_PCT,
-  DISK_CRIT_PCT,
-  DISK_WARN_PCT,
-  evalFanStatus,
-  HDD_CRIT_C,
-  HDD_WARN_C,
-  MEM_CRIT_PCT,
-  MEM_WARN_PCT,
-  TEMP_CRIT_C,
-  TEMP_WARN_C,
-  WIFI_WEAK_RSSI_DBM
-} from './metricThresholds.ts';
+  DEFAULT_THRESHOLDS,
+  resolveThresholdsForKind,
+  type MetricThresholds,
+  type ThresholdsConfig
+} from '../shared/thresholds.ts';
+import type { TopologyNode } from '../shared/types.ts';
+import { resolveDeviceKind, type AlertIconKey } from './deviceIcons.ts';
+import { evalFanStatus } from './metricThresholds.ts';
 
 export type AlertCategory =
   | 'intruder'
@@ -59,23 +52,23 @@ export interface NodeAlert {
   readonly category: AlertCategory;
 }
 
-function pushDriveAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
+function pushDriveAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAlert[]): void {
   const hddStatus = node.hdd?.status;
   if (hddStatus && hddStatus !== 'ok' && hddStatus !== 'unknown') {
-    alerts.push({ icon: 'crit', level: 'crit', label: `HDD ${hddStatus}`, category: 'disk' });
+    alerts.push({ icon: 'hddHealth', level: 'crit', label: `HDD ${hddStatus}`, category: 'disk' });
   }
   const hddTemp = node.hdd_temp_c ?? node.hdd?.temp_c;
   if (hddTemp !== null && hddTemp !== undefined) {
-    if (hddTemp >= HDD_CRIT_C) {
+    if (hddTemp >= th.hdd_temp.crit) {
       alerts.push({
-        icon: 'heat',
+        icon: 'hddTemp',
         level: 'crit',
         label: `HDD ${hddTemp}°C critico`,
         category: 'temp'
       });
-    } else if (hddTemp >= HDD_WARN_C) {
+    } else if (hddTemp >= th.hdd_temp.warn) {
       alerts.push({
-        icon: 'temp',
+        icon: 'hddTemp',
         level: 'warn',
         label: `HDD ${hddTemp}°C alto`,
         category: 'temp'
@@ -86,7 +79,7 @@ function pushDriveAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
   for (const d of drives) {
     if (d.smart_status && d.smart_status !== 'ok' && d.smart_status !== 'functional') {
       alerts.push({
-        icon: 'crit',
+        icon: 'hddHealth',
         level: 'crit',
         label: `HDD ${d.id} SMART ${d.smart_status}`,
         category: 'disk'
@@ -98,7 +91,7 @@ function pushDriveAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
       d.reallocated_sectors > 0
     ) {
       alerts.push({
-        icon: 'warn',
+        icon: 'hddHealth',
         level: 'warn',
         label: `HDD ${d.id}: ${d.reallocated_sectors} sectores reasignados`,
         category: 'disk'
@@ -107,25 +100,25 @@ function pushDriveAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
   }
 }
 
-function pushResourceAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
+function pushResourceAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAlert[]): void {
   if (node.cpu_pct !== null && node.cpu_pct !== undefined) {
-    if (node.cpu_pct >= CPU_CRIT_PCT) {
-      alerts.push({ icon: 'heat', level: 'crit', label: `CPU ${node.cpu_pct}%`, category: 'cpu' });
-    } else if (node.cpu_pct >= CPU_WARN_PCT) {
+    if (node.cpu_pct >= th.cpu.crit) {
+      alerts.push({ icon: 'cpu', level: 'crit', label: `CPU ${node.cpu_pct}%`, category: 'cpu' });
+    } else if (node.cpu_pct >= th.cpu.warn) {
       alerts.push({ icon: 'cpu', level: 'warn', label: `CPU ${node.cpu_pct}%`, category: 'cpu' });
     }
   }
   if (node.mem_used_pct !== null && node.mem_used_pct !== undefined) {
-    if (node.mem_used_pct >= MEM_CRIT_PCT) {
+    if (node.mem_used_pct >= th.mem.crit) {
       alerts.push({
         icon: 'mem',
         level: 'crit',
         label: `RAM ${node.mem_used_pct}%`,
         category: 'mem'
       });
-    } else if (node.mem_used_pct >= MEM_WARN_PCT) {
+    } else if (node.mem_used_pct >= th.mem.warn) {
       alerts.push({
-        icon: 'warn',
+        icon: 'mem',
         level: 'warn',
         label: `RAM ${node.mem_used_pct}%`,
         category: 'mem'
@@ -133,14 +126,14 @@ function pushResourceAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
     }
   }
   if (node.temp_c !== null && node.temp_c !== undefined) {
-    if (node.temp_c >= TEMP_CRIT_C) {
+    if (node.temp_c >= th.temp.crit) {
       alerts.push({
         icon: 'heat',
         level: 'crit',
         label: `Temp ${node.temp_c}°C`,
         category: 'temp'
       });
-    } else if (node.temp_c >= TEMP_WARN_C) {
+    } else if (node.temp_c >= th.temp.warn) {
       alerts.push({
         icon: 'temp',
         level: 'warn',
@@ -156,14 +149,14 @@ function pushResourceAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
   ) {
     const fd = fullestDisk(node);
     const suffix = fd?.name ? ` ${fd.name}` : '';
-    if (node.storage_used_pct >= DISK_CRIT_PCT) {
+    if (node.storage_used_pct >= th.disk.crit) {
       alerts.push({
         icon: 'disk',
         level: 'crit',
         label: `Disco${suffix} ${node.storage_used_pct}%`,
         category: 'disk'
       });
-    } else if (node.storage_used_pct >= DISK_WARN_PCT) {
+    } else if (node.storage_used_pct >= th.disk.warn) {
       alerts.push({
         icon: 'disk',
         level: 'warn',
@@ -174,18 +167,23 @@ function pushResourceAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
   }
 }
 
-function pushFanAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
+function pushFanAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAlert[]): void {
   const rpm = node.fan_rpm;
   if (rpm === null || rpm === undefined) return;
-  const status = evalFanStatus(rpm);
+  const status = evalFanStatus(rpm, th.fan);
   if (status === null || status === 'ok') return;
   if (status === 'stopped') {
-    alerts.push({ icon: 'crit', level: 'crit', label: 'FAN detenido (0 RPM)', category: 'fan' });
+    alerts.push({
+      icon: 'fanStopped',
+      level: 'crit',
+      label: 'FAN detenido (0 RPM)',
+      category: 'fan'
+    });
     return;
   }
   if (status === 'high_crit') {
     alerts.push({
-      icon: 'crit',
+      icon: 'fan',
       level: 'crit',
       label: `FAN crítico (${String(rpm)} RPM)`,
       category: 'fan'
@@ -193,7 +191,7 @@ function pushFanAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
     return;
   }
   alerts.push({
-    icon: status === 'high_warn' ? 'fan' : 'warn',
+    icon: 'fan',
     level: 'warn',
     label:
       status === 'high_warn' ? `FAN alto (${String(rpm)} RPM)` : `FAN bajo (${String(rpm)} RPM)`,
@@ -201,7 +199,10 @@ function pushFanAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
   });
 }
 
-export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
+export function getNodeAlerts(
+  node: TopologyNode,
+  thresholdsConfig?: ThresholdsConfig
+): NodeAlert[] {
   if (node.alert_mode === 'ignored') {
     if (node.is_intruder) {
       console.warn(
@@ -210,6 +211,10 @@ export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
     }
     return [];
   }
+  const th = resolveThresholdsForKind(
+    resolveDeviceKind(node),
+    thresholdsConfig ?? DEFAULT_THRESHOLDS
+  );
   const isCritical = node.alert_mode === 'critical';
   const alerts: NodeAlert[] = [];
   if (node.is_intruder) {
@@ -231,7 +236,7 @@ export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
       return alerts;
     }
     if (node.dropped) {
-      alerts.push({ icon: 'warn', level: 'warn', label: 'Camara caida', category: 'camera' });
+      alerts.push({ icon: 'camera', level: 'warn', label: 'Camara caida', category: 'camera' });
     }
     return alerts;
   }
@@ -248,7 +253,7 @@ export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
   } else if (node.status === 'stale') {
     alerts.push({ icon: 'stale', level: 'warn', label: 'Sin actualizar', category: 'offline' });
   }
-  pushDriveAlerts(node, alerts);
+  pushDriveAlerts(node, th, alerts);
   if (node.type === 'nvr' && (node.cameras_dropped_count ?? 0) > 0) {
     alerts.push({
       icon: 'camera',
@@ -257,13 +262,13 @@ export function getNodeAlerts(node: TopologyNode): NodeAlert[] {
       category: 'camera'
     });
   }
-  pushResourceAlerts(node, alerts);
-  pushFanAlerts(node, alerts);
+  pushResourceAlerts(node, th, alerts);
+  pushFanAlerts(node, th, alerts);
   if (
     node.type === 'wifi_client' &&
     node.rssi !== null &&
     node.rssi !== undefined &&
-    node.rssi <= WIFI_WEAK_RSSI_DBM
+    node.rssi <= th.wifi_weak_rssi
   ) {
     alerts.push({
       icon: 'wifi',

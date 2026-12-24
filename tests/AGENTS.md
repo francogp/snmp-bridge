@@ -28,6 +28,7 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [server-topology-and-main.test.ts](server-topology-and-main.test.ts) — Integration tests for topology assembly and all HTTP API/topology routes.
 - [server-tplink.test.ts](server-tplink.test.ts) — Unit tests for TP-Link protocol framing and client deduplication.
 - [shared-format.test.ts](shared-format.test.ts) — Unit tests for shared formatting and MAC normalization utilities.
+- [thresholds-and-settings.test.ts](thresholds-and-settings.test.ts) — Unit/integration tests for unique alert icons, per-`DeviceKind` thresholds, strict 1:1 alert mapping, fail-loud validation, `cleanupOld()` override, and `GET`/`PUT /topology/settings`.
 - [topology-matrix.test.ts](topology-matrix.test.ts) — Layer 1 deterministic 3-way and 2-way covering arrays for tree inference and payload assembly.
 - [topology-metamorphic.test.ts](topology-metamorphic.test.ts) — Layer 4a metamorphic tests (MR1-MR4: permutation, MAC renaming, multi-MAC noise, leaf aging).
 - [topology-pbt.test.ts](topology-pbt.test.ts) — Layer 2 `fast-check` property-based tests validating structural invariants (I1-I5).

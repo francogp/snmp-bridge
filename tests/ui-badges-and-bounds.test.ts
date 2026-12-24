@@ -49,7 +49,7 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
       cpu_pct: 95
     };
     const svg = renderStandaloneNodeCardSvg(node);
-    const rect = svg.querySelector('.sb-alert-badge rect');
+    const rect = svg.querySelector('.sb-alert-badge rect:not(.sb-intruder-halo)');
     expect(rect).not.toBeNull();
     expect(rect?.getAttribute('fill')).toBe('#18181b');
     expect(rect?.getAttribute('stroke')).toBe('#ef4444');

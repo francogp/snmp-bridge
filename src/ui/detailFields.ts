@@ -1,6 +1,7 @@
 /**
  * Pure (non-DOM) node detail field builder for tooltips and side detail panel.
  */
+import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import {
   pushIdentityFields,
@@ -17,7 +18,11 @@ export interface NodeField {
   readonly critical: boolean;
 }
 
-export function buildNodeFields(node: TopologyNode, linkInfo?: TopologyLink): NodeField[] {
+export function buildNodeFields(
+  node: TopologyNode,
+  linkInfo?: TopologyLink,
+  thresholdsConfig?: ThresholdsConfig
+): NodeField[] {
   const fields: NodeField[] = [];
   const push: FieldPusher = (k, v, critical = false) => {
     if (v === undefined || v === null || v === '') return;
@@ -27,7 +32,7 @@ export function buildNodeFields(node: TopologyNode, linkInfo?: TopologyLink): No
   pushVirtualizationFields(node, linkInfo, push);
   pushLinkAndWifiFields(node, linkInfo, push);
   pushMetricFields(node, push);
-  const alerts = getNodeAlerts(node);
+  const alerts = getNodeAlerts(node, thresholdsConfig);
   if (alerts.length) push('Alertas', alerts.map((a) => a.label).join(' · '), true);
   return fields;
 }

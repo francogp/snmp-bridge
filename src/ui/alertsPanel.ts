@@ -2,6 +2,7 @@
  * Permanent collapsible right-hand alerts sidebar (XSS-safe via textContent).
  * Independent from the click-to-open node detail panel.
  */
+import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type { TopologyNode } from '../shared/types.ts';
 import { createFaIconSvg, FA_ALERT_ICONS, FA_UI_ICONS, type AlertIconKey } from './deviceIcons.ts';
 import {
@@ -31,7 +32,8 @@ export interface AlertsPanelHandle {
   readonly element: HTMLElement;
   readonly update: (
     nodes: readonly TopologyNode[],
-    alertsById?: ReadonlyMap<string, readonly NodeAlert[]>
+    alertsById?: ReadonlyMap<string, readonly NodeAlert[]>,
+    thresholdsConfig?: ThresholdsConfig
   ) => void;
   readonly isCollapsed: () => boolean;
   readonly destroy: () => void;
@@ -41,6 +43,7 @@ interface NodeAlertEntry {
   readonly node: TopologyNode;
   readonly title: string;
   readonly alerts: readonly NodeAlert[];
+  readonly hasIntruder: boolean;
   readonly hasCrit: boolean;
 }
 
@@ -99,7 +102,8 @@ function saveState(storageKey: string, state: AlertsPanelState): void {
 
 function collectEntries(
   nodes: readonly TopologyNode[],
-  alertsById?: ReadonlyMap<string, readonly NodeAlert[]>
+  alertsById?: ReadonlyMap<string, readonly NodeAlert[]>,
+  thresholdsConfig?: ThresholdsConfig
 ): {
   entries: NodeAlertEntry[];
   critNodes: number;
@@ -112,18 +116,20 @@ function collectEntries(
   let warnNodes = 0;
 
   for (const node of nodes) {
-    const alerts = alertsById?.get(node.id) ?? getNodeAlerts(node);
+    const alerts = alertsById?.get(node.id) ?? getNodeAlerts(node, thresholdsConfig);
     if (alerts.length === 0) continue;
+    const hasIntruder = alerts.some((a) => a.category === 'intruder');
     const hasCrit = alerts.some((a) => a.level === 'crit');
     if (hasCrit) critNodes += 1;
     else warnNodes += 1;
     for (const alert of alerts) {
       categoryCounts.set(alert.category, (categoryCounts.get(alert.category) ?? 0) + 1);
     }
-    entries.push({ node, title: resolveNodeTitleText(node), alerts, hasCrit });
+    entries.push({ node, title: resolveNodeTitleText(node), alerts, hasIntruder, hasCrit });
   }
 
   entries.sort((a, b) => {
+    if (a.hasIntruder !== b.hasIntruder) return a.hasIntruder ? -1 : 1;
     if (a.hasCrit !== b.hasCrit) return a.hasCrit ? -1 : 1;
     return a.title.localeCompare(b.title);
   });
@@ -156,6 +162,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
   let state: AlertsPanelState = loadState(storageKey);
   let lastNodes: readonly TopologyNode[] = [];
   let lastAlertsById: ReadonlyMap<string, readonly NodeAlert[]> | undefined;
+  let lastThresholdsConfig: ThresholdsConfig | undefined;
 
   const panel = hEl('aside', 'sb-alerts-panel');
   panel.setAttribute('aria-label', 'Alertas activas');
@@ -239,7 +246,8 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
 
     const { entries, critNodes, warnNodes, categoryCounts } = collectEntries(
       lastNodes,
-      lastAlertsById
+      lastAlertsById,
+      lastThresholdsConfig
     );
     const totalNodes = entries.length;
     const hiddenSet = new Set<AlertCategory>(state.hiddenCategories);
@@ -339,7 +347,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
       btn.type = 'button';
       btn.title = `${title} — ${summary}`;
       btn.addEventListener('click', () => options.onSelectNode(entry.node));
-      btn.appendChild(renderStandaloneNodeCardSvg(entry.node));
+      btn.appendChild(renderStandaloneNodeCardSvg(entry.node, lastThresholdsConfig));
       listEl.appendChild(btn);
     }
 
@@ -377,9 +385,10 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
 
   return {
     element: panel,
-    update: (nodes, alertsById) => {
+    update: (nodes, alertsById, thresholdsConfig) => {
       lastNodes = nodes;
       lastAlertsById = alertsById;
+      lastThresholdsConfig = thresholdsConfig;
       render();
     },
     isCollapsed: () => state.collapsed,

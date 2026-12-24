@@ -7,6 +7,7 @@ import {
   type DeviceKind,
   isDeviceKind
 } from '../shared/deviceKinds.ts';
+import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import {
   type AlertMode,
   isAlertMode,
@@ -520,25 +521,25 @@ function appendIconKindSelector(
   onSaveIconKind: SaveIconKindHandler
 ): () => void {
   const wrap = hEl('div', 'sb-dp-icon-wrap');
-  const label = hEl('div', 'sb-dp-alias-label', 'Tipo de ícono');
+  const label = hEl('div', 'sb-dp-alias-label', 'Clasificación del equipo');
   const autoKind = resolveDeviceKind({ ...node, icon_kind: null });
 
   const trigger = hEl('button', 'sb-dp-icon-trigger');
   trigger.type = 'button';
   trigger.setAttribute('aria-haspopup', 'listbox');
   trigger.setAttribute('aria-expanded', 'false');
-  trigger.setAttribute('aria-label', 'Tipo de ícono');
+  trigger.setAttribute('aria-label', 'Clasificación del equipo');
 
   const menu = hEl('div', 'sb-dp-icon-menu sb-hidden');
   const searchInput = hEl('input', 'sb-dp-icon-search');
   searchInput.type = 'search';
-  searchInput.placeholder = 'Buscar tipo...';
-  searchInput.setAttribute('aria-label', 'Filtrar tipos de ícono');
+  searchInput.placeholder = 'Buscar clasificación...';
+  searchInput.setAttribute('aria-label', 'Filtrar clasificaciones del equipo');
   searchInput.autocomplete = 'off';
 
   const list = hEl('div', 'sb-dp-icon-list');
   list.setAttribute('role', 'listbox');
-  list.setAttribute('aria-label', 'Opciones de tipo de ícono');
+  list.setAttribute('aria-label', 'Opciones de clasificación del equipo');
 
   const emptyEl = hEl('div', 'sb-dp-icon-empty sb-hidden', 'Sin coincidencias');
   emptyEl.setAttribute('role', 'status');
@@ -569,8 +570,8 @@ function appendIconKindSelector(
   const renderTriggerContent = (): void => {
     const activeKind: DeviceKind = isDeviceKind(currentValue) ? currentValue : autoKind;
     const text = isDeviceKind(currentValue)
-      ? DEVICE_KIND_LABELS_ES[currentValue]
-      : `Automático (${DEVICE_KIND_LABELS_ES[autoKind]})`;
+      ? `${DEVICE_KIND_LABELS_ES[currentValue]} (Manual)`
+      : `Auto (${DEVICE_KIND_LABELS_ES[autoKind]})`;
     trigger.textContent = '';
     const left = hEl('span', 'sb-dp-icon-trigger-left');
     left.append(
@@ -610,7 +611,7 @@ function appendIconKindSelector(
     return btn;
   };
 
-  makeOption('', autoKind, `Automático (${DEVICE_KIND_LABELS_ES[autoKind]})`);
+  makeOption('', autoKind, `Auto (${DEVICE_KIND_LABELS_ES[autoKind]})`);
   for (const kind of DEVICE_KINDS) {
     makeOption(kind, kind, DEVICE_KIND_LABELS_ES[kind]);
   }
@@ -645,14 +646,14 @@ function appendIconKindSelector(
           currentValue = prevValue;
           renderTriggerContent();
           syncOptionStates();
-          errEl.textContent = 'No se pudo guardar el tipo de ícono.';
+          errEl.textContent = 'No se pudo guardar la clasificación del equipo.';
         }
       })
       .catch(() => {
         currentValue = prevValue;
         renderTriggerContent();
         syncOptionStates();
-        errEl.textContent = 'Error de conexión al guardar el tipo de ícono.';
+        errEl.textContent = 'Error de conexión al guardar la clasificación del equipo.';
       })
       .finally(() => {
         trigger.disabled = false;
@@ -812,7 +813,8 @@ export function renderDetailPanel(
   onSaveIconKind?: SaveIconKindHandler,
   onDeleteNode?: DeleteNodeHandler,
   onSaveHypervisor?: SaveHypervisorHandler,
-  unsavedDescendantCount = 0
+  unsavedDescendantCount = 0,
+  thresholdsConfig?: ThresholdsConfig
 ): void {
   panelCleanups.get(panel)?.();
   panelCleanups.delete(panel);
@@ -866,7 +868,7 @@ export function renderDetailPanel(
   );
 
   const kv = hEl('div', 'sb-dp-kv');
-  for (const f of buildNodeFields(node, linkInfo)) {
+  for (const f of buildNodeFields(node, linkInfo, thresholdsConfig)) {
     if (f.k === 'Nombre') continue;
     kv.appendChild(hEl('div', 'sb-dp-k', f.k));
     kv.appendChild(hEl('div', 'sb-dp-v', f.v));

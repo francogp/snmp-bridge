@@ -5,6 +5,11 @@
 import type { DeviceKind } from '../shared/deviceKinds.ts';
 import { countUnsavedDescendantsForRouter } from '../shared/intruder.ts';
 import type {
+  SettingsApiPayload,
+  SettingsUpdatePatch,
+  ThresholdsConfig
+} from '../shared/thresholds.ts';
+import type {
   AlertMode,
   HistoryPayload,
   TopologyLink,
@@ -33,6 +38,7 @@ import {
   showTooltip
 } from './renderer.ts';
 import { createSearchPanel } from './searchPanel.ts';
+import { createSettingsPanel } from './settingsPanel.ts';
 import { attachSvgCamera } from './svgCamera.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
@@ -94,13 +100,17 @@ function resolveTheme(container: HTMLElement, mode: 'dark' | 'light' | 'auto'): 
   return 'dark';
 }
 
+const DEFAULT_REFRESH_MS = 30_000;
+
 export function mountTopologyWidget(
   container: HTMLElement,
   options: TopologyPluginOptions = {}
 ): TopologyWidgetHandle {
   const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
   const fetchFn = options.fetcher ?? globalThis.fetch.bind(globalThis);
-  const refreshMs = options.refreshIntervalMs ?? 30_000;
+  let currentRefreshMs = options.refreshIntervalMs ?? DEFAULT_REFRESH_MS;
+  let currentThresholdsConfig: ThresholdsConfig | undefined;
+  let settingsPayload: SettingsApiPayload | null = null;
   const theme = resolveTheme(container, options.theme ?? 'auto');
 
   const root = hEl(
@@ -115,7 +125,7 @@ export function mountTopologyWidget(
     btn.textContent = '';
     btn.append(
       createFaIconSvg(FA_UI_ICONS.refresh, { size: BTN_ICON_SIZE }),
-      globalThis.document.createTextNode(' Refrescar')
+      globalThis.document.createTextNode('Refrescar')
     );
   };
   const refreshBtn = hEl('button', 'sb-btn');
@@ -127,7 +137,7 @@ export function mountTopologyWidget(
   fitBtn.type = 'button';
   fitBtn.append(
     createFaIconSvg(FA_UI_ICONS.crosshairs, { size: BTN_ICON_SIZE }),
-    globalThis.document.createTextNode(' Centrar todo')
+    globalThis.document.createTextNode('Centrar todo')
   );
   const titleWrap = hEl(
     'div',
@@ -144,7 +154,16 @@ export function mountTopologyWidget(
   tabHist.id = 'sb-tab-hist';
   tabHist.type = 'button';
   tabHist.setAttribute('aria-pressed', 'false');
-  tabs.append(tabTopo, tabHist);
+  const tabSettings = hEl('button', 'sb-btn sb-btn-icon');
+  tabSettings.id = 'sb-tab-settings';
+  tabSettings.type = 'button';
+  tabSettings.setAttribute('aria-label', 'Configuración');
+  tabSettings.setAttribute('title', 'Configuración');
+  tabSettings.setAttribute('aria-pressed', 'false');
+  const gearIcon = createFaIconSvg(FA_UI_ICONS.gear, { size: BTN_ICON_SIZE });
+  gearIcon.setAttribute('aria-hidden', 'true');
+  tabSettings.appendChild(gearIcon);
+  tabs.append(tabTopo, tabHist, tabSettings);
 
   const expandLabel = hEl('label', 'sb-toggle-opt');
   const expandChk = hEl('input');
@@ -296,10 +315,42 @@ export function mountTopologyWidget(
   const showTopoTab = (): void => {
     tabTopo.classList.add('sb-active');
     tabHist.classList.remove('sb-active');
+    tabSettings.classList.remove('sb-active');
     tabTopo.setAttribute('aria-pressed', 'true');
     tabHist.setAttribute('aria-pressed', 'false');
+    tabSettings.setAttribute('aria-pressed', 'false');
+    main.classList.remove('sb-settings-open');
     topoView.style.display = 'block';
     histView.style.display = 'none';
+    settingsPanel.element.style.display = 'none';
+  };
+
+  const showHistTab = (): void => {
+    tabHist.classList.add('sb-active');
+    tabTopo.classList.remove('sb-active');
+    tabSettings.classList.remove('sb-active');
+    tabHist.setAttribute('aria-pressed', 'true');
+    tabTopo.setAttribute('aria-pressed', 'false');
+    tabSettings.setAttribute('aria-pressed', 'false');
+    main.classList.remove('sb-settings-open');
+    topoView.style.display = 'none';
+    histView.style.display = 'block';
+    settingsPanel.element.style.display = 'none';
+    void fetchHistory();
+  };
+
+  const showSettingsTab = (): void => {
+    tabSettings.classList.add('sb-active');
+    tabTopo.classList.remove('sb-active');
+    tabHist.classList.remove('sb-active');
+    tabSettings.setAttribute('aria-pressed', 'true');
+    tabTopo.setAttribute('aria-pressed', 'false');
+    tabHist.setAttribute('aria-pressed', 'false');
+    main.classList.add('sb-settings-open');
+    topoView.style.display = 'none';
+    histView.style.display = 'none';
+    settingsPanel.element.style.display = 'block';
+    if (!settingsPayload) void fetchSettings();
   };
 
   const expandAncestors = (nodeId: string, data: TopologyPayload): void => {
@@ -482,7 +533,8 @@ export function mountTopologyWidget(
         saveNodeIconKind,
         deleteNode,
         saveNodeHypervisor,
-        0
+        0,
+        currentThresholdsConfig
       );
       if (lastHistory) renderNodeHistoryCharts(detailPanel, node, lastHistory);
     }
@@ -508,6 +560,47 @@ export function mountTopologyWidget(
     scheduleSaveVb();
   };
 
+  const applySettingsPayload = (payload: SettingsApiPayload, force = false): void => {
+    settingsPayload = payload;
+    currentThresholdsConfig = payload.thresholds;
+    const siteTitle = `Topología de Red - ${payload.runtime.site_name}`;
+    titleWrap.textContent = siteTitle;
+    if (!options.embed && globalThis.document) {
+      globalThis.document.title = siteTitle;
+    }
+    const nextRefreshMs = payload.runtime.topology_ui_refresh_seconds * 1000;
+    if (nextRefreshMs !== currentRefreshMs) {
+      rearmPollTimer(nextRefreshMs);
+    }
+    settingsPanel.update(payload, force);
+    if (lastData) renderGraph(lastData);
+  };
+
+  const saveSettings = async (patch: SettingsUpdatePatch): Promise<SettingsApiPayload | null> => {
+    const res = await fetchFn(`${baseUrl}/topology/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    });
+    if (!res.ok) {
+      let errMsg = `HTTP ${String(res.status)} guardando configuración`;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (typeof body.error === 'string' && body.error.trim()) errMsg = body.error;
+      } catch {
+        // Keep HTTP error label
+      }
+      reportError(new Error(errMsg), res.status);
+      throw new Error(errMsg);
+    }
+    const updated = (await res.json()) as SettingsApiPayload;
+    if (!destroyed) applySettingsPayload(updated, true);
+    return updated;
+  };
+
+  const settingsPanel = createSettingsPanel({ onSave: saveSettings });
+  settingsPanel.element.style.display = 'none';
+
   const alertsPanel = createAlertsPanel(baseUrl, {
     onSelectNode: (node) => {
       openDetailPanel(node, lastIncomingLink.get(node.id));
@@ -517,7 +610,7 @@ export function mountTopologyWidget(
     onCollapseChange: syncAlertsLayout
   });
 
-  main.append(topoView, histView, tooltip, detailPanel, alertsPanel.element);
+  main.append(topoView, histView, settingsPanel.element, tooltip, detailPanel, alertsPanel.element);
   root.append(header, main);
   container.textContent = '';
   container.appendChild(root);
@@ -673,6 +766,7 @@ export function mountTopologyWidget(
       expandedParents,
       expandAllHosts,
       showStatusEar,
+      thresholdsConfig: currentThresholdsConfig,
       collapsedArpParents,
       onToggleArpSection: (parentId) => {
         toggleArpCollapsed(parentId);
@@ -694,7 +788,8 @@ export function mountTopologyWidget(
         toggleQueuesCollapsed(nodeId);
         if (lastData) renderGraph(lastData);
       },
-      onHoverNode: (ev, node, inc) => showTooltip(tooltip, main, ev, node, inc, lastHistory),
+      onHoverNode: (ev, node, inc) =>
+        showTooltip(tooltip, main, ev, node, inc, lastHistory, currentThresholdsConfig),
       onLeaveNode: () => {
         cancelTooltip(tooltip);
       },
@@ -721,7 +816,7 @@ export function mountTopologyWidget(
       searchIndex = -1;
     }
     applySearchHighlight();
-    alertsPanel.update(data.nodes ?? [], alertsById);
+    alertsPanel.update(data.nodes ?? [], alertsById, currentThresholdsConfig);
     const editingAlias = !forceDetailRefresh && isDetailAliasEditing(detailPanel);
     if (selectedNodeId && !detailMutationInFlight && !editingAlias) {
       const sel = nodeById.get(selectedNodeId);
@@ -739,7 +834,8 @@ export function mountTopologyWidget(
           saveNodeHypervisor,
           sel.type === 'router'
             ? countUnsavedDescendantsForRouter(data.nodes ?? [], data.links ?? [], sel.id)
-            : 0
+            : 0,
+          currentThresholdsConfig
         );
         if (lastHistory) renderNodeHistoryCharts(detailPanel, sel, lastHistory);
       }
@@ -869,6 +965,22 @@ export function mountTopologyWidget(
     }
   };
 
+  const fetchSettings = async (): Promise<void> => {
+    if (destroyed) return;
+    try {
+      const res = await fetchFn(`${baseUrl}/topology/settings`);
+      if (!res.ok) {
+        settingsPanel.setError(`No se pudo cargar la configuración (HTTP ${String(res.status)}).`);
+        return;
+      }
+      const payload = (await res.json()) as SettingsApiPayload;
+      if (!destroyed) applySettingsPayload(payload);
+    } catch (err) {
+      reportError(err);
+      if (!destroyed) settingsPanel.setError('Error de conexión al cargar la configuración.');
+    }
+  };
+
   const camera = attachSvgCamera({
     svg,
     getVb: () => vb,
@@ -888,15 +1000,8 @@ export function mountTopologyWidget(
   cleanups.push(() => camera.destroy());
 
   bind(tabTopo, 'click', showTopoTab);
-  bind(tabHist, 'click', () => {
-    tabHist.classList.add('sb-active');
-    tabTopo.classList.remove('sb-active');
-    tabHist.setAttribute('aria-pressed', 'true');
-    tabTopo.setAttribute('aria-pressed', 'false');
-    topoView.style.display = 'none';
-    histView.style.display = 'block';
-    void fetchHistory();
-  });
+  bind(tabHist, 'click', showHistTab);
+  bind(tabSettings, 'click', showSettingsTab);
 
   bind(fitBtn, 'click', () => {
     if (topoView.style.display === 'none') tabTopo.click();
@@ -954,9 +1059,19 @@ export function mountTopologyWidget(
     })();
   });
 
-  let timer: ReturnType<typeof setInterval> | null = setInterval(() => {
-    if (!globalThis.document?.hidden) void fetchTopology();
-  }, refreshMs);
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const rearmPollTimer = (nextMs: number): void => {
+    currentRefreshMs = nextMs;
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+    if (destroyed || globalThis.document?.hidden) return;
+    timer = setInterval(() => {
+      if (!globalThis.document?.hidden) void fetchTopology();
+    }, currentRefreshMs);
+  };
+  rearmPollTimer(currentRefreshMs);
 
   const onVisibilityChange = (): void => {
     if (globalThis.document?.hidden) {
@@ -970,10 +1085,8 @@ export function mountTopologyWidget(
       }
       return;
     }
-    if (timer === null) {
-      timer = setInterval(() => {
-        if (!globalThis.document?.hidden) void fetchTopology();
-      }, refreshMs);
+    if (timer === null && !destroyed) {
+      rearmPollTimer(currentRefreshMs);
     }
     void fetchTopology();
   };
@@ -982,7 +1095,7 @@ export function mountTopologyWidget(
     globalThis.document?.removeEventListener('visibilitychange', onVisibilityChange);
   });
 
-  void Promise.allSettled([fetchPrefs(), fetchTopology()]).then(() => {
+  void Promise.allSettled([fetchPrefs(), fetchSettings(), fetchTopology()]).then(() => {
     void fetchHistory();
   });
 
@@ -1015,6 +1128,7 @@ export function mountTopologyWidget(
       searchPanel.destroy();
       legendPanel.destroy();
       alertsPanel.destroy();
+      settingsPanel.destroy();
       for (const cleanup of cleanups) cleanup();
       if (timer !== null) {
         clearInterval(timer);

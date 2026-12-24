@@ -77,6 +77,46 @@ function buildRetainedOfflineEntry(
   return base;
 }
 
+function resolveRetainedOfflineNode(
+  nodeId: string,
+  off: DbOfflineNode,
+  ov: DbNodeOverride | undefined,
+  retentionHours: number,
+  cutoff: number,
+  seen: ReadonlySet<string>,
+  seenMacs: ReadonlySet<string>
+): { readonly node: TopologyNode; readonly mac: string | null } | null {
+  if (seen.has(nodeId) || off.node_type === 'hub') return null;
+  const retained = isRetainedState(ov?.saved ?? false, ov?.alert_mode ?? 'normal');
+  if (!retained && (retentionHours <= 0 || off.offline_since_ts < cutoff)) return null;
+  const offMac = normalizeMac(off.mac);
+  if (offMac && seenMacs.has(offMac)) return null;
+  const node = buildRetainedOfflineEntry(nodeId, off, ov);
+  return node ? { node, mac: offMac } : null;
+}
+
+function appendRetainedOfflineLink(
+  off: DbOfflineNode,
+  seen: ReadonlySet<string>,
+  fallbackParentId: string | undefined,
+  links: TopologyLink[]
+): void {
+  const nodeId = off.node_id;
+  const hasRealParent = Boolean(
+    off.parent_id && off.parent_id !== nodeId && seen.has(off.parent_id)
+  );
+  const parentId = hasRealParent ? off.parent_id : fallbackParentId;
+  if (!parentId || parentId === nodeId) return;
+  const linkLabel = hasRealParent ? (off.parent_label ?? undefined) : undefined;
+  links.push({
+    source: parentId,
+    target: nodeId,
+    ...(linkLabel ? { label: linkLabel } : {}),
+    ...(hasRealParent ? {} : { synthetic: true as const }),
+    status: 'down'
+  });
+}
+
 export function appendRetainedOfflineNodes(
   input: RetainedNodesInput,
   seen: Set<string>,
@@ -84,7 +124,7 @@ export function appendRetainedOfflineNodes(
   links: TopologyLink[],
   fallbackParentId: string | undefined
 ): void {
-  if (!input.offlineNodes || !input.offlineNodes.size) return;
+  if (!input.offlineNodes?.size) return;
   const retentionHours = input.offlineRetentionHours ?? input.settings.offlineRetentionHours;
   const nowSec =
     input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
@@ -94,35 +134,24 @@ export function appendRetainedOfflineNodes(
   // Pass 1: filter eligible entries, synthesize nodes, and populate seen/seenMacs.
   const added: DbOfflineNode[] = [];
   for (const [nodeId, off] of input.offlineNodes) {
-    if (seen.has(nodeId) || off.node_type === 'hub') continue;
-    const ov = input.nodeOverrides?.get(nodeId);
-    const retained = isRetainedState(ov?.saved ?? false, ov?.alert_mode ?? 'normal');
-    if (!retained && (retentionHours <= 0 || off.offline_since_ts < cutoff)) continue;
-    const offMac = normalizeMac(off.mac);
-    if (offMac && seenMacs.has(offMac)) continue;
-    const retainedNode = buildRetainedOfflineEntry(nodeId, off, ov);
-    if (!retainedNode) continue;
+    const resolved = resolveRetainedOfflineNode(
+      nodeId,
+      off,
+      input.nodeOverrides?.get(nodeId),
+      retentionHours,
+      cutoff,
+      seen,
+      seenMacs
+    );
+    if (!resolved) continue;
     seen.add(nodeId);
-    if (offMac) seenMacs.add(offMac);
-    nodes.push(retainedNode);
+    if (resolved.mac) seenMacs.add(resolved.mac);
+    nodes.push(resolved.node);
     added.push(off);
   }
 
   // Pass 2: resolve parent links against the full seen set; stamp synthetic on fallback edges.
   for (const off of added) {
-    const nodeId = off.node_id;
-    const hasRealParent = Boolean(
-      off.parent_id && off.parent_id !== nodeId && seen.has(off.parent_id)
-    );
-    const parentId = hasRealParent ? off.parent_id : fallbackParentId;
-    if (!parentId || parentId === nodeId) continue;
-    const linkLabel = hasRealParent ? (off.parent_label ?? undefined) : undefined;
-    links.push({
-      source: parentId,
-      target: nodeId,
-      ...(linkLabel ? { label: linkLabel } : {}),
-      ...(hasRealParent ? {} : { synthetic: true as const }),
-      status: 'down'
-    });
+    appendRetainedOfflineLink(off, seen, fallbackParentId, links);
   }
 }

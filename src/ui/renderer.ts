@@ -17,7 +17,7 @@ import {
   type NodePosition,
   TRUNK_OFFSET_Y
 } from './layout.ts';
-import { isInactiveOrArpHost } from './layoutSort.ts';
+import { isInactiveOrArpHost } from './layoutHostState.ts';
 import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
 import { nodeSize } from './nodeGeometry.ts';
 import { renderTopologyNode, type NodeCardCallbacks } from './rendererCards.ts';

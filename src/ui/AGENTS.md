@@ -25,6 +25,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - **Hypervisor card styling & router FDB port pills**: Promoted SNMP hypervisors (`is_hypervisor: true`) use `#06b6d4` with the subtle `.sb-hv-ring` outer halo, are treated as non-collapsible infra children in `partitionTopologyLinks()` (so collapsed switches never orphan them to the top row), and hide redundant `Host:` lines when already nested (`node.hypervisor_id`). `drawLinkLabel()` renders port pills on router FDB access links too while excluding fallback labels (`Caché ARP`, `SNMPv3`, `WAN / SNMPv3`, `Pública / DMZ`).
 - **Unified Rack Ear, status toggle, intruder visibility & AP contrast**: Render `.sb-trust-pill.sb-rack-ear` inside a single outer `<rect>` (`w + earW`), toggled by the persistent `#sb-chk-status-ear` header checkbox (`GET/PUT /topology/prefs`, `ui_show_status_ear`, default ON). Intruders (`is_intruder === true`) are never hidden inside collapsed host groups or `Caché ARP / Desconectados`, and offline/ARP intruders (`arp_fallback`, `offline_retained`, `source === 'arp'`, `status === 'arp'`, `status === 'down'`) keep a dashed red border (`2,3`, `#ef4444`). AP EasyMesh uses `#ec4899` to contrast clearly with Wi-Fi 2.4 GHz (`#f59e0b`).
 - **Grouped legend & lint target constraints**: Keep `LEGEND_ITEMS` grouped into `Equipos`, `Cableado y estado`, `Inalámbrico`, and `Alertas` (`legendPanel.ts` + `plugin.ts`). In `e2e/`, use `[...arr].sort(...)` instead of `toSorted()` (`TS2550`); keep capitalized `Scale(...)` in `src/ui/styles/topology.scss` for Stylelint `sass-traps/collision-casing`; keep `synthetic?: boolean` in `src/shared/` for `@francogp/domain-type(no-boolean-literal-annotation)`.
+- **Live node-backed history labels & quick filters**: Resolve titles for all `Histórico 24h` charts (`device`, `router`, `wan`, `switch_port`) and quick-filter dropdown options (`listHistoryFilterOptions(data, nodes)`) from live topology nodes via `buildNodeLabelMap(nodes)` in `historyView.ts` while keeping stable SQLite keys (e.g. `'nvr'` maps to the live `nvr` node name).
 
 ## Key Files
 
@@ -40,6 +41,8 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [index.ts](index.ts) — Standalone browser entrypoint wiring API polling and UI controls.
 - [layout.ts](layout.ts) — Deterministic hierarchical topology node layout calculator.
 - [layoutAnchors.ts](layoutAnchors.ts) — WAN uplink and external/public host anchor placement helpers.
+- [layoutHostState.ts](layoutHostState.ts) — Classifies confirmed online hosts versus inactive ARP/offline/stale hosts.
+- [layoutPortKey.ts](layoutPortKey.ts) — Port family and Wi-Fi band sort key parsing for deterministic topology ordering.
 - [layoutSort.ts](layoutSort.ts) — Deterministic sibling ordering by physical port (`Ether < SFP / SFP+ / SFP28 < QSFP < wlan/band`), then immutable `mac` → numeric `ip` → `id`.
 - [legendPanel.ts](legendPanel.ts) — Collapsible top-left color legend panel defaulting collapsed on mobile/coarse viewports.
 - [metricThresholds.ts](metricThresholds.ts) — Shared metric thresholds, severity colors, and fan evaluation helpers.

@@ -3,7 +3,8 @@
  */
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { placePublicHosts, placeWanNodes } from './layoutAnchors.ts';
-import { compareRootNodes, compareTopologySiblings, isInactiveOrArpHost } from './layoutSort.ts';
+import { isInactiveOrArpHost } from './layoutHostState.ts';
+import { compareRootNodes, compareTopologySiblings } from './layoutSort.ts';
 import { nodeSize } from './nodeGeometry.ts';
 
 export interface NodePosition {

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import type { TopologyNode } from '../src/shared/types.ts';
 import { renderDetailPanel } from '../src/ui/detailPanel.ts';
 import {
+  listHistoryFilterOptions,
   renderHistoryCharts,
   renderNodeHistoryCharts,
   splitPortChartTitle
@@ -93,6 +94,88 @@ describe('ui/historyView', () => {
       historyData
     );
     expect(panel.querySelectorAll('.sb-detail-charts .sb-chart-card')).toHaveLength(1);
+  });
+
+  it('resolves chart titles from live topology nodes (including literal nvr key, IPs, switches, and WANs)', () => {
+    const nodes: TopologyNode[] = [
+      {
+        id: 'nvr:main',
+        name: 'NVR Pellegrini',
+        type: 'nvr',
+        ip: '192.168.88.34',
+        status: 'up'
+      },
+      {
+        id: 'host:nas',
+        name: 'NAS Franco',
+        real_name: 'TS-X53D',
+        type: 'host',
+        ip: '192.168.88.200',
+        status: 'up'
+      },
+      {
+        id: 'sw:core',
+        name: 'Switch Principal',
+        real_name: 'SW-CORE',
+        type: 'switch',
+        ip: '192.168.88.2',
+        status: 'up'
+      },
+      {
+        id: 'wan:1',
+        name: 'Fibertel WAN',
+        real_name: 'ether1-ISP',
+        type: 'wan',
+        status: 'up'
+      }
+    ];
+    const historyData = {
+      devices: {
+        nvr: [{ ts: 100, mem_used_pct_avg: 67.2 }],
+        '192.168.88.200': [{ ts: 100, cpu_pct_avg: 25, cpu_pct_max: 40, mem_used_pct_avg: 48 }]
+      },
+      wans: {
+        'ether1-ISP': [{ ts: 100, rx_mbps_avg: 120, tx_mbps_avg: 20 }]
+      },
+      switch_ports_by_device: {
+        'SW-CORE': {
+          'Ether 2': [{ ts: 100, rx_mbps_avg: 50, tx_mbps_avg: 10 }]
+        }
+      }
+    };
+
+    const container = document.createElement('div');
+    renderHistoryCharts(container, historyData, '', '', nodes);
+    const headings = [...container.querySelectorAll('h3')].map((h) => h.textContent ?? '');
+    expect(headings).toContain('NVR Pellegrini');
+    expect(headings).toContain('NAS Franco');
+    expect(headings).toContain('Fibertel WAN');
+    expect(headings.some((h) => h.startsWith('Switch Principal'))).toBe(true);
+    expect(headings).not.toContain('nvr');
+    expect(headings).not.toContain('192.168.88.200');
+
+    // Filter also matches the resolved display name
+    renderHistoryCharts(container, historyData, 'pellegrini', '', nodes);
+    expect(container.querySelectorAll('.sb-chart-card')).toHaveLength(1);
+    expect(container.querySelector('h3')?.textContent).toBe('NVR Pellegrini');
+
+    // Detail panel matches the literal 'nvr' series for the nvr node and shows its real name
+    const detail = document.createElement('div');
+    renderNodeHistoryCharts(detail, nodes[0]!, historyData);
+    expect(detail.querySelectorAll('.sb-detail-charts .sb-chart-card')).toHaveLength(1);
+    expect(detail.querySelector('.sb-detail-charts h3')?.textContent).toBe('NVR Pellegrini');
+
+    // Quick-filter dropdown lists every device/switch/WAN with its resolved display name
+    const options = listHistoryFilterOptions(historyData, nodes);
+    expect(options).toEqual([
+      { value: 'ether1-ISP', label: 'Fibertel WAN' },
+      { value: '192.168.88.200', label: 'NAS Franco' },
+      { value: 'nvr', label: 'NVR Pellegrini' },
+      { value: 'SW-CORE', label: 'Switch Principal' }
+    ]);
+    renderHistoryCharts(container, historyData, '', 'nvr', nodes);
+    expect(container.querySelectorAll('.sb-chart-card')).toHaveLength(1);
+    expect(container.querySelector('h3')?.textContent).toBe('NVR Pellegrini');
   });
 });
 

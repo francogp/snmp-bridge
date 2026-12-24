@@ -17,7 +17,7 @@ import { destroyDetailPanel, isDetailAliasEditing, renderDetailPanel } from './d
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
 import { toggleQueuesCollapsed } from './gauges.ts';
 import {
-  listHistorySwitches,
+  listHistoryFilterOptions,
   renderHistoryCharts,
   renderNodeHistoryCharts
 } from './historyView.ts';
@@ -793,16 +793,16 @@ export function mountTopologyWidget(
       const prevSw = histSwitchSelect.value;
       histSwitchSelect.textContent = '';
       histSwitchSelect.appendChild(makeAllDevicesOption());
-      for (const swName of listHistorySwitches(data)) {
+      for (const item of listHistoryFilterOptions(data, lastData?.nodes)) {
         const opt = globalThis.document.createElement('option');
-        opt.value = swName;
-        opt.textContent = swName;
+        opt.value = item.value;
+        opt.textContent = item.label;
         histSwitchSelect.appendChild(opt);
       }
       if ([...histSwitchSelect.options].some((o) => o.value === prevSw)) {
         histSwitchSelect.value = prevSw;
       }
-      renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value);
+      renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value, lastData?.nodes);
       if (selectedNodeId) {
         const sel = lastNodeById.get(selectedNodeId);
         if (sel) renderNodeHistoryCharts(detailPanel, sel, data);
@@ -829,13 +829,25 @@ export function mountTopologyWidget(
     histFilterTimer = setTimeout(() => {
       histFilterTimer = null;
       if (lastHistory) {
-        renderHistoryCharts(charts, lastHistory, histFilter.value, histSwitchSelect.value);
+        renderHistoryCharts(
+          charts,
+          lastHistory,
+          histFilter.value,
+          histSwitchSelect.value,
+          lastData?.nodes
+        );
       }
     }, HIST_FILTER_DEBOUNCE_MS);
   });
   bind(histSwitchSelect, 'change', () => {
     if (lastHistory) {
-      renderHistoryCharts(charts, lastHistory, histFilter.value, histSwitchSelect.value);
+      renderHistoryCharts(
+        charts,
+        lastHistory,
+        histFilter.value,
+        histSwitchSelect.value,
+        lastData?.nodes
+      );
     }
   });
 

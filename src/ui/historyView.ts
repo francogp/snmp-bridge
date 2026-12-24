@@ -162,10 +162,48 @@ function hasPositiveTemp(points: readonly HistoryPoint[]): boolean {
   return points.some((p) => typeof p.temp_c_avg === 'number' && p.temp_c_avg > 0);
 }
 
-function pushDeviceHistorySpecs(specs: ChartSpec[], data: HistoryPayload): boolean {
+function buildNodeLabelMap(nodes?: readonly TopologyNode[]): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!nodes?.length) return map;
+  const register = (key: string | null | undefined, label: string): void => {
+    const trimmed = key?.trim().toLowerCase();
+    if (trimmed && !map.has(trimmed)) map.set(trimmed, label);
+  };
+  let routerCount = 0;
+  let singleRouterName: string | null = null;
+  for (const node of nodes) {
+    const label = node.name.trim();
+    if (!label) continue;
+    register(node.id, label);
+    register(node.ip, label);
+    register(node.real_name, label);
+    register(node.name, label);
+    if (node.type === 'nvr') register('nvr', label);
+    if (node.type === 'router') {
+      routerCount += 1;
+      singleRouterName = label;
+    }
+  }
+  if (routerCount === 1 && singleRouterName) {
+    register('router', singleRouterName);
+  }
+  return map;
+}
+
+function resolveNodeLabel(rawKey: string, labelMap: ReadonlyMap<string, string>): string {
+  const trimmed = rawKey.trim().toLowerCase();
+  return labelMap.get(trimmed) ?? rawKey;
+}
+
+function pushDeviceHistorySpecs(
+  specs: ChartSpec[],
+  data: HistoryPayload,
+  labelMap: ReadonlyMap<string, string>
+): boolean {
   const devices = Object.entries(data.devices ?? {});
   if (!devices.length) return false;
   for (const [name, pts] of devices) {
+    const displayName = resolveNodeLabel(name, labelMap);
     const hasCpu = pts.some((p) => p.cpu_pct_avg !== null && p.cpu_pct_avg !== undefined);
     const hasMem = pts.some((p) => p.mem_used_pct_avg !== null && p.mem_used_pct_avg !== undefined);
     const series: ChartSeries[] = [];
@@ -176,7 +214,7 @@ function pushDeviceHistorySpecs(specs: ChartSpec[], data: HistoryPayload): boole
       specs.push({
         rawKey: name,
         category: 'device',
-        title: { primary: name },
+        title: { primary: displayName },
         points: pts,
         series,
         unit: '%'
@@ -186,7 +224,7 @@ function pushDeviceHistorySpecs(specs: ChartSpec[], data: HistoryPayload): boole
       specs.push({
         rawKey: name,
         category: 'device',
-        title: { primary: name },
+        title: { primary: displayName },
         points: pts,
         series: TEMP_SERIES,
         unit: '°C'
@@ -196,12 +234,18 @@ function pushDeviceHistorySpecs(specs: ChartSpec[], data: HistoryPayload): boole
   return true;
 }
 
-function pushRouterHistorySpecs(specs: ChartSpec[], data: HistoryPayload): void {
+function pushRouterHistorySpecs(
+  specs: ChartSpec[],
+  data: HistoryPayload,
+  labelMap: ReadonlyMap<string, string>
+): void {
   if (!data.router?.length) return;
+  const routerLabel = resolveNodeLabel('router', labelMap);
+  const titlePrimary = routerLabel === 'router' ? 'Router' : routerLabel;
   specs.push({
     rawKey: 'router',
     category: 'router',
-    title: { primary: 'Router' },
+    title: { primary: titlePrimary },
     points: data.router,
     series: ROUTER_CPU_SERIES,
     unit: '%'
@@ -210,7 +254,7 @@ function pushRouterHistorySpecs(specs: ChartSpec[], data: HistoryPayload): void 
     specs.push({
       rawKey: 'router',
       category: 'router',
-      title: { primary: 'Router' },
+      title: { primary: titlePrimary },
       points: data.router,
       series: TEMP_SERIES,
       unit: '°C'
@@ -218,16 +262,21 @@ function pushRouterHistorySpecs(specs: ChartSpec[], data: HistoryPayload): void 
   }
 }
 
-function pushSwitchPortHistorySpecs(specs: ChartSpec[], data: HistoryPayload): void {
+function pushSwitchPortHistorySpecs(
+  specs: ChartSpec[],
+  data: HistoryPayload,
+  labelMap: ReadonlyMap<string, string>
+): void {
   const byDevice = data.switch_ports_by_device;
   if (byDevice && Object.keys(byDevice).length > 0) {
     for (const [swName, ports] of Object.entries(byDevice)) {
+      const displaySw = resolveNodeLabel(swName, labelMap);
       for (const [portDisplay, pts] of Object.entries(ports)) {
         specs.push({
           rawKey: portDisplay,
           category: 'switch_port',
           sourceSwitch: swName,
-          title: { primary: swName, subtitle: portDisplay },
+          title: { primary: displaySw, subtitle: portDisplay },
           points: pts,
           series: SWITCH_PORT_SERIES,
           unit: 'Mbps'
@@ -237,12 +286,15 @@ function pushSwitchPortHistorySpecs(specs: ChartSpec[], data: HistoryPayload): v
     return;
   }
   const owner = data.switch_name?.trim();
+  const displayOwner = owner ? resolveNodeLabel(owner, labelMap) : undefined;
   for (const [portName, pts] of Object.entries(data.switch_ports ?? {})) {
     specs.push({
       rawKey: portName,
       category: 'switch_port',
       sourceSwitch: owner,
-      title: owner ? { primary: owner, subtitle: portName } : splitPortChartTitle(portName),
+      title: displayOwner
+        ? { primary: displayOwner, subtitle: portName }
+        : splitPortChartTitle(portName),
       points: pts,
       series: SWITCH_PORT_SERIES,
       unit: 'Mbps'
@@ -250,20 +302,23 @@ function pushSwitchPortHistorySpecs(specs: ChartSpec[], data: HistoryPayload): v
   }
 }
 
-function collectHistorySpecs(data: HistoryPayload): ChartSpec[] {
+function collectHistorySpecs(data: HistoryPayload, nodes?: readonly TopologyNode[]): ChartSpec[] {
+  const labelMap = buildNodeLabelMap(nodes);
   const specs: ChartSpec[] = [];
-  if (!pushDeviceHistorySpecs(specs, data)) pushRouterHistorySpecs(specs, data);
+  if (!pushDeviceHistorySpecs(specs, data, labelMap)) {
+    pushRouterHistorySpecs(specs, data, labelMap);
+  }
   for (const [ifName, pts] of Object.entries(data.wans ?? {})) {
     specs.push({
       rawKey: ifName,
       category: 'wan',
-      title: { primary: ifName },
+      title: { primary: resolveNodeLabel(ifName, labelMap) },
       points: pts,
       series: WAN_SERIES,
       unit: 'Mbps'
     });
   }
-  pushSwitchPortHistorySpecs(specs, data);
+  pushSwitchPortHistorySpecs(specs, data, labelMap);
   return specs;
 }
 
@@ -365,10 +420,13 @@ function renderSparklineCard(spec: ChartSpec): HTMLElement {
   return wrap;
 }
 
-function matchesFilter(spec: ChartSpec, needle: string, selectedSwitch: string): boolean {
-  if (selectedSwitch) {
-    const matchSwitch = spec.sourceSwitch === selectedSwitch || spec.rawKey === selectedSwitch;
-    if (!matchSwitch) return false;
+function matchesFilter(spec: ChartSpec, needle: string, selectedDevice: string): boolean {
+  if (selectedDevice) {
+    const matchDevice =
+      spec.sourceSwitch === selectedDevice ||
+      spec.rawKey === selectedDevice ||
+      spec.title.primary === selectedDevice;
+    if (!matchDevice) return false;
   }
   if (!needle) return true;
   const hay = [
@@ -393,9 +451,10 @@ function findNodeHistorySpecs(node: TopologyNode, data: HistoryPayload): ChartSp
   addToken(node.name);
   addToken(node.real_name);
   addToken(node.ip);
+  if (node.type === 'nvr') addToken('nvr');
   if (tokens.size === 0) return [];
 
-  return collectHistorySpecs(data).filter((spec) => {
+  return collectHistorySpecs(data, [node]).filter((spec) => {
     if (node.type === 'wan' && spec.category === 'wan') {
       return tokens.has(spec.rawKey.trim().toLowerCase());
     }
@@ -411,22 +470,46 @@ function findNodeHistorySpecs(node: TopologyNode, data: HistoryPayload): ChartSp
   });
 }
 
-export function listHistorySwitches(data: HistoryPayload): string[] {
-  const set = new Set<string>();
-  for (const k of Object.keys(data.switch_ports_by_device ?? {})) set.add(k);
-  if (!set.size && data.switch_name?.trim()) set.add(data.switch_name.trim());
-  return [...set].sort((a, b) => a.localeCompare(b));
+export interface HistoryFilterOption {
+  readonly value: string;
+  readonly label: string;
+}
+
+export function listHistoryFilterOptions(
+  data: HistoryPayload,
+  nodes?: readonly TopologyNode[]
+): HistoryFilterOption[] {
+  const byValue = new Map<string, string>();
+  const add = (value: string | undefined, label: string): void => {
+    const key = value?.trim();
+    const display = label.trim();
+    if (!key || !display || byValue.has(key)) return;
+    byValue.set(key, display);
+  };
+  for (const spec of collectHistorySpecs(data, nodes)) {
+    if (spec.category === 'switch_port') {
+      add(spec.sourceSwitch ?? spec.title.primary, spec.title.primary);
+    } else {
+      add(spec.rawKey, spec.title.primary);
+    }
+  }
+  return [...byValue.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }
 
 export function renderHistoryCharts(
   container: HTMLElement,
   data: HistoryPayload,
   filter = '',
-  selectedSwitch = ''
+  selectedSwitch = '',
+  nodes?: readonly TopologyNode[]
 ): void {
   container.textContent = '';
   const needle = filter.trim().toLowerCase();
-  const specs = collectHistorySpecs(data).filter((s) => matchesFilter(s, needle, selectedSwitch));
+  const specs = collectHistorySpecs(data, nodes).filter((s) =>
+    matchesFilter(s, needle, selectedSwitch)
+  );
   if (!specs.length) {
     if (needle || selectedSwitch) {
       container.appendChild(hEl('p', 'sb-chart-empty', 'Sin gráficas que coincidan'));

@@ -21,7 +21,7 @@ import {
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
 import { renderDetailPanel } from '../src/ui/detailPanel.ts';
 import { computeLayout } from '../src/ui/layout.ts';
-import { isInactiveOrArpHost } from '../src/ui/layoutSort.ts';
+import { isInactiveOrArpHost } from '../src/ui/layoutHostState.ts';
 import { ALERT_CATEGORY_META, getNodeAlerts } from '../src/ui/nodeAlerts.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
 

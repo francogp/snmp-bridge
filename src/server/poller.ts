@@ -74,6 +74,7 @@ import {
   type DhcpLeaseEntry,
   type RawDhcpConflict
 } from './dhcpClient.ts';
+import { isMacLinkedToOtherNode } from './nodeIdentityGuard.ts';
 import { collectNvr, type NvrPayload } from './nvrClient.ts';
 import { type OfflineTrackerState, syncOfflineTransitions } from './pollerOffline.ts';
 import {
@@ -1224,6 +1225,7 @@ export class BridgeState {
     this.reloadNodeIdentities();
     this.nodeOverrides = this.db.getNodeOverrides();
     this.offlineNodes = this.db.getOfflineNodes();
+    this.evictLastKnownNode(secondaryId);
     this.rebuildTopology();
     this.flushSnapshot();
     return { topology: this.topologyPayload, etag: this.topologyEtag };
@@ -1278,10 +1280,7 @@ export class BridgeState {
     }
     this.offlineNodes.delete(nodeId);
     this.nodeOverrides.delete(nodeId);
-    this.lastKnownNodes.delete(nodeId);
-    this.lastKnownLinks.delete(nodeId);
-    this.lastOnlineTs.delete(nodeId);
-    this.lastKnownBand.delete(nodeId);
+    this.evictLastKnownNode(nodeId);
     this.rebuildTopology();
     this.flushSnapshot();
     return { topology: this.topologyPayload, etag: this.topologyEtag };
@@ -1634,12 +1633,20 @@ export class BridgeState {
     if (inc) this.lastKnownLinks.set(n.id, inc);
   }
 
+  private evictLastKnownNode(nodeId: string): void {
+    this.lastKnownNodes.delete(nodeId);
+    this.lastKnownLinks.delete(nodeId);
+    this.lastOnlineTs.delete(nodeId);
+    this.lastKnownBand.delete(nodeId);
+  }
+
   private offlineTracker(): OfflineTrackerState {
     return {
       db: this.db,
       offlineRetentionHours: this.getEffectiveRuntimeSettings().offlineRetentionHours,
       devices: this.devices,
       nodeOverrides: this.nodeOverrides,
+      nodeIdentities: this.nodeIdentities,
       offlineNodes: this.offlineNodes,
       lastKnownNodes: this.lastKnownNodes,
       lastKnownLinks: this.lastKnownLinks,
@@ -1704,6 +1711,16 @@ export class BridgeState {
     this.nodeOverrides = this.db.getNodeOverrides();
     this.reloadNodeIdentities();
     this.offlineNodes = this.db.getOfflineNodes();
+    const staleLinkedIds: string[] = [];
+    for (const [id, off] of this.offlineNodes) {
+      if (isMacLinkedToOtherNode(id, off.mac, this.nodeIdentities)) {
+        staleLinkedIds.push(id);
+      }
+    }
+    if (staleLinkedIds.length > 0) {
+      this.db.clearOfflineNodes(staleLinkedIds);
+      for (const id of staleLinkedIds) this.offlineNodes.delete(id);
+    }
     this.rebuildPortAnchorsFromDb();
     for (const [id, off] of this.offlineNodes) {
       if (isWifiBand(off.last_band) && off.last_band !== 'unknown') {
@@ -1973,12 +1990,26 @@ export class BridgeState {
     if (primaryHost && restored.routerQueuesRest.length > 0) {
       this.routerQueuesByHost.set(primaryHost, restored.routerQueuesRest);
     }
-    this.topologyPayload = restored.topology;
+    const filteredNodes = restored.topology.nodes.filter(
+      (n) => !isMacLinkedToOtherNode(n.id, n.mac, this.nodeIdentities)
+    );
+    const validIds = new Set(filteredNodes.map((n) => n.id));
+    const filteredTopology: TopologyPayload =
+      filteredNodes.length === restored.topology.nodes.length
+        ? restored.topology
+        : {
+            ...restored.topology,
+            nodes: filteredNodes,
+            links: restored.topology.links.filter(
+              (l) => validIds.has(l.source) && validIds.has(l.target)
+            )
+          };
+    this.topologyPayload = filteredTopology;
     this.seedWarmHostStateFromSnapshot(
-      restored.topology.nodes,
+      filteredTopology.nodes,
       Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
     );
-    const json = Buffer.from(JSON.stringify(restored.topology), 'utf8');
+    const json = Buffer.from(JSON.stringify(filteredTopology), 'utf8');
     const etag = `"snap-${String(restored.savedAt)}"`;
     this.topologyJson = json;
     this.topologyEtag = etag;
@@ -1986,8 +2017,8 @@ export class BridgeState {
     this.topologyGzipEtag = '';
     this.scheduleTopologyGzip(json, etag);
     const linkByTarget = new Map<string, TopologyLink>();
-    for (const l of restored.topology.links) linkByTarget.set(l.target, l);
-    for (const n of restored.topology.nodes) {
+    for (const l of filteredTopology.links) linkByTarget.set(l.target, l);
+    for (const n of filteredTopology.nodes) {
       if (n.source === 'critical_retained' || n.source === 'offline_retained') continue;
       if (!isNodeLiveConnected(n)) continue;
       this.recordLastKnownNode(n, linkByTarget);

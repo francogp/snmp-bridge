@@ -5,12 +5,52 @@
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
 import { hEl } from './svgDom.ts';
 
+export type LegendSwatchStyle = 'sb-dashed' | 'sb-dotted' | 'sb-warn' | 'sb-crit' | 'sb-hazard';
+
 export interface LegendItem {
   readonly label: string;
   readonly border: string;
-  readonly style?: string;
+  readonly style?: LegendSwatchStyle;
   readonly group?: string;
 }
+
+export const DEFAULT_LEGEND_ITEMS: readonly LegendItem[] = [
+  { group: 'Equipos', label: 'WAN / ISP', border: '#0ea5e9' },
+  { group: 'Equipos', label: 'Router', border: '#2563eb' },
+  { group: 'Equipos', label: 'Switch', border: '#7c3aed' },
+  {
+    group: 'Equipos',
+    label: 'Switch no administrable / Multi-MAC',
+    border: '#94a3b8',
+    style: 'sb-dashed'
+  },
+  { group: 'Equipos', label: 'NVR / Hipervisor', border: '#06b6d4' },
+  { group: 'Equipos', label: 'AP EasyMesh', border: '#ec4899' },
+  { group: 'Cableado y estado', label: 'Cableado / Activo', border: '#16a34a' },
+  {
+    group: 'Cableado y estado',
+    label: 'Standby (Wake-on-LAN)',
+    border: '#06b6d4',
+    style: 'sb-dashed'
+  },
+  {
+    group: 'Cableado y estado',
+    label: 'Caché ARP / Retenido offline',
+    border: '#64748b',
+    style: 'sb-dotted'
+  },
+  {
+    group: 'Cableado y estado',
+    label: 'Sin uso / Desconectado',
+    border: '#52525b',
+    style: 'sb-dashed'
+  },
+  { group: 'Inalámbrico', label: 'Wi-Fi 5 GHz', border: '#3b82f6' },
+  { group: 'Inalámbrico', label: 'Wi-Fi 2.4 GHz', border: '#14b8a6' },
+  { group: 'Alertas', label: 'Advertencia', border: '#f59e0b', style: 'sb-warn' },
+  { group: 'Alertas', label: 'Alerta crítica', border: '#ef4444', style: 'sb-crit' },
+  { group: 'Alertas', label: 'Intruso (no guardado)', border: '#ef4444', style: 'sb-hazard' }
+];
 
 export interface LegendPanelOptions {
   readonly storageKey?: string;

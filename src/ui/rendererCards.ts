@@ -27,7 +27,7 @@ import {
 import type { NodePosition } from './layout.ts';
 import { ANCHOR_TAB_PROTRUSION_PX, hasBottomAnchorTab } from './layoutHostState.ts';
 import { COLOR_CRIT, COLOR_WARN } from './metricThresholds.ts';
-import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
+import { type AlertLevel, getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
 import { nodeColor } from './nodeColors.ts';
 import { nodeSize } from './nodeGeometry.ts';
 import {
@@ -355,7 +355,6 @@ const RACK_EAR_SURFACE = '#14161b';
 const RACK_EAR_SURFACE_INTRUDER = '#241418';
 const RACK_EAR_DIVIDER_OPACITY = '0.45';
 const RACK_EAR_STROKE_PAD = 1;
-const RACK_EAR_STROKE_W_CRIT = 2.6;
 
 interface TrustEarSegment {
   readonly key: 'critical' | 'intruder' | 'saved' | 'ignored';
@@ -686,12 +685,38 @@ function trustEarWidth(n: TopologyNode, enabled = true): number {
   return enabled && collectTrustEarSegments(n).length > 0 ? RACK_EAR_W : 0;
 }
 
+interface AlertHaloOptions {
+  readonly severity: AlertLevel;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly rx: number;
+}
+
+function appendAlertHalo(badge: SVGGElement, opts: AlertHaloOptions): void {
+  const isCrit = opts.severity === 'crit';
+  badge.appendChild(
+    svgEl('rect', {
+      class: isCrit ? 'sb-crit-halo' : 'sb-warn-halo',
+      x: opts.x - RACK_EAR_STROKE_PAD,
+      y: opts.y - RACK_EAR_STROKE_PAD,
+      width: opts.width + RACK_EAR_STROKE_PAD * DOUBLE,
+      height: opts.height + RACK_EAR_STROKE_PAD * DOUBLE,
+      rx: opts.rx + RACK_EAR_STROKE_PAD,
+      fill: 'none',
+      stroke: isCrit ? COLOR_CRIT : COLOR_WARN,
+      'stroke-width': STD_STROKE_W
+    })
+  );
+}
+
 function renderAlertBadge(
   g: SVGGElement,
   alerts: readonly NodeAlert[],
   rightEdge: number,
   h: number,
-  severity: 'crit' | 'warn',
+  severity: AlertLevel,
   borderStroke: string
 ): void {
   const iconSeverity = new Map<NodeAlert['icon'], NodeAlert['level']>();
@@ -708,20 +733,14 @@ function renderAlertBadge(
   const by = -h / DOUBLE - ALERT_OFFSET_Y;
   const startX = bx + (bw - contentW) / DOUBLE;
   const badge = svgEl('g', { class: 'sb-alert-badge' });
-  const isCrit = severity === 'crit';
-  badge.appendChild(
-    svgEl('rect', {
-      class: isCrit ? 'sb-crit-halo' : 'sb-warn-halo',
-      x: bx - RACK_EAR_STROKE_PAD,
-      y: by - RACK_EAR_STROKE_PAD,
-      width: bw + RACK_EAR_STROKE_PAD * DOUBLE,
-      height: ALERT_H + RACK_EAR_STROKE_PAD * DOUBLE,
-      rx: ALERT_RX + RACK_EAR_STROKE_PAD,
-      fill: 'none',
-      stroke: isCrit ? '#ef4444' : '#f59e0b',
-      'stroke-width': isCrit ? RACK_EAR_STROKE_W_CRIT : STD_STROKE_W
-    })
-  );
+  appendAlertHalo(badge, {
+    severity,
+    x: bx,
+    y: by,
+    width: bw,
+    height: ALERT_H,
+    rx: ALERT_RX
+  });
   badge.appendChild(
     svgEl('rect', {
       x: bx,

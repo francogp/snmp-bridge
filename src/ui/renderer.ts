@@ -374,7 +374,6 @@ export function renderTopologySvg(
   positions: Map<string, NodePosition>;
   alertsById: Map<string, NodeAlert[]>;
 } {
-  svg.textContent = '';
   const nodes = data.nodes ?? [];
   const links = data.links ?? [];
   const sizeById = new Map<string, { w: number; h: number }>();
@@ -402,9 +401,6 @@ export function renderTopologySvg(
   const linkLayer = svgEl('g', { class: 'sb-layer-links' });
   const labelLayer = svgEl('g');
   const nodeLayer = svgEl('g', { class: 'sb-layer-nodes' });
-  svg.appendChild(linkLayer);
-  svg.appendChild(labelLayer);
-  svg.appendChild(nodeLayer);
 
   const arpSectionByParent = new Map(arpSections.map((sec) => [sec.parentId, sec]));
   for (const l of links) {
@@ -449,5 +445,6 @@ export function renderTopologySvg(
       );
     }
   }
+  svg.replaceChildren(linkLayer, labelLayer, nodeLayer);
   return { nodeById, incomingLink, positions: positionsMap, alertsById };
 }

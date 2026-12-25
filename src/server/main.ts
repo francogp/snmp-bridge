@@ -65,11 +65,21 @@ interface StaticCacheEntry extends CachedBufferEntry {
   readonly immutable: boolean;
 }
 
+interface CachedHtmlTemplate {
+  readonly template: string;
+  readonly mtimeMs: number;
+  readonly cssPath: string | null;
+  readonly cssMtimeMs: number;
+  readonly key: string;
+}
+
+const STYLESHEET_LINK_RE =
+  /<link\s+(?=[^>]*\brel="stylesheet")(?=[^>]*\bhref="(\/assets\/[A-Za-z0-9._-]+\.css)")[^>]*>/i;
+
 const staticAssetCache = new Map<string, StaticCacheEntry>();
 const staticAssetInFlight = new Map<string, Promise<StaticCacheEntry>>();
-let cachedHtml: { raw: Buffer; gzip: Buffer; mtimeMs: number; key: string } | null = null;
-let htmlInFlight: Promise<{ raw: Buffer; gzip: Buffer; mtimeMs: number; key: string }> | null =
-  null;
+let cachedHtml: CachedHtmlTemplate | null = null;
+let htmlInFlight: Promise<CachedHtmlTemplate> | null = null;
 
 export interface AppServerDeps {
   readonly auth?: AuthService;
@@ -370,10 +380,36 @@ async function handleApiRequest(
   sendJson(res, HTTP_OK, handler(state, url, settings));
 }
 
+async function inlineLinkedStylesheet(
+  html: string
+): Promise<{ html: string; cssPath: string | null; cssMtimeMs: number }> {
+  const match = STYLESHEET_LINK_RE.exec(html);
+  const href = match?.[1];
+  if (!match || !href) return { html, cssPath: null, cssMtimeMs: 0 };
+  const rel = href.replace(/^\/+/, '');
+  if (!rel || rel.includes('..') || rel.includes('\\')) {
+    return { html, cssPath: null, cssMtimeMs: 0 };
+  }
+  const cssPath = resolve(DIST_UI_DIR, rel);
+  if (cssPath !== DIST_UI_DIR && !cssPath.startsWith(DIST_UI_DIR + sep)) {
+    return { html, cssPath: null, cssMtimeMs: 0 };
+  }
+  const cssStat = statSync(cssPath, { throwIfNoEntry: false });
+  if (!cssStat?.isFile()) return { html, cssPath: null, cssMtimeMs: 0 };
+  const css = await readFile(cssPath, 'utf8');
+  const safeCss = css.replaceAll(/<\/style/gi, '<\\/style');
+  return {
+    html: html.replace(match[0], `<style>${safeCss}</style>`),
+    cssPath,
+    cssMtimeMs: cssStat.mtimeMs
+  };
+}
+
 async function serveTopologyHtml(
   req: IncomingMessage,
   res: ServerResponse,
-  state: BridgeState
+  state: BridgeState,
+  auth: AuthService
 ): Promise<void> {
   const indexPath = join(DIST_UI_DIR, 'index.html');
   const st = statSync(indexPath, { throwIfNoEntry: false });
@@ -385,15 +421,28 @@ async function serveTopologyHtml(
   }
   const eff = state.getEffectiveRuntimeSettings();
   const key = `${String(eff.topologyUiRefresh)}:${eff.siteName}`;
-  if (!cachedHtml || cachedHtml.mtimeMs !== st.mtimeMs || cachedHtml.key !== key) {
+  const currentCssMtimeMs = cachedHtml?.cssPath
+    ? (statSync(cachedHtml.cssPath, { throwIfNoEntry: false })?.mtimeMs ?? 0)
+    : 0;
+  if (
+    !cachedHtml ||
+    cachedHtml.mtimeMs !== st.mtimeMs ||
+    cachedHtml.cssMtimeMs !== currentCssMtimeMs ||
+    cachedHtml.key !== key
+  ) {
     htmlInFlight ??= (async () => {
-      const template = await readFile(indexPath, 'utf8');
-      const html = template
+      const rawTemplate = await readFile(indexPath, 'utf8');
+      const substituted = rawTemplate
         .replaceAll('__REFRESH_SECONDS__', String(eff.topologyUiRefresh))
         .replaceAll('__SITE_NAME__', escapeHtmlAttr(eff.siteName));
-      const raw = Buffer.from(html, 'utf8');
-      const compressed = await gzipAsync(raw, { level: GZIP_LEVEL });
-      const entry = { raw, gzip: compressed, mtimeMs: st.mtimeMs, key };
+      const inlined = await inlineLinkedStylesheet(substituted);
+      const entry: CachedHtmlTemplate = {
+        template: inlined.html,
+        mtimeMs: st.mtimeMs,
+        cssPath: inlined.cssPath,
+        cssMtimeMs: inlined.cssMtimeMs,
+        key
+      };
       cachedHtml = entry;
       return entry;
     })().finally(() => {
@@ -401,14 +450,23 @@ async function serveTopologyHtml(
     });
     cachedHtml = await htmlInFlight;
   }
+  const resolved = auth.resolveSession(req.headers.cookie);
+  const sessionPayload = auth.toSessionPayload(resolved);
+  const sessionAttr = escapeHtmlAttr(JSON.stringify(sessionPayload));
+  const personalized = cachedHtml.template.replace(
+    '<div id="app"',
+    `<div id="app" data-auth-session="${sessionAttr}"`
+  );
+  const raw = Buffer.from(personalized, 'utf8');
   const useGzip = acceptsGzip(req);
-  const body = useGzip ? cachedHtml.gzip : cachedHtml.raw;
+  const body = useGzip ? await gzipAsync(raw, { level: GZIP_LEVEL }) : raw;
   res.writeHead(HTTP_OK, {
     'content-type': 'text/html; charset=utf-8',
-    'cache-control': 'no-cache',
-    Vary: 'Accept-Encoding',
+    'cache-control': 'private, no-cache',
+    Vary: 'Accept-Encoding, Cookie',
     ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
-    'content-length': body.byteLength
+    'content-length': body.byteLength,
+    ...withRenewedCookie(auth, req, resolved)
   });
   res.end(body);
 }
@@ -589,7 +647,7 @@ async function handleTopologyRequest(
   }
   const { pathname } = url;
   if (pathname === '/topology' && method === 'GET') {
-    await serveTopologyHtml(req, res, state);
+    await serveTopologyHtml(req, res, state, auth);
     return;
   }
   if (await handleAuthRoute(req, res, pathname, method, auth, remoteIp)) {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { createLegendPanel, type LegendItem } from '../src/ui/legendPanel.ts';
+import { createLegendPanel, DEFAULT_LEGEND_ITEMS, type LegendItem } from '../src/ui/legendPanel.ts';
 import { attachSvgCamera, type ViewBox } from '../src/ui/svgCamera.ts';
 
 const SAMPLE_ITEMS: readonly LegendItem[] = [
@@ -93,6 +93,45 @@ describe('createLegendPanel', () => {
     document.body.appendChild(panel.element);
 
     expect(panel.isCollapsed()).toBe(false);
+    panel.destroy();
+  });
+
+  it('includes Intruder, Standby WoL, Hypervisor, and ARP/offline labels in DEFAULT_LEGEND_ITEMS', () => {
+    const byLabel = new Map(DEFAULT_LEGEND_ITEMS.map((item) => [item.label, item]));
+
+    expect(byLabel.get('NVR / Hipervisor')).toMatchObject({ group: 'Equipos', border: '#06b6d4' });
+    expect(byLabel.get('AP EasyMesh')).toMatchObject({ group: 'Equipos', border: '#ec4899' });
+    expect(byLabel.get('Standby (Wake-on-LAN)')).toMatchObject({
+      group: 'Cableado y estado',
+      border: '#06b6d4',
+      style: 'sb-dashed'
+    });
+    expect(byLabel.get('Caché ARP / Retenido offline')).toMatchObject({
+      group: 'Cableado y estado',
+      border: '#64748b',
+      style: 'sb-dotted'
+    });
+    expect(byLabel.get('Advertencia')).toMatchObject({
+      group: 'Alertas',
+      border: '#f59e0b',
+      style: 'sb-warn'
+    });
+    expect(byLabel.get('Alerta crítica')).toMatchObject({
+      group: 'Alertas',
+      border: '#ef4444',
+      style: 'sb-crit'
+    });
+    expect(byLabel.get('Intruso (no guardado)')).toMatchObject({
+      group: 'Alertas',
+      border: '#ef4444',
+      style: 'sb-hazard'
+    });
+
+    const panel = createLegendPanel(DEFAULT_LEGEND_ITEMS, { storageKey: 'sb_legend_default' });
+    document.body.appendChild(panel.element);
+    const hazardSwatch = panel.element.querySelector('.sb-lg-swatch.sb-hazard');
+    expect(hazardSwatch).not.toBeNull();
+    expect(hazardSwatch?.parentElement?.textContent?.trim()).toBe('Intruso (no guardado)');
     panel.destroy();
   });
 });

@@ -1,3 +1,4 @@
+@use 'animations';
 @use 'login';
 
 .sb-topo-root {
@@ -604,6 +605,18 @@
   &.sb-dotted {
     border-style: dotted;
   }
+
+  &.sb-warn {
+    background: var(--sb-amber-bg);
+  }
+
+  &.sb-crit {
+    background: var(--sb-red-bg);
+  }
+
+  &.sb-hazard {
+    background: repeating-linear-gradient(-45deg, var(--sb-red) 0 2px, var(--sb-red-bg) 2px 4px);
+  }
 }
 
 .sb-tooltip {
@@ -1029,89 +1042,6 @@
   &.sb-dp-name-custom {
     color: var(--sb-text);
     border-color: var(--sb-blue);
-  }
-}
-
-@keyframes sb-aura-dash {
-  to {
-    stroke-dashoffset: -28;
-  }
-}
-
-.sb-selection-aura {
-  animation: sb-aura-dash 1.6s linear infinite;
-}
-
-@keyframes sb-crit-pulse {
-  0% {
-    opacity: 1;
-    transform: Scale(1);
-  }
-
-  70% {
-    opacity: 0.35;
-    transform: Scale(1.52);
-  }
-
-  100% {
-    opacity: 0;
-    transform: Scale(1.65);
-  }
-}
-
-.sb-crit-halo {
-  animation: sb-crit-pulse 1.1s cubic-bezier(0.18, 0.82, 0.24, 1) infinite;
-  transform-box: fill-box;
-  transform-origin: center;
-  will-change: transform, opacity;
-  pointer-events: none;
-}
-
-@keyframes sb-warn-pulse {
-  0% {
-    opacity: 0.72;
-    transform: Scale(1);
-  }
-
-  100% {
-    opacity: 0;
-    transform: Scale(1.42);
-  }
-}
-
-.sb-warn-halo {
-  animation: sb-warn-pulse 2.4s cubic-bezier(0.18, 0.82, 0.24, 1) infinite;
-  transform-box: fill-box;
-  transform-origin: center;
-  will-change: transform, opacity;
-  pointer-events: none;
-}
-
-@keyframes sb-intruder-hazard {
-  to {
-    transform: TranslateY(16px);
-  }
-}
-
-.sb-intruder-hazard {
-  pointer-events: none;
-}
-
-.sb-intruder-hazard-scroll {
-  animation: sb-intruder-hazard 0.85s linear infinite;
-  will-change: transform;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sb-selection-aura {
-    animation: none;
-  }
-
-  .sb-crit-halo,
-  .sb-warn-halo,
-  .sb-intruder-hazard-scroll {
-    opacity: 0.85;
-    animation: none;
   }
 }
 
@@ -1648,6 +1578,12 @@
   border: 1px solid var(--sb-border);
   border-radius: var(--sb-radius-md);
   background: var(--sb-panel);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+
+  @supports not (content-visibility: auto) {
+    contain: layout style paint;
+  }
 
   h3 {
     margin: 0 0 6px;

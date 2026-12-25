@@ -130,6 +130,7 @@
   .lg-item { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
   .lg-swatch { width: 12px; height: 8px; border-radius: 3px; background: #232329; border: 2px solid #22c55e; flex-shrink: 0; }
   .lg-swatch.dashed { border-style: dashed; opacity: 0.7; }
+  .lg-swatch.hazard { background: repeating-linear-gradient(-45deg, rgba(239, 68, 68, 0.88) 0 2px, rgba(127, 29, 29, 0.9) 2px 4px); }
   #detail-panel {
     position: fixed;
     top: 44px;
@@ -187,15 +188,17 @@
       <div class="lg-item"><span class="lg-swatch" style="border-color:#2563eb"></span>Router</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#7c3aed"></span>Switch</div>
       <div class="lg-item"><span class="lg-swatch dashed" style="border-color:#94a3b8"></span>Switch no administrable / Multi-MAC</div>
-      <div class="lg-item"><span class="lg-swatch" style="border-color:#06b6d4"></span>NVR</div>
-      <div class="lg-item"><span class="lg-swatch" style="border-color:#d97706"></span>AP EasyMesh</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#06b6d4"></span>NVR / Hipervisor</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#ec4899"></span>AP EasyMesh</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#16a34a"></span>Cableado / Activo</div>
+      <div class="lg-item"><span class="lg-swatch dashed" style="border-color:#06b6d4"></span>Standby (Wake-on-LAN)</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#3b82f6"></span>Wi-Fi 5 GHz</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#14b8a6"></span>Wi-Fi 2.4 GHz</div>
-      <div class="lg-item"><span class="lg-swatch" style="border-color:#64748b;border-style:dotted"></span>LAN / Caché ARP (sin AP)</div>
+      <div class="lg-item"><span class="lg-swatch" style="border-color:#64748b;border-style:dotted"></span>Caché ARP / Retenido offline</div>
       <div class="lg-item"><span class="lg-swatch dashed" style="border-color:#52525b"></span>Sin uso / Desconectado</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#f59e0b"></span>Advertencia</div>
       <div class="lg-item"><span class="lg-swatch" style="border-color:#ef4444"></span>Alerta critica</div>
+      <div class="lg-item"><span class="lg-swatch hazard" style="border-color:#ef4444"></span>Intruso (no guardado)</div>
     </div>
     <svg id="graph" viewBox="0 0 1320 760"></svg>
   </div>

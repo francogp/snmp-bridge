@@ -139,8 +139,10 @@ See [.env.example](.env.example) for the complete list (TP-Link EasyMesh, Hikvis
 
 ```bash
 docker compose up -d
-# Or build locally:
-docker compose -f compose.dev.yaml up -d --build
+# Live bind-mounted local dev (no image rebuild required):
+npm run dev:docker
+# Watch UI bundle changes in another terminal:
+npm run dev:ui
 # TypeScript / Node.js 26 build and full verification (Vitest + Playwright E2E):
 npm run build
 npm test
@@ -194,9 +196,7 @@ collector:
 | `GET /topology?embed=1`          | `ALLOWED_CIDRS` | Interactive SVG topology + 24h charts UI                                          |
 | `GET /topology/data`             | `ALLOWED_CIDRS` | Topology snapshot with `ETag` / `304` support                                     |
 | `POST /topology/refresh`         | `ALLOWED_CIDRS` | Single-flight forced refresh (clears caches, refreshes `sysName`, `10s` cooldown) |
-| `GET /topology/prefs`            | `ALLOWED_CIDRS` | Read persisted `expand_all_hosts` UI preference from SQLite                       |
-| `PUT /topology/prefs`            | `ALLOWED_CIDRS` | Persist `expand_all_hosts` UI preference to SQLite                                |
-| `GET /topology/history?hours=24` | `ALLOWED_CIDRS` | 24h chart series                                                                  |
+| `GET /topology/history?hours=24` | `ALLOWED_CIDRS` | Multi-range (`24h`/`7d`/`30d`/`90d`) chart series from SQLite worker pool         |
 
 ## Security Notes
 

@@ -1,10 +1,55 @@
+# Development-only Docker Compose: bind-mounts real host files (./src and ./dist/ui)
+# so backend edits (node --watch) and frontend edits (npm run dev:ui / build:ui) apply
+# without rebuilding the Docker image. Production continues using compose.yaml + Dockerfile unchanged.
 services:
   snmp-bridge:
-    extends:
-      file: compose.yaml
-      service: snmp-bridge
+    image: ghcr.io/${GHCR_IMAGE:-francogp/snmp-bridge}:${GHCR_TAG:-latest}
     build: .
-    pull_policy: build
+    container_name: snmp-bridge
+    restart: 'no'
+    init: true
+    user: '${PUID:-1000}:${PGID:-1000}'
+    entrypoint: ['node', '--watch', '--watch-preserve-output', 'src/server/main.ts']
+    ports:
+      - '127.0.0.1:${BRIDGE_PORT:-8010}:${BRIDGE_PORT:-8010}'
+    env_file:
+      - .env
+    environment:
+      BRIDGE_BIND_HOST: 0.0.0.0
+      ALLOWED_CIDRS: ${DEV_ALLOWED_CIDRS:-127.0.0.1/32,172.16.0.0/12,192.168.88.0/24,192.168.100.0/24,192.168.65.0/24}
+    volumes:
+      - snmp-bridge-data:/app/data
+      - ./src:/app/src:ro
+      - ./dist/ui:/app/dist/ui:ro
+    develop:
+      watch:
+        - action: rebuild
+          path: ./package.json
+        - action: rebuild
+          path: ./package-lock.json
+        - action: rebuild
+          path: ./Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp:size=${TMPFS_SIZE:-16m},mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${DEV_MEM_LIMIT:-512m}
+    pids_limit: ${DEV_PIDS_LIMIT:-128}
+    cpus: ${CPUS_LIMIT:-1.0}
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-10m}
+        max-file: '${LOG_MAX_FILE:-3}'
+    healthcheck:
+      test: ['CMD', 'node', 'src/server/healthcheck.ts']
+      interval: ${HEALTHCHECK_INTERVAL:-30s}
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
 volumes:
   snmp-bridge-data:

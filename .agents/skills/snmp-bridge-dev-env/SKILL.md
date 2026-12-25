@@ -39,25 +39,31 @@ git config --local core.eol lf
 
 `snmpClient.ts` depends on `net-snmp-tools` (`snmpwalk`, `snmpget`, `snmpbulkwalk`), which is bundled in `Dockerfile` and **not** installed on bare Windows hosts. Always run live integration testing inside Docker.
 
-### Linux (Production & Dev)
+### Development (Windows & Linux — Live Bind Mounts)
 
-Uses `network_mode: host` for direct LAN SNMP/ARP discovery without NAT:
+`compose.dev.yaml` is development-only (`compose.yaml` and `Dockerfile` remain untouched for production). It bind-mounts `./src:/app/src:ro` and `./dist/ui:/app/dist/ui:ro` over the Alpine runtime image (keeping container `/app/node_modules` and the named `snmp-bridge-data` volume intact), publishes loopback `127.0.0.1:8010:8010`, and runs Node 26 directly with `--watch` on `src/server/main.ts`. `npm run dev:docker` automatically runs `npm run build:ui` on the host if `dist/ui/index.html` is missing (avoiding a `503` on `/topology` or a `root:root` folder on Linux).
 
 ```bash
-docker compose -f compose.dev.yaml up -d --build
+# Start or restart dev container (reuses cached image, zero rebuild; builds dist/ui if missing):
+npm run dev:docker
+
+# Watch UI bundle changes in another terminal (refresh browser after rebuild):
+npm run dev:ui
+
+# Optional: run Compose Watch to auto-rebuild image on package.json / package-lock.json / Dockerfile changes:
+# (node --watch reloads ./src/server and ./src/shared on Linux; on Windows Docker Desktop NTFS bind mounts, run `docker restart snmp-bridge` after backend edits; re-run npm run dev:docker after editing .env)
+docker compose -f compose.dev.yaml watch
+
+# Force image rebuild ONLY after Dockerfile or production dependency changes:
+npm run dev:docker -- --rebuild
 ```
 
-### Windows (Docker Desktop)
+### Linux Production (`compose.yaml`)
 
-Docker Desktop's `network_mode: host` does not publish port `8010` to `127.0.0.1` on Windows by default. Build with Compose, then run the hardened image with `-p 127.0.0.1:8010:8010` and include the Docker bridge subnets in `ALLOWED_CIDRS` (assumes default `GHCR_IMAGE`/`GHCR_TAG` in `.env`):
+Uses `network_mode: host` for direct LAN SNMP/ARP discovery without NAT and runs the compiled `dist/` artifacts without bind mounts:
 
-```powershell
-docker compose -f compose.dev.yaml build
-docker run -d --name snmp-bridge --init --user 1000:1000 --read-only `
-  --tmpfs /tmp:size=16m,mode=1777 --cap-drop ALL --security-opt no-new-privileges:true `
-  --memory 256m --pids-limit 64 --cpus 1.0 --env-file .env `
-  -e ALLOWED_CIDRS=192.168.88.0/24,192.168.100.0/24,192.168.65.0/24,172.16.0.0/12,127.0.0.1/32 `
-  -v snmp-bridge-data:/app/data -p 127.0.0.1:8010:8010 ghcr.io/francogp/snmp-bridge:latest
+```bash
+docker compose -f compose.yaml up -d --pull always
 ```
 
 ## 4. Post-Start Verification

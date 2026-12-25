@@ -25,8 +25,14 @@ export function buildComposeDownArgs(composeFile: string): readonly string[] {
   return ['compose', '-f', composeFile, 'down'];
 }
 
-export function buildComposeUpArgs(composeFile: string): readonly string[] {
-  return ['compose', '-f', composeFile, 'up', '-d', '--build'];
+export function resolveNpmCommand(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? 'npm.cmd' : 'npm';
+}
+
+export function buildComposeUpArgs(composeFile: string, rebuild = false): readonly string[] {
+  return rebuild
+    ? ['compose', '-f', composeFile, 'up', '-d', '--build']
+    : ['compose', '-f', composeFile, 'up', '-d'];
 }
 
 export function resolveHealthUrl(port: string | undefined): URL {

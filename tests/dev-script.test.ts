@@ -4,7 +4,8 @@ import {
   buildComposeDownArgs,
   buildComposeUpArgs,
   parseEnvValue,
-  resolveHealthUrl
+  resolveHealthUrl,
+  resolveNpmCommand
 } from '../scripts/devUtils.ts';
 
 describe('scripts/devUtils helpers', () => {
@@ -46,8 +47,15 @@ describe('scripts/devUtils helpers', () => {
     expect(args).not.toContain('--volumes');
   });
 
-  it('builds compose up args with detached rebuild for custom compose files', () => {
+  it('builds compose up args without --build by default and supports explicit rebuild', () => {
     expect(buildComposeUpArgs('compose.dev.yaml')).toEqual([
+      'compose',
+      '-f',
+      'compose.dev.yaml',
+      'up',
+      '-d'
+    ]);
+    expect(buildComposeUpArgs('compose.dev.yaml', true)).toEqual([
       'compose',
       '-f',
       'compose.dev.yaml',
@@ -60,8 +68,7 @@ describe('scripts/devUtils helpers', () => {
       '-f',
       'compose.yaml',
       'up',
-      '-d',
-      '--build'
+      '-d'
     ]);
   });
 
@@ -75,5 +82,11 @@ describe('scripts/devUtils helpers', () => {
     expect(() => resolveHealthUrl('0')).toThrow('Invalid BRIDGE_PORT value');
     expect(() => resolveHealthUrl('70000')).toThrow('Invalid BRIDGE_PORT value');
     expect(() => resolveHealthUrl('8010abc')).toThrow('Invalid BRIDGE_PORT value');
+  });
+
+  it('resolves platform-specific npm command', () => {
+    expect(resolveNpmCommand('win32')).toBe('npm.cmd');
+    expect(resolveNpmCommand('linux')).toBe('npm');
+    expect(resolveNpmCommand('darwin')).toBe('npm');
   });
 });

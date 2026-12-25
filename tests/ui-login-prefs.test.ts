@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import type { AuthSessionPayload } from '../src/shared/auth.ts';
+import { type AuthSessionPayload, isAuthSessionPayload } from '../src/shared/auth.ts';
+import { DEFAULT_THRESHOLDS, type SettingsApiPayload } from '../src/shared/thresholds.ts';
 import type { HistoryPayload, TopologyNode, TopologyPayload } from '../src/shared/types.ts';
 import { destroyDetailPanel, renderDetailPanel } from '../src/ui/detailPanel.ts';
 import { renderNodeHistoryCharts } from '../src/ui/historyView.ts';
@@ -356,7 +357,9 @@ describe('plugin auth lifecycle & history caching', () => {
     const handle = mountTopologyWidget(container, { fetcher: mockFetch });
     await flushMicrotasks();
 
-    // Switch to History tab again -> should send If-None-Match: "hist-24"
+    // First click loads history and caches ETag; second click sends If-None-Match: "hist-24"
+    container.querySelector<HTMLButtonElement>('#sb-tab-hist')?.click();
+    await flushMicrotasks();
     container.querySelector<HTMLButtonElement>('#sb-tab-hist')?.click();
     await flushMicrotasks();
     expect(historyHeaders.some((h) => h.includes('hours=24|"hist-24"'))).toBe(true);
@@ -366,6 +369,117 @@ describe('plugin auth lifecycle & history caching', () => {
     await flushMicrotasks();
     expect(container.querySelector<HTMLButtonElement>('#sb-tab-settings')?.hidden).toBe(true);
     expect(container.querySelector<HTMLButtonElement>('#sb-btn-login')?.hidden).toBe(false);
+
+    handle.destroy();
+  });
+
+  it('validates AuthSessionPayload strictly via isAuthSessionPayload()', () => {
+    expect(
+      isAuthSessionPayload({
+        authenticated: true,
+        username: 'francogp',
+        role: 'admin',
+        expires_at: 1_800_000_000,
+        public_viewer_enabled: false
+      })
+    ).toBe(true);
+    expect(
+      isAuthSessionPayload({
+        authenticated: false,
+        username: null,
+        role: null,
+        expires_at: null,
+        public_viewer_enabled: true
+      })
+    ).toBe(true);
+    expect(isAuthSessionPayload(null)).toBe(false);
+    expect(isAuthSessionPayload({ authenticated: true, role: 'superadmin' })).toBe(false);
+    expect(
+      isAuthSessionPayload({
+        authenticated: false,
+        username: null,
+        role: null,
+        expires_at: Number.NaN,
+        public_viewer_enabled: false
+      })
+    ).toBe(false);
+  });
+
+  it('skips /topology/auth/session with initialSession and lazily hydrates hidden tabs on click', async () => {
+    const requestedUrls: string[] = [];
+    const runtime = {
+      site_name: 'Homelab',
+      topology_ui_refresh_seconds: 30,
+      offline_retention_hours: 168,
+      retention_days: 30,
+      db_cleanup_hour: 4
+    };
+    const settingsPayload: SettingsApiPayload = {
+      thresholds: DEFAULT_THRESHOLDS,
+      defaults: {
+        thresholds: DEFAULT_THRESHOLDS,
+        runtime
+      },
+      runtime,
+      runtime_sources: {
+        site_name: 'env',
+        topology_ui_refresh_seconds: 'env',
+        offline_retention_hours: 'env',
+        retention_days: 'env',
+        db_cleanup_hour: 'env'
+      }
+    };
+    const initialSession: AuthSessionPayload = {
+      authenticated: true,
+      username: 'admin',
+      role: 'admin',
+      expires_at: 1_900_000_000,
+      public_viewer_enabled: false
+    };
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = reqUrl(input);
+      requestedUrls.push(url);
+      if (url.includes('/topology/settings')) return makeJson(settingsPayload);
+      if (url.includes('/topology/history')) return makeJson(SAMPLE_HISTORY);
+      return makeJson(SAMPLE_TOPO);
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const handle = mountTopologyWidget(container, { initialSession, fetcher: mockFetch });
+    await flushMicrotasks();
+
+    // Zero-RTT: auth/session endpoint was not fetched.
+    expect(requestedUrls.some((u) => u.includes('/topology/auth/session'))).toBe(false);
+    // Topology rendered while hidden settings and history views stay unpopulated.
+    expect(container.querySelectorAll('.sb-layer-nodes > g').length).toBeGreaterThan(0);
+    expect(container.querySelectorAll('.sb-settings-row')).toHaveLength(0);
+    expect(container.querySelector('.sb-chart-grid')?.children.length ?? 0).toBe(0);
+
+    // Opening Settings tab hydrates settingsPanel DOM on demand.
+    container.querySelector<HTMLButtonElement>('#sb-tab-settings')?.click();
+    await flushMicrotasks();
+    expect(container.querySelectorAll('.sb-settings-row').length).toBeGreaterThan(0);
+
+    // Even if a node detail panel is opened while on topo tab, hidden chart grid stays empty.
+    container.querySelector<HTMLButtonElement>('#sb-tab-topo')?.click();
+    const routerEl = container.querySelector<SVGGElement>('g[data-node-id="r1"]');
+    routerEl?.dispatchEvent(
+      new MouseEvent('pointerdown', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+    routerEl?.dispatchEvent(
+      new MouseEvent('pointerup', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+    routerEl?.dispatchEvent(
+      new MouseEvent('click', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+    await flushMicrotasks();
+    expect(container.querySelector('.sb-chart-grid')?.children.length ?? 0).toBe(0);
+
+    // Opening History tab renders chart cards on demand.
+    container.querySelector<HTMLButtonElement>('#sb-tab-hist')?.click();
+    await flushMicrotasks();
+    expect(container.querySelectorAll('.sb-chart-card').length).toBeGreaterThan(0);
 
     handle.destroy();
   });

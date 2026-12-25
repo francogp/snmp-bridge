@@ -16,8 +16,8 @@ Operational CLI scripts and host auditor extensions for `snmp-bridge`.
 
 ## Key Files
 
-- [dev.ts](dev.ts) — Cross-platform Docker dev launcher (`npm run dev:docker`): tears down the running stack while preserving named volumes, rebuilds, starts, and polls loopback `/health`.
-- [devUtils.ts](devUtils.ts) — Pure `.env`, Compose argument, and loopback health URL helpers for `dev.ts`.
+- [dev.ts](dev.ts) — Cross-platform Docker dev launcher (`npm run dev:docker`): ensures host `dist/ui/index.html` exists (building it if missing), tears down the running stack while preserving named volumes, starts the live bind-mounted container (rebuilding only when `--rebuild` is passed), and polls loopback `/health`.
+- [devUtils.ts](devUtils.ts) — Pure `.env`, Compose argument, npm binary resolution (`resolveNpmCommand`), and loopback health URL helpers for `dev.ts`.
 
 ## Work Guidance
 
@@ -27,7 +27,7 @@ Operational CLI scripts and host auditor extensions for `snmp-bridge`.
 ## Verification
 
 - `npm run auditor:lint` — Fast static lint and DOX integrity checks.
-- `npm run dev:docker` — Tear down, rebuild, start, and health-check the local Docker dev container.
+- `npm run dev:docker` — Ensure host UI bundle exists, tear down, start the live bind-mounted Docker dev container (pass `-- --rebuild` to rebuild the image), and health-check loopback `/health`.
 
 ## Child DOX Index
 

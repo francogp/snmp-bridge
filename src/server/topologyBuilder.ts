@@ -279,7 +279,13 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   );
   appendNvrNodes(input, nvrLinkCtx, lanArpByIp, placedMacs, pushNode, links);
   appendArpFallbackHosts(routers, ctx, placedMacs, pushNode, links);
-  appendRetainedOfflineNodes(input, seen, nodes, links, routers[0]?.id ?? switches[0]?.id);
+  appendRetainedOfflineNodes(
+    { ...input, placedMacs },
+    seen,
+    nodes,
+    links,
+    routers[0]?.id ?? switches[0]?.id
+  );
 
   const SECONDS_PER_HOUR = 3600;
   const retentionHrs = input.offlineRetentionHours ?? input.settings.offlineRetentionHours;

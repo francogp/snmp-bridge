@@ -405,9 +405,32 @@ describe('server/main topology HTML, assets, refresh, and CIDR', () => {
 
     const htmlRes = await fetch(`${base}/topology`);
     expect(htmlRes.status).toBe(200);
-    await expect(htmlRes.text()).resolves.toContain('sb-topo-root'.length > 0 ? '<div' : '');
+    expect(htmlRes.headers.get('cache-control')).toBe('private, no-cache');
+    expect(htmlRes.headers.get('vary')).toContain('Cookie');
+    const htmlBody = await htmlRes.text();
+    expect(htmlBody).toContain('<div');
+    expect(htmlBody).toContain('<style>');
+    expect(htmlBody).not.toMatch(/<link\s+rel="stylesheet"/i);
+    expect(htmlBody).toContain('data-auth-session="');
+    const sessionAttrMatch = /data-auth-session="([^"]+)"/.exec(htmlBody);
+    expect(sessionAttrMatch).not.toBeNull();
+    const unauthSession = JSON.parse(
+      (sessionAttrMatch?.[1] ?? '{}').replaceAll('&quot;', '"').replaceAll('&amp;', '&')
+    ) as { authenticated: boolean; role: string | null };
+    expect(unauthSession.authenticated).toBe(false);
+    expect(unauthSession.role).toBeNull();
 
     const adminCookie = await loginTestAdmin(base);
+    const authHtmlRes = await fetch(`${base}/topology`, { headers: { cookie: adminCookie } });
+    expect(authHtmlRes.status).toBe(200);
+    const authHtmlBody = await authHtmlRes.text();
+    const authSessionMatch = /data-auth-session="([^"]+)"/.exec(authHtmlBody);
+    const authSession = JSON.parse(
+      (authSessionMatch?.[1] ?? '{}').replaceAll('&quot;', '"').replaceAll('&amp;', '&')
+    ) as { authenticated: boolean; role: string | null; username: string | null };
+    expect(authSession.authenticated).toBe(true);
+    expect(authSession.role).toBe('admin');
+    expect(authSession.username).toBe('testadmin');
     const refreshRes = await fetch(`${base}/topology/refresh`, {
       method: 'POST',
       headers: { cookie: adminCookie }

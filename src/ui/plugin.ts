@@ -37,7 +37,7 @@ import {
   renderNodeHistoryCharts
 } from './historyView.ts';
 import type { NodePosition } from './layout.ts';
-import { createLegendPanel, type LegendItem } from './legendPanel.ts';
+import { createLegendPanel, DEFAULT_LEGEND_ITEMS } from './legendPanel.ts';
 import { readLocalTopologyPrefs, writeLocalTopologyPrefs } from './localPrefs.ts';
 import { createLoginView, type LoginViewHandle } from './loginView.ts';
 import { nodeSize } from './nodeGeometry.ts';
@@ -64,6 +64,7 @@ export interface TopologyPluginOptions {
   readonly embed?: boolean;
   readonly theme?: 'dark' | 'light' | 'auto';
   readonly refreshIntervalMs?: number;
+  readonly initialSession?: AuthSessionPayload;
   /** Prefer proxying X-API-Key server-side via custom fetcher instead of embedding keys in browsers. */
   readonly fetcher?: typeof fetch;
   readonly onNodeSelect?: (node: TopologyNode) => void;
@@ -75,37 +76,6 @@ export interface TopologyWidgetHandle {
   destroy: () => void;
 }
 
-const LEGEND_ITEMS: readonly LegendItem[] = [
-  { group: 'Equipos', label: 'WAN / ISP', border: '#0ea5e9' },
-  { group: 'Equipos', label: 'Router', border: '#2563eb' },
-  { group: 'Equipos', label: 'Switch', border: '#7c3aed' },
-  {
-    group: 'Equipos',
-    label: 'Switch no administrable / Multi-MAC',
-    border: '#94a3b8',
-    style: 'sb-dashed'
-  },
-  { group: 'Equipos', label: 'NVR', border: '#06b6d4' },
-  { group: 'Equipos', label: 'AP EasyMesh', border: '#ec4899' },
-  { group: 'Cableado y estado', label: 'Cableado / Activo', border: '#16a34a' },
-  {
-    group: 'Cableado y estado',
-    label: 'LAN / Caché ARP (sin AP)',
-    border: '#64748b',
-    style: 'sb-dotted'
-  },
-  {
-    group: 'Cableado y estado',
-    label: 'Sin uso / Desconectado',
-    border: '#52525b',
-    style: 'sb-dashed'
-  },
-  { group: 'Inalámbrico', label: 'Wi-Fi 5 GHz', border: '#3b82f6' },
-  { group: 'Inalámbrico', label: 'Wi-Fi 2.4 GHz', border: '#14b8a6' },
-  { group: 'Alertas', label: 'Advertencia', border: '#f59e0b' },
-  { group: 'Alertas', label: 'Alerta crítica', border: '#ef4444' }
-];
-
 function resolveTheme(container: HTMLElement, mode: 'dark' | 'light' | 'auto'): 'dark' | 'light' {
   if (mode === 'dark' || mode === 'light') return mode;
   if (container.closest('.light')) return 'light';
@@ -116,7 +86,9 @@ function resolveTheme(container: HTMLElement, mode: 'dark' | 'light' | 'auto'): 
 }
 
 const DEFAULT_REFRESH_MS = 30_000;
+const DEFERRED_HISTORY_DELAY_MS = 1_500;
 const DEFAULT_HISTORY_HOURS: HistoryRangeHours = 24;
+type ActiveTab = 'topo' | 'hist' | 'settings';
 const HOURS_PER_DAY = 24;
 const SECONDS_PER_MINUTE = 60;
 const PAD_TWO = 2;
@@ -236,7 +208,7 @@ export function mountTopologyWidget(
     onQueryChange: (q) => handleSearchQuery(q),
     onNavigate: (delta) => navigateSearch(delta)
   });
-  const legendPanel = createLegendPanel(LEGEND_ITEMS, {
+  const legendPanel = createLegendPanel(DEFAULT_LEGEND_ITEMS, {
     storageKey: `sb_legend_collapsed:${baseUrl}`
   });
   topLeftStack.append(searchPanel.element, legendPanel.element);
@@ -392,7 +364,10 @@ export function mountTopologyWidget(
     if (hadSelection) syncSelectionAura(svg, null, lastNodeById, showStatusEar);
   };
 
+  let activeTab: ActiveTab = 'topo';
+
   const showTopoTab = (): void => {
+    activeTab = 'topo';
     tabTopo.classList.add('sb-active');
     tabHist.classList.remove('sb-active');
     tabSettings.classList.remove('sb-active');
@@ -406,6 +381,7 @@ export function mountTopologyWidget(
   };
 
   const showHistTab = (): void => {
+    activeTab = 'hist';
     closeDetailPanel();
     tooltip.style.display = 'none';
     tabHist.classList.add('sb-active');
@@ -418,10 +394,14 @@ export function mountTopologyWidget(
     topoView.style.display = 'none';
     histView.style.display = 'block';
     settingsPanel.element.style.display = 'none';
+    if (lastHistory && renderedHistoryRef !== lastHistory) {
+      renderHistoryViewIfVisible(lastHistory);
+    }
     void fetchHistory();
   };
 
   const showSettingsTab = (): void => {
+    activeTab = 'settings';
     closeDetailPanel();
     tooltip.style.display = 'none';
     tabSettings.classList.add('sb-active');
@@ -434,6 +414,10 @@ export function mountTopologyWidget(
     topoView.style.display = 'none';
     histView.style.display = 'none';
     settingsPanel.element.style.display = 'block';
+    if (settingsPayload && settingsPanelSyncedPayload !== settingsPayload) {
+      settingsPanel.update(settingsPayload, false);
+      settingsPanelSyncedPayload = settingsPayload;
+    }
     if (!settingsPayload) void fetchSettings();
   };
 
@@ -452,6 +436,40 @@ export function mountTopologyWidget(
 
   let detailMutationInFlight = false;
   let fastScanTimer: ReturnType<typeof setTimeout> | null = null;
+  let deferredHistoryTimer: ReturnType<typeof setTimeout> | null = null;
+  let deferredHistoryIdleId: number | null = null;
+
+  const cancelDeferredHistory = (): void => {
+    if (deferredHistoryTimer !== null) {
+      clearTimeout(deferredHistoryTimer);
+      deferredHistoryTimer = null;
+    }
+    if (deferredHistoryIdleId !== null && typeof globalThis.cancelIdleCallback === 'function') {
+      globalThis.cancelIdleCallback(deferredHistoryIdleId);
+      deferredHistoryIdleId = null;
+    }
+  };
+
+  const scheduleDeferredHistory = (): void => {
+    if (destroyed || activeLoginView !== null || lastHistory !== null) return;
+    cancelDeferredHistory();
+    const run = (): void => {
+      deferredHistoryTimer = null;
+      deferredHistoryIdleId = null;
+      if (!destroyed && activeLoginView === null && lastHistory === null) {
+        void fetchHistory();
+      }
+    };
+    deferredHistoryTimer = setTimeout(() => {
+      deferredHistoryTimer = null;
+      if (destroyed || activeLoginView !== null || lastHistory !== null) return;
+      if (typeof globalThis.requestIdleCallback === 'function') {
+        deferredHistoryIdleId = globalThis.requestIdleCallback(run, { timeout: 1000 });
+        return;
+      }
+      run();
+    }, DEFERRED_HISTORY_DELAY_MS);
+  };
 
   const scheduleFastScanPoll = (data: TopologyPayload): void => {
     if (fastScanTimer !== null) {
@@ -486,6 +504,7 @@ export function mountTopologyWidget(
       clearTimeout(fastScanTimer);
       fastScanTimer = null;
     }
+    cancelDeferredHistory();
     clearWolPollTimer();
   };
 
@@ -692,6 +711,15 @@ export function mountTopologyWidget(
     }
   };
 
+  const bootstrapInitialData = async (): Promise<void> => {
+    const [, topoRes] = await Promise.allSettled([fetchSettings(true), fetchTopologyData()]);
+    if (destroyed || activeLoginView !== null) return;
+    if (topoRes.status === 'fulfilled' && topoRes.value) {
+      renderGraph(topoRes.value);
+    }
+    scheduleDeferredHistory();
+  };
+
   const enterAppWithSession = (session: AuthSessionPayload): void => {
     clearAuthErrorBox();
     unmountLoginView();
@@ -708,11 +736,20 @@ export function mountTopologyWidget(
     applyAuthRoleUi();
     rearmPollTimer(currentRefreshMs);
     if (lastData) renderGraph(lastData, true);
-    void Promise.allSettled([fetchSettings(), fetchTopology(), fetchHistory()]);
+    void bootstrapInitialData();
   };
 
   const bootstrapAuth = async (): Promise<void> => {
     if (destroyed) return;
+    if (options.initialSession) {
+      publicViewerEnabled = options.initialSession.public_viewer_enabled;
+      if (options.initialSession.authenticated || options.initialSession.public_viewer_enabled) {
+        enterAppWithSession(options.initialSession);
+        return;
+      }
+      showLoginScreen();
+      return;
+    }
     try {
       const res = await fetchFn(`${baseUrl}/topology/auth/session`);
       if (!res.ok) {
@@ -1030,7 +1067,7 @@ export function mountTopologyWidget(
   };
 
   const focusNodeOnCanvas = (node: TopologyNode): void => {
-    if (topoView.style.display === 'none') showTopoTab();
+    if (activeTab !== 'topo') showTopoTab();
     let pos = lastPositions.get(node.id);
     if (!pos && lastData) {
       expandAncestors(node.id, lastData);
@@ -1048,7 +1085,14 @@ export function mountTopologyWidget(
     scheduleSaveVb();
   };
 
-  const applySettingsPayload = (payload: SettingsApiPayload, force = false): void => {
+  let settingsPanelSyncedPayload: SettingsApiPayload | null = null;
+  let renderedHistoryRef: HistoryPayload | null = null;
+
+  const applySettingsPayload = (
+    payload: SettingsApiPayload,
+    force = false,
+    skipRender = false
+  ): void => {
     settingsPayload = payload;
     currentThresholdsConfig = payload.thresholds;
     const siteTitle = `Topología de Red - ${payload.runtime.site_name}`;
@@ -1060,9 +1104,14 @@ export function mountTopologyWidget(
     if (nextRefreshMs !== currentRefreshMs) {
       rearmPollTimer(nextRefreshMs);
     }
-    settingsPanel.update(payload, force);
+    if (activeTab === 'settings') {
+      settingsPanel.update(payload, force);
+      settingsPanelSyncedPayload = payload;
+    } else {
+      settingsPanelSyncedPayload = null;
+    }
     syncHistoryRangeOptions(payload.runtime.retention_days);
-    if (lastData) renderGraph(lastData);
+    if (!skipRender && lastData) renderGraph(lastData);
   };
 
   const saveSettings = async (patch: SettingsUpdatePatch): Promise<SettingsApiPayload | null> => {
@@ -1371,30 +1420,35 @@ export function mountTopologyWidget(
     options.onError?.(error, status);
   };
 
-  const fetchTopology = async (): Promise<void> => {
-    if (destroyed || activeLoginView !== null) return;
+  const fetchTopologyData = async (): Promise<TopologyPayload | null> => {
+    if (destroyed || activeLoginView !== null) return null;
     try {
       const headers: HeadersInit = lastEtag ? { 'If-None-Match': lastEtag } : {};
       const res = await fetchFn(`${baseUrl}/topology/data`, { headers });
       if (res.status === HTTP_UNAUTHORIZED) {
         handleUnauthorizedResponse();
-        return;
+        return null;
       }
-      if (res.status === HTTP_NOT_MODIFIED && lastData) return;
+      if (res.status === HTTP_NOT_MODIFIED && lastData) return null;
       if (!res.ok) {
         reportError(new Error(`HTTP ${res.status} fetching topology`), res.status);
-        return;
+        return null;
       }
       lastEtag = res.headers.get('ETag');
-      const data = (await res.json()) as TopologyPayload;
-      if (!destroyed && activeLoginView === null) renderGraph(data);
+      return (await res.json()) as TopologyPayload;
     } catch (err) {
       reportError(err);
+      return null;
     }
   };
 
-  const applyHistoryPayload = (data: HistoryPayload): void => {
-    lastHistory = data;
+  const fetchTopology = async (): Promise<void> => {
+    const data = await fetchTopologyData();
+    if (data && !destroyed && activeLoginView === null) renderGraph(data);
+  };
+
+  const renderHistoryViewIfVisible = (data: HistoryPayload): void => {
+    if (activeTab !== 'hist') return;
     const prevSw = histSwitchSelect.value;
     histSwitchSelect.textContent = '';
     histSwitchSelect.appendChild(makeAllDevicesOption());
@@ -1408,6 +1462,12 @@ export function mountTopologyWidget(
       histSwitchSelect.value = prevSw;
     }
     renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value, lastData?.nodes);
+    renderedHistoryRef = data;
+  };
+
+  const applyHistoryPayload = (data: HistoryPayload): void => {
+    lastHistory = data;
+    renderHistoryViewIfVisible(data);
     if (selectedNodeId) {
       const sel = lastNodeById.get(selectedNodeId);
       if (sel) syncDetailHistoryCharts(sel);
@@ -1415,6 +1475,7 @@ export function mountTopologyWidget(
   };
 
   const fetchHistory = async (hours: HistoryRangeHours = activeHistoryHours): Promise<void> => {
+    cancelDeferredHistory();
     if (destroyed || activeLoginView !== null) return;
     const seq = ++historyFetchSeq;
     const cachedEtag = historyEtags.get(hours);
@@ -1493,7 +1554,7 @@ export function mountTopologyWidget(
     void fetchHistory(parsed);
   });
 
-  const fetchSettings = async (): Promise<void> => {
+  const fetchSettings = async (skipRender = false): Promise<void> => {
     if (destroyed || activeLoginView !== null) return;
     try {
       const res = await fetchFn(`${baseUrl}/topology/settings`);
@@ -1510,7 +1571,7 @@ export function mountTopologyWidget(
         return;
       }
       const payload = (await res.json()) as SettingsApiPayload;
-      if (!destroyed) applySettingsPayload(payload);
+      if (!destroyed) applySettingsPayload(payload, false, skipRender);
     } catch (err) {
       reportError(err);
       if (!destroyed) settingsPanel.setError('Error de conexión al cargar la configuración.');
@@ -1540,7 +1601,7 @@ export function mountTopologyWidget(
   bind(tabSettings, 'click', showSettingsTab);
 
   bind(fitBtn, 'click', () => {
-    if (topoView.style.display === 'none') tabTopo.click();
+    if (activeTab !== 'topo') tabTopo.click();
     fitAll();
   });
 
@@ -1677,6 +1738,7 @@ export function mountTopologyWidget(
         clearTimeout(fastScanTimer);
         fastScanTimer = null;
       }
+      cancelDeferredHistory();
       clearWolPollTimer();
       wolDeadlines.clear();
       if (histFilterTimer !== null) {

@@ -50,3 +50,20 @@ export function formatRangeLabel(hours: number): string {
   if (hours === HOURS_QUARTER) return '90d';
   return `${String(hours)}h`;
 }
+
+export function isAuthSessionPayload(value: unknown): value is AuthSessionPayload {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  const roleOk = obj.role === null || obj.role === 'admin' || obj.role === 'viewer';
+  const usernameOk = obj.username === null || typeof obj.username === 'string';
+  const expiresOk =
+    obj.expires_at === null ||
+    (typeof obj.expires_at === 'number' && Number.isFinite(obj.expires_at));
+  return (
+    typeof obj.authenticated === 'boolean' &&
+    usernameOk &&
+    roleOk &&
+    expiresOk &&
+    typeof obj.public_viewer_enabled === 'boolean'
+  );
+}

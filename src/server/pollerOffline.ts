@@ -7,7 +7,8 @@ import {
   type TopologyNode,
   type WifiBand
 } from '../shared/types.ts';
-import type { DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
+import type { DbNodeIdentity, DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
+import { isMacLinkedToOtherNode } from './nodeIdentityGuard.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 
 export interface OfflineTrackerState {
@@ -15,6 +16,7 @@ export interface OfflineTrackerState {
   readonly offlineRetentionHours: number;
   readonly devices: ReadonlyMap<string, ManagedDevice>;
   readonly nodeOverrides: ReadonlyMap<string, DbNodeOverride>;
+  readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
   readonly offlineNodes: Map<string, DbOfflineNode>;
   readonly lastKnownNodes: Map<string, TopologyNode>;
   readonly lastKnownLinks: Map<string, TopologyLink>;
@@ -47,6 +49,10 @@ export function syncOfflineTransitions(
   for (const [id, prev] of state.lastKnownNodes) {
     if (liveConnectedIds.has(id) || presentIds.has(id)) continue;
     if (prev.type === 'hub') {
+      evictLastKnownNode(state, id);
+      continue;
+    }
+    if (isMacLinkedToOtherNode(id, prev.mac, state.nodeIdentities)) {
       evictLastKnownNode(state, id);
       continue;
     }

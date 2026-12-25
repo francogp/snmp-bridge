@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { describe, expect, it, vi } from 'vite-plus/test';
 
 import type { TopologyNode } from '../src/shared/types.ts';
@@ -258,5 +261,64 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
     expect(unsavedSvg.querySelector('.sb-ghost-badge title')?.textContent).toBe(
       'Pendiente de limpieza (fuera de ARP)'
     );
+  });
+});
+
+describe('alert halo Option A & modular animations', () => {
+  const warnNode: TopologyNode = {
+    id: 'sw:warn-halo',
+    name: 'WARN-SW',
+    type: 'switch',
+    status: 'up',
+    temp_c: 75
+  };
+  const critNode: TopologyNode = {
+    id: 'dev:AA:BB:CC:DD:EE:FF',
+    name: 'INTRUDER',
+    type: 'host',
+    status: 'up',
+    is_intruder: true
+  };
+
+  it('renders crisp 2px stroked halo rings (Option A) with no radialGradient', () => {
+    for (const { node, cls, color } of [
+      { node: warnNode, cls: 'sb-warn-halo', color: '#f59e0b' },
+      { node: critNode, cls: 'sb-crit-halo', color: '#ef4444' }
+    ]) {
+      const svg = renderStandaloneNodeCardSvg(node);
+      const halo = svg.querySelector(`.${cls}`);
+      expect(halo).not.toBeNull();
+      expect(halo?.getAttribute('fill')).toBe('none');
+      expect(halo?.getAttribute('stroke')).toBe(color);
+      expect(halo?.getAttribute('stroke-width')).toBe('2');
+      expect(svg.querySelector('defs radialGradient')).toBeNull();
+    }
+  });
+
+  it('centralizes shared Option A halo keyframes in _animations.scss with 2s warn and 1s crit', () => {
+    const animPath = resolve('src/ui/styles/_animations.scss');
+    const topoPath = resolve('src/ui/styles/topology.scss');
+    expect(existsSync(animPath)).toBe(true);
+    const animScss = readFileSync(animPath, 'utf8');
+    const topoScss = readFileSync(topoPath, 'utf8');
+
+    expect(topoScss).toContain("@use 'animations';");
+    expect(topoScss).not.toContain('@keyframes sb-crit-pulse');
+    expect(topoScss).not.toContain('@keyframes sb-warn-pulse');
+
+    expect(animScss).toContain('@keyframes sb-alert-halo-pulse');
+    expect(animScss).toContain('opacity: 0.9;');
+    expect(animScss).toContain('opacity: 0;');
+    expect(animScss).toContain('transform: Scale(1.55);');
+    expect(animScss).toContain('animation: sb-alert-halo-pulse var(--sb-halo-duration)');
+    expect(animScss).toContain('@media (prefers-reduced-motion: reduce)');
+
+    const warnDurMatch =
+      /:where\(\.sb-warn-halo,\s*\.sb-crit-halo\)\s*\{[^}]*--sb-halo-duration:\s*([\d.]+)s/.exec(
+        animScss
+      );
+    const critDurMatch = /^\.sb-crit-halo\s*\{[^}]*--sb-halo-duration:\s*([\d.]+)s/m.exec(animScss);
+    expect(warnDurMatch?.[1]).toBe('2');
+    expect(critDurMatch?.[1]).toBe('1');
   });
 });

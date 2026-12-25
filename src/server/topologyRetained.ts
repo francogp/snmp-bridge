@@ -9,7 +9,8 @@ import {
   type TopologyLink,
   type TopologyNode
 } from '../shared/types.ts';
-import type { DbNodeOverride, DbOfflineNode, DbPortAnchor } from './db.ts';
+import type { DbNodeIdentity, DbNodeOverride, DbOfflineNode, DbPortAnchor } from './db.ts';
+import { isMacLinkedToOtherNode } from './nodeIdentityGuard.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 
 const SECONDS_PER_HOUR = 3600;
@@ -20,6 +21,8 @@ export interface RetainedNodesInput {
   readonly devices?: ReadonlyMap<string, ManagedDevice>;
   readonly portAnchors?: ReadonlyMap<string, DbPortAnchor>;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
+  readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
+  readonly placedMacs?: ReadonlySet<string>;
   readonly lastKnownNodes?: ReadonlyMap<string, TopologyNode>;
   readonly lastKnownLinks?: ReadonlyMap<string, TopologyLink>;
   readonly offlineNodes?: ReadonlyMap<string, DbOfflineNode>;
@@ -48,6 +51,10 @@ function collectNormalizedMacs(nodes: readonly TopologyNode[]): Set<string> {
   for (const n of nodes) {
     const nm = normalizeMac(n.mac);
     if (nm) macs.add(nm);
+    for (const linked of n.linked_macs ?? []) {
+      const lm = normalizeMac(linked);
+      if (lm) macs.add(lm);
+    }
   }
   return macs;
 }
@@ -92,20 +99,27 @@ function buildRetainedOfflineEntry(
 
 const WIRED_ZERO_DBM_RE = /^wired\s+0dBm$/i;
 
+interface RetainedResolveContext {
+  readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
+  readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
+  readonly retentionHours: number;
+  readonly cutoff: number;
+  readonly seen: ReadonlySet<string>;
+  readonly seenMacs: ReadonlySet<string>;
+}
+
 function resolveRetainedOfflineNode(
   nodeId: string,
   off: DbOfflineNode,
-  ov: DbNodeOverride | undefined,
-  retentionHours: number,
-  cutoff: number,
-  seen: ReadonlySet<string>,
-  seenMacs: ReadonlySet<string>
+  ctx: RetainedResolveContext
 ): { readonly node: TopologyNode; readonly mac: string | null } | null {
-  if (seen.has(nodeId) || off.node_type === 'hub') return null;
+  if (ctx.seen.has(nodeId) || off.node_type === 'hub') return null;
+  if (isMacLinkedToOtherNode(nodeId, off.mac, ctx.nodeIdentities)) return null;
+  const ov = ctx.nodeOverrides?.get(nodeId);
   const retained = isRetainedState(ov?.saved ?? false, ov?.alert_mode ?? 'normal');
-  if (!retained && (retentionHours <= 0 || off.offline_since_ts < cutoff)) return null;
+  if (!retained && (ctx.retentionHours <= 0 || off.offline_since_ts < ctx.cutoff)) return null;
   const offMac = normalizeMac(off.mac);
-  if (offMac && seenMacs.has(offMac)) return null;
+  if (offMac && ctx.seenMacs.has(offMac)) return null;
   const node = buildRetainedOfflineEntry(nodeId, off, ov);
   return node ? { node, mac: offMac } : null;
 }
@@ -181,19 +195,23 @@ export function appendRetainedOfflineNodes(
       if (nm) seenMacs.add(nm);
     }
   }
+  for (const m of input.placedMacs ?? []) {
+    const nm = normalizeMac(m);
+    if (nm) seenMacs.add(nm);
+  }
 
   // Pass 1: filter eligible entries, synthesize nodes, and populate seen/seenMacs.
+  const resolveCtx: RetainedResolveContext = {
+    nodeOverrides: input.nodeOverrides,
+    nodeIdentities: input.nodeIdentities,
+    retentionHours,
+    cutoff,
+    seen,
+    seenMacs
+  };
   const added: DbOfflineNode[] = [];
   for (const [nodeId, off] of input.offlineNodes) {
-    const resolved = resolveRetainedOfflineNode(
-      nodeId,
-      off,
-      input.nodeOverrides?.get(nodeId),
-      retentionHours,
-      cutoff,
-      seen,
-      seenMacs
-    );
+    const resolved = resolveRetainedOfflineNode(nodeId, off, resolveCtx);
     if (!resolved) continue;
     seen.add(nodeId);
     if (resolved.mac) seenMacs.add(resolved.mac);

@@ -1,0 +1,64 @@
+// Shared canvas & alert halo animations (single source of truth).
+
+@keyframes sb-aura-dash {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.sb-selection-aura {
+  animation: sb-aura-dash 1.6s linear infinite;
+}
+
+@keyframes sb-alert-halo-pulse {
+  0% {
+    opacity: 0.9;
+    transform: Scale(1);
+  }
+
+  100% {
+    opacity: 0;
+    transform: Scale(1.55);
+  }
+}
+
+:where(.sb-warn-halo, .sb-crit-halo) {
+  --sb-halo-duration: 2s;
+
+  animation: sb-alert-halo-pulse var(--sb-halo-duration) cubic-bezier(0.18, 0.82, 0.24, 1) infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.sb-crit-halo {
+  --sb-halo-duration: 1s;
+}
+
+@keyframes sb-intruder-hazard {
+  to {
+    transform: TranslateY(16px);
+  }
+}
+
+.sb-intruder-hazard {
+  pointer-events: none;
+}
+
+.sb-intruder-hazard-scroll {
+  animation: sb-intruder-hazard 0.85s linear infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-selection-aura {
+    animation: none;
+  }
+
+  :where(.sb-warn-halo, .sb-crit-halo),
+  .sb-intruder-hazard-scroll {
+    opacity: 0.75;
+    animation: none;
+  }
+}

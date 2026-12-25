@@ -1,6 +1,6 @@
 {
   "name": "snmp-bridge",
-  "version": "2.0.18-build.20261225-143157",
+  "version": "2.0.19-build.20261225-172710",
   "description": "TypeScript SNMP/EasyMesh/ISAPI network monitoring bridge and embeddable topology widget",
   "license": "MIT",
   "type": "module",
@@ -22,6 +22,7 @@
     "build:server": "tsc -p tsconfig.server.json",
     "start": "node dist/server/main.js",
     "dev:docker": "node scripts/dev.ts",
+    "dev:ui": "vp build --config vite.ui.config.ts --watch",
     "test": "vp test run && npm run test:e2e",
     "test:matrix:deep": "PBT_RUNS=500 vp test run tests/topology-pbt.test.ts tests/topology-stateful.test.ts tests/topology-metamorphic.test.ts tests/ui-layout-pbt.test.ts",
     "test:e2e": "playwright test",

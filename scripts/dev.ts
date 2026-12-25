@@ -1,6 +1,7 @@
 /**
  * Cross-platform dev Docker launcher: tears down the running stack (preserving volumes),
- * rebuilds and starts the updated container, and waits for the /health endpoint.
+ * ensures host dist/ui assets exist, starts the live bind-mounted container (rebuilding only
+ * when --rebuild is passed), and waits for the /health endpoint.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -13,7 +14,8 @@ import {
   buildComposeDownArgs,
   buildComposeUpArgs,
   parseEnvValue,
-  resolveHealthUrl
+  resolveHealthUrl,
+  resolveNpmCommand
 } from './devUtils.ts';
 
 const DEFAULT_COMPOSE_FILE = 'compose.dev.yaml';
@@ -67,13 +69,19 @@ const command = defineCommand({
   meta: {
     name: 'dev-docker',
     description:
-      'Stop current dev container (preserving volumes), rebuild, start, and verify /health'
+      'Stop current dev container (preserving volumes), ensure dist/ui exists, start with live bind mounts (pass --rebuild for image rebuild), and verify /health'
   },
   args: {
     composeFile: {
       type: 'string',
       description: 'Compose file to use for dev stack',
       default: DEFAULT_COMPOSE_FILE
+    },
+    rebuild: {
+      type: 'boolean',
+      description:
+        'Force rebuilding the Docker image (only needed after Dockerfile or production dependency changes)',
+      default: false
     }
   },
   async run({ args }) {
@@ -85,11 +93,35 @@ const command = defineCommand({
     const envContent = readFileSync(envPath, 'utf8');
     const healthUrl = resolveHealthUrl(parseEnvValue(envContent, 'BRIDGE_PORT'));
 
+    const uiIndexPath = path.join(rootDir, 'dist', 'ui', 'index.html');
+    if (!existsSync(uiIndexPath)) {
+      process.stdout.write('[dev:docker] dist/ui missing — running npm run build:ui on host...\n');
+      const npmCmd = resolveNpmCommand();
+      const buildResult = spawnSync(npmCmd, ['run', 'build:ui'], {
+        cwd: rootDir,
+        stdio: 'inherit',
+        shell: process.platform === 'win32'
+      });
+      if (buildResult.error) {
+        throw new Error(`Failed to build initial UI bundle: ${buildResult.error.message}`, {
+          cause: buildResult.error
+        });
+      }
+      if (buildResult.status !== 0) {
+        throw new Error(
+          `Failed to build initial UI bundle: exit code ${String(buildResult.status ?? 'unknown')}`
+        );
+      }
+    }
+
     process.stdout.write('[dev:docker] Stopping existing container (preserving volumes)...\n');
     runDocker(buildComposeDownArgs(args.composeFile), rootDir);
 
-    process.stdout.write('[dev:docker] Rebuilding and starting dev container...\n');
-    runDocker(buildComposeUpArgs(args.composeFile), rootDir);
+    const actionLabel = args.rebuild
+      ? 'Rebuilding and starting dev container...'
+      : 'Starting dev container with live bind mounts...';
+    process.stdout.write(`[dev:docker] ${actionLabel}\n`);
+    runDocker(buildComposeUpArgs(args.composeFile, args.rebuild), rootDir);
 
     process.stdout.write(`[dev:docker] Waiting for ${healthUrl.href}...\n`);
     await waitForHealth(healthUrl, HEALTH_TIMEOUT_MS);

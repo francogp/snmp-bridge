@@ -23,6 +23,7 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [http-auth.test.ts](http-auth.test.ts) — End-to-end HTTP authentication, RBAC (`401`/`403`), CSRF, `X-Forwarded-Proto: https` cookie, and rate-limit tests.
 - [device-identity.test.ts](device-identity.test.ts) — Canonical `dev:<MAC>` identity, serial sanitization, and multi-IP pair consolidation tests.
 - [ip-conflicts.test.ts](ip-conflicts.test.ts) — Active ARP clash, flip-flop, and scoped DHCP conflict detection tests.
+- [linked-mac-intruder.test.ts](linked-mac-intruder.test.ts) — Regression tests for linked secondary MAC eviction, offline suppression, stale DB pruning, and snapshot filtering.
 - [node-trust-model.test.ts](node-trust-model.test.ts) — Unit/integration tests for schema v2 reset, CHECK constraints, shared intruder BFS, HTTP 400/404 contracts, offline pruning/countdown reset, anti-cascade bypass, `deletedDuringPoll`, UI alerts/badges, and router un-save dialog.
 - [port-anchors.test.ts](port-anchors.test.ts) — SQLite `v4 → v5` `port_anchors` migration, pruning, auto-anchoring, AP exclusion, `wifiData.stale` freeze, and hypervisor retention tests.
 - [server-clients.test.ts](server-clients.test.ts) — Unit tests for DHCP, NVR, and Windows exporter client parsers.

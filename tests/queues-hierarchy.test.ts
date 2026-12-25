@@ -12,6 +12,7 @@ import type { SnmpClient } from '../src/server/snmpClient.ts';
 import { parseSimpleQueues } from '../src/server/snmpNeighborParsers.ts';
 import { OID_MT_QUEUE_SIMPLE_BYTES_IN, OID_MT_QUEUE_SIMPLE_NAME } from '../src/server/snmpOids.ts';
 import type { RouterQueueMetric } from '../src/shared/types.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 function makeQueueMetric(name: string, rxMbps = 1, txMbps = 0.5): RouterQueueMetric {
   return {
@@ -147,6 +148,7 @@ describe('Simple Queues order and hierarchy', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-qscope-'));
     try {
       const settings = loadSettings({
+        ...TEST_AUTH_ENV,
         SITE_NAME: 'CEVT',
         BRIDGE_API_KEY: 'test-key-for-queue-scope-unit-test-1234',
         DB_PATH: join(dir, 'metrics.db'),

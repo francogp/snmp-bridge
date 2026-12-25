@@ -2,7 +2,8 @@
  * Native Node.js HTTP server exposing SNMP Bridge endpoints and dist/ui assets.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import {
   createServer,
   type IncomingMessage,
@@ -11,16 +12,27 @@ import {
   type ServerResponse
 } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 
+import { MAX_AUTH_PASSWORD_LEN, MAX_AUTH_USERNAME_LEN } from '../shared/auth.ts';
 import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { validateSettingsUpdatePatch } from '../shared/thresholds.ts';
 import { isAlertMode } from '../shared/types.ts';
+import { AuthService, type ResolvedSession } from './auth.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
 import { assertValidNodeId, MetricsDB, normalizeNodeAlias } from './db.ts';
+import {
+  createInlineHistoryExecutor,
+  type HistoryExecutor,
+  HistoryExecutorError,
+  WorkerHistoryExecutor
+} from './historyExecutor.ts';
 import { BridgeState, NodeMutationError, WolMutationError } from './poller.ts';
 import { SnmpClient } from './snmpClient.ts';
 import { TplinkClient } from './tplinkClient.ts';
+
+const gzipAsync = promisify(gzip);
 
 const MAX_BODY_BYTES = 65_536;
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
@@ -32,18 +44,18 @@ const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
 const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
+const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_INTERNAL_ERROR = 500;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 const DEFAULT_HISTORY_HOURS = 24;
 const HOURS_PER_DAY = 24;
 const GZIP_LEVEL = 6;
-const HISTORY_CACHE_TTL_MS = 20_000;
 const HASHED_ASSET_RE = /-[A-Za-z0-9_-]{8,}\.(?:js|css)$/;
 const ETAG_HEX_LEN = 16;
 
 interface CachedBufferEntry {
   readonly raw: Buffer;
-  readonly gzip: Buffer;
+  readonly gzip: Buffer | null;
   readonly etag: string;
 }
 
@@ -53,14 +65,29 @@ interface StaticCacheEntry extends CachedBufferEntry {
   readonly immutable: boolean;
 }
 
-interface HistoryCacheEntry extends CachedBufferEntry {
-  readonly version: number;
-  readonly expiresAtMs: number;
+const staticAssetCache = new Map<string, StaticCacheEntry>();
+const staticAssetInFlight = new Map<string, Promise<StaticCacheEntry>>();
+let cachedHtml: { raw: Buffer; gzip: Buffer; mtimeMs: number; key: string } | null = null;
+let htmlInFlight: Promise<{ raw: Buffer; gzip: Buffer; mtimeMs: number; key: string }> | null =
+  null;
+
+export interface AppServerDeps {
+  readonly auth?: AuthService;
+  readonly historyExecutor?: HistoryExecutor;
 }
 
-const staticAssetCache = new Map<string, StaticCacheEntry>();
-const historyCache = new Map<number, HistoryCacheEntry>();
-let cachedHtml: { raw: Buffer; gzip: Buffer; mtimeMs: number; key: string } | null = null;
+function withRenewedCookie(
+  auth: AuthService,
+  req: IncomingMessage,
+  resolved: ResolvedSession | null,
+  extraHeaders: OutgoingHttpHeaders = {}
+): OutgoingHttpHeaders {
+  if (!resolved?.shouldRenewCookie) return extraHeaders;
+  return {
+    ...extraHeaders,
+    'Set-Cookie': auth.buildSessionCookie(resolved.rawToken, req)
+  };
+}
 
 function acceptsGzip(req: IncomingMessage): boolean {
   const hdr = req.headers['accept-encoding'];
@@ -86,18 +113,20 @@ function sendCachedBuffer(
   res: ServerResponse,
   entry: CachedBufferEntry,
   contentType: string,
-  cacheControl: string
+  cacheControl: string,
+  extraHeaders: OutgoingHttpHeaders = {}
 ): void {
   if (matchesIfNoneMatch(req.headers['if-none-match'], entry.etag)) {
     res.writeHead(HTTP_NOT_MODIFIED, {
       ETag: entry.etag,
       Vary: 'Accept-Encoding',
-      'cache-control': cacheControl
+      'cache-control': cacheControl,
+      ...extraHeaders
     });
     res.end();
     return;
   }
-  const useGzip = acceptsGzip(req);
+  const useGzip = entry.gzip !== null && acceptsGzip(req);
   const body = useGzip ? entry.gzip : entry.raw;
   res.writeHead(HTTP_OK, {
     'content-type': contentType,
@@ -105,27 +134,10 @@ function sendCachedBuffer(
     ETag: entry.etag,
     Vary: 'Accept-Encoding',
     ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
-    'content-length': body.byteLength
+    'content-length': body.byteLength,
+    ...extraHeaders
   });
   res.end(body);
-}
-
-function getOrBuildHistoryEntry(state: BridgeState, hours: number): HistoryCacheEntry {
-  const nowMs = Temporal.Now.instant().epochMilliseconds;
-  const prev = historyCache.get(hours);
-  if (prev && prev.version === state.historyVersion && nowMs < prev.expiresAtMs) {
-    return prev;
-  }
-  const raw = Buffer.from(JSON.stringify(formatHistoryJson(state, hours)), 'utf8');
-  const entry: HistoryCacheEntry = {
-    raw,
-    gzip: gzipSync(raw, { level: GZIP_LEVEL }),
-    etag: `"${createHash('sha256').update(raw).digest('hex').slice(0, ETAG_HEX_LEN)}"`,
-    version: state.historyVersion,
-    expiresAtMs: nowMs + HISTORY_CACHE_TTL_MS
-  };
-  historyCache.set(hours, entry);
-  return entry;
 }
 
 const MIME_BY_EXT = new Map<string, string>([
@@ -218,65 +230,6 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     : {};
 }
 
-function makeUniqueKeyAssigner(): (base: string, rawKey: string) => string {
-  const seen = new Map<string, number>();
-  return (base: string, rawKey: string): string => {
-    const count = (seen.get(base) ?? 0) + 1;
-    seen.set(base, count);
-    return count === 1 ? base : `${base} (${rawKey})`;
-  };
-}
-
-function formatHistoryJson(state: BridgeState, hours: number): Record<string, unknown> {
-  const raw = state.db.getHistory(hours, state.detectedWanIfaces());
-  const labels = state.getSwitchPortLabels();
-  const switchPorts = new Map<string, unknown>();
-  const hasLabels = labels.size > 0;
-  for (const [portKey, samples] of raw.switch_ports) {
-    if (hasLabels) {
-      const display = labels.get(portKey);
-      if (display) switchPorts.set(display, samples);
-    } else {
-      switchPorts.set(portKey, samples);
-    }
-  }
-
-  const nextDevKey = makeUniqueKeyAssigner();
-  const devices = new Map<string, unknown>();
-  for (const [devKey, samples] of raw.devices) {
-    devices.set(nextDevKey(state.getDeviceDisplayName(devKey), devKey), samples);
-  }
-
-  const switchIds = state.getSwitchDeviceIds();
-  const allPortHistory = state.db.getSwitchPortHistoryAll(hours, switchIds);
-  const allPortLabels = state.getAllSwitchPortLabels();
-  const nextSwKey = makeUniqueKeyAssigner();
-  const switchPortsByDevice = new Map<string, Record<string, unknown>>();
-  for (const [swId, portsMap] of allPortHistory) {
-    const swName = nextSwKey(state.getDeviceDisplayName(swId), swId);
-    const swLabels = allPortLabels.get(swId);
-    const outPorts = new Map<string, unknown>();
-    for (const [portKey, samples] of portsMap) {
-      const display = swLabels?.get(portKey) ?? portKey;
-      outPorts.set(display, samples);
-    }
-    if (outPorts.size > 0) {
-      switchPortsByDevice.set(swName, Object.fromEntries(outPorts));
-    }
-  }
-
-  return {
-    bucket_seconds: raw.bucket_seconds,
-    hours: raw.hours,
-    router: raw.router,
-    wans: Object.fromEntries(raw.wans),
-    devices: Object.fromEntries(devices),
-    switch_ports: Object.fromEntries(switchPorts),
-    switch_ports_by_device: Object.fromEntries(switchPortsByDevice),
-    switch_name: state.switchLiveName ?? state.s.switchName
-  };
-}
-
 function clampHours(url: URL, retentionDays: number): number {
   const raw = url.searchParams.get('hours');
   const maxHours = Math.max(1, retentionDays * HOURS_PER_DAY);
@@ -294,7 +247,11 @@ function escapeHtmlAttr(raw: string): string {
     .replaceAll('"', '&quot;');
 }
 
-function serveStaticAsset(req: IncomingMessage, reqPath: string, res: ServerResponse): boolean {
+async function serveStaticAsset(
+  req: IncomingMessage,
+  reqPath: string,
+  res: ServerResponse
+): Promise<boolean> {
   const rel = reqPath.replace(/^\/+/, '');
   if (!rel || rel.includes('..') || rel.includes('\\')) return false;
   const full = resolve(DIST_UI_DIR, rel);
@@ -305,16 +262,27 @@ function serveStaticAsset(req: IncomingMessage, reqPath: string, res: ServerResp
   if (ext === '.map') return false;
   let cached = staticAssetCache.get(full);
   if (!cached || cached.mtimeMs !== st.mtimeMs) {
-    const raw = readFileSync(full);
-    cached = {
-      raw,
-      gzip: gzipSync(raw, { level: GZIP_LEVEL }),
-      etag: `"${createHash('sha256').update(raw).digest('hex').slice(0, ETAG_HEX_LEN)}"`,
-      mime: MIME_BY_EXT.get(ext) ?? 'application/octet-stream',
-      mtimeMs: st.mtimeMs,
-      immutable: HASHED_ASSET_RE.test(rel)
-    };
-    staticAssetCache.set(full, cached);
+    let pending = staticAssetInFlight.get(full);
+    if (!pending) {
+      pending = (async () => {
+        const raw = await readFile(full);
+        const compressed = await gzipAsync(raw, { level: GZIP_LEVEL });
+        const entry: StaticCacheEntry = {
+          raw,
+          gzip: compressed,
+          etag: `"${createHash('sha256').update(raw).digest('hex').slice(0, ETAG_HEX_LEN)}"`,
+          mime: MIME_BY_EXT.get(ext) ?? 'application/octet-stream',
+          mtimeMs: st.mtimeMs,
+          immutable: HASHED_ASSET_RE.test(rel)
+        };
+        staticAssetCache.set(full, entry);
+        return entry;
+      })().finally(() => {
+        staticAssetInFlight.delete(full);
+      });
+      staticAssetInFlight.set(full, pending);
+    }
+    cached = await pending;
   }
   const cacheControl = cached.immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
   sendCachedBuffer(req, res, cached, cached.mime, cacheControl);
@@ -328,22 +296,44 @@ const API_GET_ROUTES = new Map<string, (state: BridgeState, url: URL, s: Setting
   ['/api/switches', (state) => state.getSwitchesPayload()],
   ['/api/wifi', (state) => state.getWifiPayload()],
   ['/api/nvr', (state) => state.getNvrPayload()],
-  ['/api/topology', (state) => state.getTopologyPayload()],
-  [
-    '/api/history',
-    (state, url) =>
-      formatHistoryJson(state, clampHours(url, state.getEffectiveRuntimeSettings().retentionDays))
-  ]
+  ['/api/topology', (state) => state.getTopologyPayload()]
 ]);
 
-function handleApiRequest(
+async function serveHistoryResponse(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState,
+  historyExecutor: HistoryExecutor,
+  url: URL,
+  extraHeaders: OutgoingHttpHeaders = {}
+): Promise<void> {
+  try {
+    const hours = clampHours(url, state.getEffectiveRuntimeSettings().retentionDays);
+    const entry = await historyExecutor.getOrBuild(
+      state.historyVersion,
+      state.buildHistorySnapshotInput(hours)
+    );
+    sendCachedBuffer(req, res, entry, 'application/json; charset=utf-8', 'no-store', extraHeaders);
+  } catch (err) {
+    const status = err instanceof HistoryExecutorError ? err.status : HTTP_SERVICE_UNAVAILABLE;
+    sendJson(
+      res,
+      status,
+      { detail: err instanceof Error ? err.message : 'History service unavailable' },
+      extraHeaders
+    );
+  }
+}
+
+async function handleApiRequest(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
   method: string,
   settings: Settings,
-  state: BridgeState
-): void {
+  state: BridgeState,
+  historyExecutor: HistoryExecutor
+): Promise<void> {
   const headerVal = req.headers['x-api-key'];
   const provided = Array.isArray(headerVal) ? headerVal[0] : headerVal;
   if (!verifyApiKey(provided, settings.apiKey)) {
@@ -358,18 +348,18 @@ function handleApiRequest(
     sendCachedBuffer(
       req,
       res,
-      { raw: state.topologyJson, gzip: state.topologyGzip, etag: state.topologyEtag },
+      {
+        raw: state.topologyJson,
+        gzip: state.topologyGzipEtag === state.topologyEtag ? state.topologyGzip : null,
+        etag: state.topologyEtag
+      },
       'application/json; charset=utf-8',
       'no-store'
     );
     return;
   }
   if (url.pathname === '/api/history') {
-    const entry = getOrBuildHistoryEntry(
-      state,
-      clampHours(url, state.getEffectiveRuntimeSettings().retentionDays)
-    );
-    sendCachedBuffer(req, res, entry, 'application/json; charset=utf-8', 'no-store');
+    await serveHistoryResponse(req, res, state, historyExecutor, url);
     return;
   }
   const handler = API_GET_ROUTES.get(url.pathname);
@@ -380,7 +370,11 @@ function handleApiRequest(
   sendJson(res, HTTP_OK, handler(state, url, settings));
 }
 
-function serveTopologyHtml(req: IncomingMessage, res: ServerResponse, state: BridgeState): void {
+async function serveTopologyHtml(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
   const indexPath = join(DIST_UI_DIR, 'index.html');
   const st = statSync(indexPath, { throwIfNoEntry: false });
   if (!st?.isFile()) {
@@ -392,16 +386,20 @@ function serveTopologyHtml(req: IncomingMessage, res: ServerResponse, state: Bri
   const eff = state.getEffectiveRuntimeSettings();
   const key = `${String(eff.topologyUiRefresh)}:${eff.siteName}`;
   if (!cachedHtml || cachedHtml.mtimeMs !== st.mtimeMs || cachedHtml.key !== key) {
-    const html = readFileSync(indexPath, 'utf8')
-      .replaceAll('__REFRESH_SECONDS__', String(eff.topologyUiRefresh))
-      .replaceAll('__SITE_NAME__', escapeHtmlAttr(eff.siteName));
-    const raw = Buffer.from(html, 'utf8');
-    cachedHtml = {
-      raw,
-      gzip: gzipSync(raw, { level: GZIP_LEVEL }),
-      mtimeMs: st.mtimeMs,
-      key
-    };
+    htmlInFlight ??= (async () => {
+      const template = await readFile(indexPath, 'utf8');
+      const html = template
+        .replaceAll('__REFRESH_SECONDS__', String(eff.topologyUiRefresh))
+        .replaceAll('__SITE_NAME__', escapeHtmlAttr(eff.siteName));
+      const raw = Buffer.from(html, 'utf8');
+      const compressed = await gzipAsync(raw, { level: GZIP_LEVEL });
+      const entry = { raw, gzip: compressed, mtimeMs: st.mtimeMs, key };
+      cachedHtml = entry;
+      return entry;
+    })().finally(() => {
+      htmlInFlight = null;
+    });
+    cachedHtml = await htmlInFlight;
   }
   const useGzip = acceptsGzip(req);
   const body = useGzip ? cachedHtml.gzip : cachedHtml.raw;
@@ -415,63 +413,40 @@ function serveTopologyHtml(req: IncomingMessage, res: ServerResponse, state: Bri
   res.end(body);
 }
 
-function readTopologyPrefs(state: BridgeState): {
-  expand_all_hosts: boolean;
-  show_status_ear: boolean;
-} {
-  const rawExpand = state.db.getMeta('ui_expand_all_hosts', '0') ?? '0';
-  const rawEar = state.db.getMeta('ui_show_status_ear', '1') ?? '1';
-  return {
-    expand_all_hosts: ['1', 'true', 'yes'].includes(rawExpand.trim().toLowerCase()),
-    show_status_ear: !['0', 'false', 'no'].includes(rawEar.trim().toLowerCase())
-  };
-}
-
-async function handleTopologyPrefs(
-  req: IncomingMessage,
-  res: ServerResponse,
-  method: string,
-  state: BridgeState
-): Promise<void> {
-  if (method === 'PUT') {
-    const body = await readJsonBody(req);
-    if (typeof body.expand_all_hosts === 'boolean') {
-      state.db.setMeta('ui_expand_all_hosts', body.expand_all_hosts ? '1' : '0');
-    }
-    if (typeof body.show_status_ear === 'boolean') {
-      state.db.setMeta('ui_show_status_ear', body.show_status_ear ? '1' : '0');
-    }
-  }
-  sendJson(res, HTTP_OK, readTopologyPrefs(state));
-}
-
 async function handleTopologySettings(
   req: IncomingMessage,
   res: ServerResponse,
   method: string,
-  state: BridgeState
+  state: BridgeState,
+  extraHeaders: OutgoingHttpHeaders = {}
 ): Promise<void> {
   if (method === 'GET') {
-    sendJson(res, HTTP_OK, state.getSettingsPayload());
+    sendJson(res, HTTP_OK, state.getSettingsPayload(), extraHeaders);
     return;
   }
   let raw: unknown;
   try {
     raw = await readRawJsonBody(req);
   } catch (err) {
-    sendJson(res, HTTP_BAD_REQUEST, {
-      detail: err instanceof Error ? err.message : 'Invalid JSON body'
-    });
+    sendJson(
+      res,
+      HTTP_BAD_REQUEST,
+      { detail: err instanceof Error ? err.message : 'Invalid JSON body' },
+      extraHeaders
+    );
     return;
   }
   try {
     const patch = validateSettingsUpdatePatch(raw);
     const updated = state.applySettingsPatch(patch);
-    sendJson(res, HTTP_OK, updated);
+    sendJson(res, HTTP_OK, updated, extraHeaders);
   } catch (err) {
-    sendJson(res, HTTP_BAD_REQUEST, {
-      detail: err instanceof Error ? err.message : 'Invalid settings payload'
-    });
+    sendJson(
+      res,
+      HTTP_BAD_REQUEST,
+      { detail: err instanceof Error ? err.message : 'Invalid settings payload' },
+      extraHeaders
+    );
   }
 }
 
@@ -525,13 +500,87 @@ async function dispatchTopologyNodeMutation(
   return false;
 }
 
+async function handleAuthRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  method: string,
+  auth: AuthService,
+  remoteIp: string
+): Promise<boolean> {
+  if (pathname === '/topology/auth/session' && method === 'GET') {
+    const resolved = auth.resolveSession(req.headers.cookie);
+    sendJson(res, HTTP_OK, auth.toSessionPayload(resolved), withRenewedCookie(auth, req, resolved));
+    return true;
+  }
+  if (pathname === '/topology/auth/login' && method === 'POST') {
+    if (!passesJsonCsrfGates(req, res)) return true;
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendJson(res, HTTP_BAD_REQUEST, { detail: 'Invalid JSON body' });
+      return true;
+    }
+    const username = typeof body.username === 'string' ? body.username : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (
+      username.trim().length === 0 ||
+      username.length > MAX_AUTH_USERNAME_LEN ||
+      password.length === 0 ||
+      password.length > MAX_AUTH_PASSWORD_LEN
+    ) {
+      sendJson(res, HTTP_BAD_REQUEST, {
+        detail: 'Expected { username: string, password: string }'
+      });
+      return true;
+    }
+    const result = await auth.authenticate(username, password, remoteIp);
+    if (result.status !== 'ok') {
+      if (result.status === 'rate_limited') {
+        sendJson(
+          res,
+          HTTP_TOO_MANY_REQUESTS,
+          { detail: 'Demasiados intentos fallidos', retry_after_sec: result.retryAfterSec },
+          { 'Retry-After': String(result.retryAfterSec) }
+        );
+        return true;
+      }
+      sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Usuario o contraseña incorrectos' });
+      return true;
+    }
+    sendJson(
+      res,
+      HTTP_OK,
+      auth.toSessionPayload({
+        session: result.session,
+        rawToken: result.rawToken,
+        shouldRenewCookie: false
+      }),
+      { 'Set-Cookie': auth.buildSessionCookie(result.rawToken, req) }
+    );
+    return true;
+  }
+  if (pathname === '/topology/auth/logout' && method === 'POST') {
+    if (!passesJsonCsrfGates(req, res)) return true;
+    auth.logout(req.headers.cookie);
+    sendJson(res, HTTP_OK, auth.toSessionPayload(null), {
+      'Set-Cookie': auth.buildClearCookie(req)
+    });
+    return true;
+  }
+  return false;
+}
+
 async function handleTopologyRequest(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
   method: string,
   settings: Settings,
-  state: BridgeState
+  state: BridgeState,
+  auth: AuthService,
+  historyExecutor: HistoryExecutor
 ): Promise<void> {
   const remoteIp = req.socket.remoteAddress ?? '';
   if (!isIpAllowed(remoteIp, settings.allowedCidrs)) {
@@ -540,14 +589,35 @@ async function handleTopologyRequest(
   }
   const { pathname } = url;
   if (pathname === '/topology' && method === 'GET') {
-    serveTopologyHtml(req, res, state);
+    await serveTopologyHtml(req, res, state);
+    return;
+  }
+  if (await handleAuthRoute(req, res, pathname, method, auth, remoteIp)) {
+    return;
+  }
+  const resolved = auth.resolveSession(req.headers.cookie);
+  const role = resolved?.session.role ?? (auth.publicViewerEnabled ? 'viewer' : null);
+  if (role === null) {
+    sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Authentication required' });
+    return;
+  }
+  if (resolved?.shouldRenewCookie) {
+    res.setHeader('Set-Cookie', auth.buildSessionCookie(resolved.rawToken, req));
+  }
+  const isMutating = method === 'POST' || method === 'PUT' || method === 'DELETE';
+  if (isMutating && role !== 'admin') {
+    sendJson(res, HTTP_FORBIDDEN, { detail: 'Admin role required' });
     return;
   }
   if (pathname === '/topology/data' && method === 'GET') {
     sendCachedBuffer(
       req,
       res,
-      { raw: state.topologyJson, gzip: state.topologyGzip, etag: state.topologyEtag },
+      {
+        raw: state.topologyJson,
+        gzip: state.topologyGzipEtag === state.topologyEtag ? state.topologyGzip : null,
+        etag: state.topologyEtag
+      },
       'application/json; charset=utf-8',
       'no-store'
     );
@@ -563,10 +633,6 @@ async function handleTopologyRequest(
     );
     return;
   }
-  if (pathname === '/topology/prefs' && (method === 'GET' || method === 'PUT')) {
-    await handleTopologyPrefs(req, res, method, state);
-    return;
-  }
   if (pathname === '/topology/settings' && (method === 'GET' || method === 'PUT')) {
     await handleTopologySettings(req, res, method, state);
     return;
@@ -575,11 +641,7 @@ async function handleTopologyRequest(
     return;
   }
   if (pathname === '/topology/history' && method === 'GET') {
-    const entry = getOrBuildHistoryEntry(
-      state,
-      clampHours(url, state.getEffectiveRuntimeSettings().retentionDays)
-    );
-    sendCachedBuffer(req, res, entry, 'application/json; charset=utf-8', 'no-store');
+    await serveHistoryResponse(req, res, state, historyExecutor, url);
     return;
   }
   sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
@@ -744,7 +806,7 @@ async function handleSetNodeHypervisor(
   sendNodeMutationResult(res, () => state.setNodeHypervisor(parsed.validId, hv, notes));
 }
 
-function passesWolCsrfGates(req: IncomingMessage, res: ServerResponse): boolean {
+function passesJsonCsrfGates(req: IncomingMessage, res: ServerResponse): boolean {
   const secFetchSite = req.headers['sec-fetch-site'];
   const rawSite = Array.isArray(secFetchSite) ? secFetchSite[0] : secFetchSite;
   if (rawSite?.toLowerCase() === 'cross-site') {
@@ -778,7 +840,7 @@ async function handleSetNodeWolEnabled(
   res: ServerResponse,
   state: BridgeState
 ): Promise<void> {
-  if (!passesWolCsrfGates(req, res)) return;
+  if (!passesJsonCsrfGates(req, res)) return;
   const parsed = await readValidatedNodeBody(req, res);
   if (!parsed) return;
   if (typeof parsed.body.wol_enabled !== 'boolean') {
@@ -801,7 +863,7 @@ async function handleSendNodeWol(
   res: ServerResponse,
   state: BridgeState
 ): Promise<void> {
-  if (!passesWolCsrfGates(req, res)) return;
+  if (!passesJsonCsrfGates(req, res)) return;
   const parsed = await readValidatedNodeBody(req, res);
   if (!parsed) return;
   try {
@@ -862,7 +924,9 @@ async function dispatchRequest(
   req: IncomingMessage,
   res: ServerResponse,
   settings: Settings,
-  state: BridgeState
+  state: BridgeState,
+  auth: AuthService,
+  historyExecutor: HistoryExecutor
 ): Promise<void> {
   const method = req.method ?? 'GET';
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
@@ -894,22 +958,32 @@ async function dispatchRequest(
     return;
   }
   if (pathname.startsWith('/api/')) {
-    handleApiRequest(req, res, url, method, settings, state);
+    await handleApiRequest(req, res, url, method, settings, state, historyExecutor);
     return;
   }
   if (pathname.startsWith('/topology')) {
-    await handleTopologyRequest(req, res, url, method, settings, state);
+    await handleTopologyRequest(req, res, url, method, settings, state, auth, historyExecutor);
     return;
   }
-  if (pathname.startsWith('/assets/') && method === 'GET' && serveStaticAsset(req, pathname, res)) {
+  if (
+    pathname.startsWith('/assets/') &&
+    method === 'GET' &&
+    (await serveStaticAsset(req, pathname, res))
+  ) {
     return;
   }
   sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
 }
 
-export function createAppServer(settings: Settings, state: BridgeState): Server {
+export function createAppServer(
+  settings: Settings,
+  state: BridgeState,
+  deps?: AppServerDeps
+): Server {
+  const auth = deps?.auth ?? new AuthService(settings, state.db);
+  const historyExecutor = deps?.historyExecutor ?? createInlineHistoryExecutor(state.db);
   return createServer((req, res) => {
-    void dispatchRequest(req, res, settings, state).catch((err: unknown) => {
+    void dispatchRequest(req, res, settings, state, auth, historyExecutor).catch((err: unknown) => {
       console.error('[http] Unhandled request error:', err);
       if (!res.headersSent) {
         sendJson(res, HTTP_INTERNAL_ERROR, { detail: 'Internal error' });
@@ -926,19 +1000,29 @@ export async function startServer(): Promise<void> {
   const state = new BridgeState(settings, db, snmp, tplink);
 
   db.open();
+  const auth = new AuthService(settings, db);
+  const historyExecutor = new WorkerHistoryExecutor(settings.dbPath);
   snmp.setup();
   state.start();
 
-  const server = createAppServer(settings, state);
-  const shutdown = (): void => {
+  const server = createAppServer(settings, state, { auth, historyExecutor });
+  let shuttingDown = false;
+  const shutdown = async (): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     state.stop();
-    void tplink.shutdown();
+    await state.waitForPendingCleanup();
+    await historyExecutor.close();
+    await tplink.shutdown();
     snmp.cleanup();
     db.close();
     server.close();
   };
-  process.once('SIGTERM', shutdown);
-  process.once('SIGINT', shutdown);
+  const onSignal = (): void => {
+    void shutdown();
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
 
   await new Promise<void>((resolveListen) => {
     server.listen(settings.port, settings.bindHost, resolveListen);

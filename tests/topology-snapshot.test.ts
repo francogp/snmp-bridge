@@ -13,6 +13,7 @@ import type { SimpleQueueRestEntry } from '../src/server/routerQueues.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
 import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from '../src/server/topologySnapshot.ts';
 import type { TopologyPayload } from '../src/shared/types.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const openDbs: MetricsDB[] = [];
 afterEach(() => {
@@ -278,6 +279,7 @@ describe('topologySnapshot serialization and validation', () => {
   it('skips clean flushSnapshot calls and restores ipToDevId and initialDiscoveryDone on load', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-snap-poller-'));
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-snapshot-unit-tests-123456',
       DB_PATH: join(dir, 'metrics.db'),

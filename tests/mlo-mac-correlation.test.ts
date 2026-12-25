@@ -10,6 +10,7 @@ import { macLaaKey } from '../src/shared/mac.ts';
 import type { MeshClient, TopologyNode } from '../src/shared/types.ts';
 import { buildNodeFields } from '../src/ui/detailFields.ts';
 import { renderTopologyLink } from '../src/ui/rendererLinks.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 describe('macLaaKey', () => {
   it('maps Poco F8 Ultra primary and MLO LAA sibling to the same /40 base key', () => {
@@ -113,6 +114,7 @@ describe('TP-Link MLO parsing & ghost linked_macs preservation', () => {
 describe('buildTopologyPayload generic MLO/LAA correlation', () => {
   it('suppresses IP-less LAA FDB sibling and explicit RouterOS mld-link-addresses, keeping IP-bearing LAA MACs', () => {
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'Homelab',
       BRIDGE_API_KEY: 'test-key-for-mlo-correlation-123456',
       LAN_CIDRS: '192.168.88.0/24',

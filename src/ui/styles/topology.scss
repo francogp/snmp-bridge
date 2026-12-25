@@ -1,3 +1,5 @@
+@use 'login';
+
 .sb-topo-root {
   --sb-bg: #0b0c0e;
   --sb-panel: #0f1011;
@@ -72,6 +74,10 @@
   --sb-scrollbar-track: #1f1f24;
   --sb-shadow-tooltip: 0 8px 24px rgb(0 0 0 / 45%);
   --sb-shadow-detail: -8px 0 24px rgb(0 0 0 / 35%);
+  --sb-login-input-bg: #141518;
+  --sb-login-input-border: #2e3138;
+  --sb-login-grid: rgb(255 255 255 / 3%);
+  --sb-login-shadow: 0 24px 64px rgb(0 0 0 / 50%);
 
   position: relative;
   display: flex;
@@ -113,6 +119,10 @@
     --sb-wol-text: #164e63;
     --sb-wol-bg: rgb(8 145 178 / 12%);
     --sb-wol-border: rgb(8 145 178 / 45%);
+    --sb-login-input-bg: #fff;
+    --sb-login-input-border: #d4d4d8;
+    --sb-login-grid: rgb(0 0 0 / 4%);
+    --sb-login-shadow: 0 24px 64px rgb(0 0 0 / 10%);
 
     color-scheme: light;
   }

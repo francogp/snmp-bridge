@@ -10,6 +10,7 @@ import { MetricsDB } from '../src/server/db.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import type { TplinkClientLike } from '../src/server/pollerUtils.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 import { makeMac, makeManagedDevice, resolvePbtConfig } from './helpers/topologyArbitraries.ts';
 
 const tempDirs: string[] = [];
@@ -147,12 +148,12 @@ function stepAndAssert(model: MbtModel, real: MbtReal): void {
   }
 }
 
-class ToggleHostCmd implements fc.Command<MbtModel, MbtReal> {
+class ToggleHostCmd implements fc.AsyncCommand<MbtModel, MbtReal> {
   public constructor(readonly present: boolean) {}
   public check(): boolean {
     return true;
   }
-  public run(model: MbtModel, real: MbtReal): void {
+  public async run(model: MbtModel, real: MbtReal): Promise<void> {
     model.clock += 60;
     model.hostPresent = this.present;
     stepAndAssert(model, real);
@@ -162,7 +163,7 @@ class ToggleHostCmd implements fc.Command<MbtModel, MbtReal> {
   }
 }
 
-class SetSwitchStateCmd implements fc.Command<MbtModel, MbtReal> {
+class SetSwitchStateCmd implements fc.AsyncCommand<MbtModel, MbtReal> {
   public constructor(
     readonly sw: ParentChoice,
     readonly present: boolean,
@@ -171,7 +172,7 @@ class SetSwitchStateCmd implements fc.Command<MbtModel, MbtReal> {
   public check(): boolean {
     return true;
   }
-  public run(model: MbtModel, real: MbtReal): void {
+  public async run(model: MbtModel, real: MbtReal): Promise<void> {
     model.clock += 60;
     if (this.sw === 'sw1') {
       model.sw1Present = this.present;
@@ -187,12 +188,12 @@ class SetSwitchStateCmd implements fc.Command<MbtModel, MbtReal> {
   }
 }
 
-class MoveHostParentCmd implements fc.Command<MbtModel, MbtReal> {
+class MoveHostParentCmd implements fc.AsyncCommand<MbtModel, MbtReal> {
   public constructor(readonly parent: ParentChoice) {}
   public check(model: Readonly<MbtModel>): boolean {
     return model.hostParent !== this.parent;
   }
-  public run(model: MbtModel, real: MbtReal): void {
+  public async run(model: MbtModel, real: MbtReal): Promise<void> {
     model.clock += 60;
     model.hostParent = this.parent;
     stepAndAssert(model, real);
@@ -202,7 +203,7 @@ class MoveHostParentCmd implements fc.Command<MbtModel, MbtReal> {
   }
 }
 
-class SetNodeStateCmd implements fc.Command<MbtModel, MbtReal> {
+class SetNodeStateCmd implements fc.AsyncCommand<MbtModel, MbtReal> {
   public constructor(
     readonly saved: boolean,
     readonly alertMode: 'normal' | 'critical' | 'ignored'
@@ -213,7 +214,7 @@ class SetNodeStateCmd implements fc.Command<MbtModel, MbtReal> {
       model.hostPresent || model.hostSaved !== this.saved || model.hostAlertMode !== this.alertMode
     );
   }
-  public run(model: MbtModel, real: MbtReal): void {
+  public async run(model: MbtModel, real: MbtReal): Promise<void> {
     model.clock += 60;
     const isPresent = real.state.topologyPayload.nodes.some((n) => n.id === HOST_A_ID);
     const hasOverride = real.state.nodeOverrides.has(HOST_A_ID);
@@ -235,12 +236,12 @@ class SetNodeStateCmd implements fc.Command<MbtModel, MbtReal> {
   }
 }
 
-class AdvanceTimeCmd implements fc.Command<MbtModel, MbtReal> {
+class AdvanceTimeCmd implements fc.AsyncCommand<MbtModel, MbtReal> {
   public constructor(readonly deltaSec: number) {}
   public check(): boolean {
     return true;
   }
-  public run(model: MbtModel, real: MbtReal): void {
+  public async run(model: MbtModel, real: MbtReal): Promise<void> {
     model.clock += this.deltaSec;
     stepAndAssert(model, real);
   }
@@ -249,12 +250,12 @@ class AdvanceTimeCmd implements fc.Command<MbtModel, MbtReal> {
   }
 }
 
-class RunDailyCleanupCmd implements fc.Command<MbtModel, MbtReal> {
+class RunDailyCleanupCmd implements fc.AsyncCommand<MbtModel, MbtReal> {
   public check(): boolean {
     return true;
   }
-  public run(model: MbtModel, real: MbtReal): void {
-    real.state.runDailyCleanup(model.clock);
+  public async run(model: MbtModel, real: MbtReal): Promise<void> {
+    await real.state.runDailyCleanup(model.clock);
     const cutoff = model.clock - RETENTION_SEC;
     for (const [id, entry] of real.db.getOfflineNodes()) {
       const ov = real.state.nodeOverrides.get(id);
@@ -270,11 +271,11 @@ class RunDailyCleanupCmd implements fc.Command<MbtModel, MbtReal> {
   }
 }
 
-class SimulateRestartCmd implements fc.Command<MbtModel, MbtReal> {
+class SimulateRestartCmd implements fc.AsyncCommand<MbtModel, MbtReal> {
   public check(): boolean {
     return true;
   }
-  public run(model: MbtModel, real: MbtReal): void {
+  public async run(model: MbtModel, real: MbtReal): Promise<void> {
     model.clock += 60;
     real.state = new BridgeState(real.settings, real.db, real.fakeSnmp, real.fakeTplink);
     real.state.setLocalArpReader(() => []);
@@ -291,7 +292,7 @@ const STATEFUL_TEST_TIMEOUT_MS = 30_000;
 describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => {
   it(
     'maintains offline, anti-cascade, critical, ignore_alerts, cleanup, and restart invariants',
-    () => {
+    async () => {
       const pbtCfg = resolvePbtConfig(100);
       const allCommands = [
         fc.boolean().map((p) => new ToggleHostCmd(p)),
@@ -315,8 +316,8 @@ describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => 
         fc.constant(new SimulateRestartCmd())
       ];
 
-      fc.assert(
-        fc.property(fc.commands(allCommands, { maxCommands: 20 }), (cmds) => {
+      await fc.assert(
+        fc.asyncProperty(fc.commands(allCommands, { maxCommands: 20 }), async (cmds) => {
           const dir = mkdtempSync(join(tmpdir(), 'topo-mbt-'));
           tempDirs.push(dir);
           const dbPath = join(dir, 'metrics.db');
@@ -324,6 +325,7 @@ describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => 
           db.open();
           openDbs.push(db);
           const settings = loadSettings({
+            ...TEST_AUTH_ENV,
             BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
             BRIDGE_DB_PATH: dbPath,
             ROUTER_ENABLED: 'true',
@@ -366,7 +368,7 @@ describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => 
           };
           const real: MbtReal = { settings, db, state, fakeSnmp, fakeTplink };
           stepAndAssert(model, real);
-          fc.modelRun(() => ({ model, real }), cmds);
+          await fc.asyncModelRun(() => ({ model, real }), cmds);
         }),
         pbtCfg
       );

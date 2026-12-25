@@ -10,6 +10,7 @@ import { createClientDispatcher } from '../src/server/httpClient.ts';
 import { createAppServer, verifyApiKey } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
+import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 
@@ -38,6 +39,7 @@ describe('server/security', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb_http_'));
     tempDirs.push(dir);
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-token-value-1234567890abcdef',
       DB_PATH: join(dir, 'metrics.db'),
       ROUTER_ENABLED: 'false',
@@ -72,44 +74,25 @@ describe('server/security', () => {
       });
       expect(auth.status).toBe(200);
 
-      const prefsGet1 = await fetch(`${base}/topology/prefs`);
-      expect(prefsGet1.status).toBe(200);
-      expect(prefsGet1.headers.get('cross-origin-opener-policy')).toBe('same-origin');
-      expect(prefsGet1.headers.get('permissions-policy')).toContain('camera=()');
-      expect(prefsGet1.headers.get('content-security-policy')).toContain(
+      const adminCookie = await loginTestAdmin(base);
+      const dataGet = await fetch(`${base}/topology/data`, {
+        headers: { cookie: adminCookie }
+      });
+      expect(dataGet.status).toBe(200);
+      expect(dataGet.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(dataGet.headers.get('permissions-policy')).toContain('camera=()');
+      expect(dataGet.headers.get('content-security-policy')).toContain(
         "require-trusted-types-for 'script'"
       );
-      expect(prefsGet1.headers.get('content-security-policy')).toContain(
+      expect(dataGet.headers.get('content-security-policy')).toContain(
         "frame-ancestors 'self' http://127.0.0.1:8080"
       );
-      await expect(prefsGet1.json()).resolves.toEqual({
-        expand_all_hosts: false,
-        show_status_ear: true
-      });
 
-      const prefsPut = await fetch(`${base}/topology/prefs`, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ expand_all_hosts: true })
+      // Legacy /topology/prefs endpoint has been removed (preferences live in localStorage)
+      const prefsGone = await fetch(`${base}/topology/prefs`, {
+        headers: { cookie: adminCookie }
       });
-      expect(prefsPut.status).toBe(200);
-      await expect(prefsPut.json()).resolves.toEqual({
-        expand_all_hosts: true,
-        show_status_ear: true
-      });
-      expect(db.getMeta('ui_expand_all_hosts')).toBe('1');
-
-      const prefsPutEar = await fetch(`${base}/topology/prefs`, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ show_status_ear: false })
-      });
-      expect(prefsPutEar.status).toBe(200);
-      await expect(prefsPutEar.json()).resolves.toEqual({
-        expand_all_hosts: true,
-        show_status_ear: false
-      });
-      expect(db.getMeta('ui_show_status_ear')).toBe('0');
+      expect(prefsGone.status).toBe(404);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();

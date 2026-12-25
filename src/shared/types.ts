@@ -391,11 +391,6 @@ export interface TopologyPayload {
   readonly generated_at?: number;
 }
 
-export interface TopologyPrefs {
-  readonly expand_all_hosts: boolean;
-  readonly show_status_ear?: boolean;
-}
-
 export interface HistoryPoint {
   readonly ts: number;
   readonly cpu_pct_avg?: number | null;
@@ -408,6 +403,8 @@ export interface HistoryPoint {
 }
 
 export interface HistoryPayload {
+  readonly hours?: number;
+  readonly bucket_seconds?: number;
   readonly router?: readonly HistoryPoint[];
   readonly devices?: Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>;
   readonly wans?: Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>;

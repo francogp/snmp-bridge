@@ -22,6 +22,7 @@ import { BridgeState } from '../src/server/poller.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
 import { aesEncryptBase64, TplinkRouterSGClient } from '../src/server/tplinkProtocol.ts';
+import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const servers: Server[] = [];
 const tempDirs: string[] = [];
@@ -75,6 +76,7 @@ describe('server/dhcpClient collectDhcpLeases', () => {
       );
     });
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',
@@ -100,6 +102,7 @@ describe('server/dhcpClient collectDhcpLeases', () => {
 
   it('parses multiple ROUTER_REST_URL targets with optional per-router credentials', () => {
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',
@@ -137,6 +140,7 @@ describe('server/dhcpClient collectDhcpLeases', () => {
   it('fails loudly on invalid ROUTER_REST_URL or invalid ROUTER_REST_CREDENTIALS JSON', () => {
     expect(() =>
       loadSettings({
+        ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         ROUTER_ENABLED: 'false',
         SWITCH_ENABLED: 'false',
@@ -149,6 +153,7 @@ describe('server/dhcpClient collectDhcpLeases', () => {
 
     expect(() =>
       loadSettings({
+        ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         ROUTER_ENABLED: 'false',
         SWITCH_ENABLED: 'false',
@@ -160,6 +165,7 @@ describe('server/dhcpClient collectDhcpLeases', () => {
 
     expect(() =>
       loadSettings({
+        ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         ROUTER_ENABLED: 'false',
         SWITCH_ENABLED: 'false',
@@ -218,6 +224,7 @@ describe('server/nvrClient collectNvr', () => {
       }
     });
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',
@@ -339,6 +346,7 @@ describe('server/tplinkProtocol + tplinkClient mock RSA/AES server', () => {
     });
 
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',
@@ -371,6 +379,7 @@ describe('server/main topology HTML, assets, refresh, and CIDR', () => {
     tempDirs.push(dir);
     const dbPath = join(dir, 'metrics.db');
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: dbPath,
       ROUTER_ENABLED: 'false',
@@ -398,13 +407,18 @@ describe('server/main topology HTML, assets, refresh, and CIDR', () => {
     expect(htmlRes.status).toBe(200);
     await expect(htmlRes.text()).resolves.toContain('sb-topo-root'.length > 0 ? '<div' : '');
 
-    const refreshRes = await fetch(`${base}/topology/refresh`, { method: 'POST' });
+    const adminCookie = await loginTestAdmin(base);
+    const refreshRes = await fetch(`${base}/topology/refresh`, {
+      method: 'POST',
+      headers: { cookie: adminCookie }
+    });
     expect(refreshRes.status).toBe(200);
     const traversalRes = await fetch(`${base}/assets/..%2F..%2Fpackage.json`);
     expect(traversalRes.status).toBe(404);
     db.close();
 
     const blockedSettings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: dbPath,
       ROUTER_ENABLED: 'false',

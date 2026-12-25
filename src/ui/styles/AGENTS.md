@@ -13,7 +13,8 @@ Frontend maintainers managing theme variables, spacing scale, typography, and re
 
 ## Key Files
 
-- [topology.scss](topology.scss) — Primary stylesheet for topology canvas, detail panel, history view, and tables.
+- [_login.scss](_login.scss) — Option B split-screen NOC login view styles (responsive `< 768px` and embed single-column collapse).
+- [topology.scss](topology.scss) — Primary stylesheet for topology canvas, detail panel, history view, and tables (`@use 'login'`).
 
 ## Work Guidance
 

@@ -1,7 +1,10 @@
 /**
  * Core polling orchestrator, multi-device tree inference, and topology builder.
  */
-import { gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
+
+const gzipAsync = promisify(gzip);
 
 import { canonicalEndpointId, isEligiblePhysicalMac } from '../shared/deviceIdentity.ts';
 import type { DeviceKind } from '../shared/deviceKinds.ts';
@@ -38,6 +41,7 @@ import {
   type WolResult
 } from '../shared/types.ts';
 import { isManagedInfraId, isNodeWolOnline } from '../shared/wol.ts';
+import type { HistoryFormatInput } from './historyQueries.ts';
 
 function isWirelessWifiBand(band: WifiBand | undefined): boolean {
   return band === '2.4G' || band === '5G' || band === '6G';
@@ -255,7 +259,9 @@ export class BridgeState {
   };
   public topologyEtag = '"init"';
   public topologyJson: Buffer = Buffer.from('{"nodes":[],"links":[]}', 'utf8');
-  public topologyGzip: Buffer = gzipSync(this.topologyJson, { level: GZIP_LEVEL });
+  public topologyGzip: Buffer | null = null;
+  public topologyGzipEtag = '';
+  private topologyGzipSeq = 0;
   public historyVersion = 0;
   private metricsInFlight: Promise<void> | null = null;
   private topoInFlight: Promise<void> | null = null;
@@ -263,6 +269,8 @@ export class BridgeState {
   private nvrInFlight: Promise<void> | null = null;
   private timers: NodeJS.Timeout[] = [];
   private cleanupTimer: NodeJS.Timeout | null = null;
+  private cleanupInFlight: Promise<void> | null = null;
+  private stopped = false;
   private snapshotTimer: NodeJS.Timeout | null = null;
   private thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS;
   private runtimeOverrides: RuntimeSettingsOverrides = {};
@@ -344,7 +352,21 @@ export class BridgeState {
       this.timers.push(nvrTimer);
     }
 
+    this.scheduleTopologyGzip(this.topologyJson, this.topologyEtag);
     this.rescheduleDailyCleanup();
+  }
+
+  private scheduleTopologyGzip(json: Buffer, etag: string): void {
+    const seq = ++this.topologyGzipSeq;
+    void gzipAsync(json, { level: GZIP_LEVEL })
+      .then((buf) => {
+        if (seq !== this.topologyGzipSeq || this.stopped) return;
+        this.topologyGzip = buf;
+        this.topologyGzipEtag = etag;
+      })
+      .catch((err: unknown) => {
+        console.warn('[poller] Async topology gzip failed:', err);
+      });
   }
 
   private rescheduleDailyCleanup(): void {
@@ -352,23 +374,31 @@ export class BridgeState {
       clearTimeout(this.cleanupTimer);
       this.cleanupTimer = null;
     }
+    if (this.stopped) return;
     const { dbCleanupHour } = this.getEffectiveRuntimeSettings();
     const delayMs = msUntilNextCleanupHour(Temporal.Now.instant().epochMilliseconds, dbCleanupHour);
     const timer = setTimeout(() => {
       this.cleanupTimer = null;
-      try {
-        this.runDailyCleanup();
-      } catch {
-        // Keep loop alive
-      } finally {
-        this.rescheduleDailyCleanup();
-      }
+      void this.runDailyCleanup()
+        .catch((err: unknown) => {
+          console.warn('[poller] Daily cleanup failed:', err);
+        })
+        .finally(() => {
+          if (!this.stopped) this.rescheduleDailyCleanup();
+        });
     }, delayMs);
     timer.unref();
     this.cleanupTimer = timer;
   }
 
+  public async waitForPendingCleanup(): Promise<void> {
+    if (this.cleanupInFlight) {
+      await this.cleanupInFlight;
+    }
+  }
+
   public stop(): void {
+    this.stopped = true;
     if (this.cleanupTimer !== null) {
       clearTimeout(this.cleanupTimer);
       this.cleanupTimer = null;
@@ -1696,10 +1726,23 @@ export class BridgeState {
     this.readLocalArp = reader;
   }
 
-  public runDailyCleanup(nowSec?: number): void {
+  public runDailyCleanup(nowSec?: number): Promise<void> {
+    if (this.stopped || this.cleanupInFlight !== null) {
+      return this.cleanupInFlight ?? Promise.resolve();
+    }
+    const job = this.executeDailyCleanup(nowSec).finally(() => {
+      this.cleanupInFlight = null;
+    });
+    this.cleanupInFlight = job;
+    return job;
+  }
+
+  private async executeDailyCleanup(nowSec?: number): Promise<void> {
     const eff = this.getEffectiveRuntimeSettings();
     const nowTs = nowSec ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
-    this.db.cleanupOld(nowTs, eff.retentionDays);
+    this.db.rollupRawToHourly(nowTs, eff.retentionDays);
+    await this.db.cleanupOldChunked(nowTs, eff.retentionDays, undefined, () => this.stopped);
+    if (this.stopped) return;
     this.db.pruneExpiredOfflineNodes(eff.offlineRetentionHours, nowTs);
     this.offlineNodes = this.db.getOfflineNodes();
     const protectedMacs = new Set<string>();
@@ -1720,7 +1763,36 @@ export class BridgeState {
         this.lastKnownBand.delete(id);
       }
     }
+    this.db.pruneExpiredAuthSessions(nowTs);
     this.historyVersion += 1;
+  }
+
+  public buildHistorySnapshotInput(
+    hours: number,
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
+  ): HistoryFormatInput {
+    const allLabels = this.getAllSwitchPortLabels();
+    const allSwitchPortLabels: Array<[string, Array<[string, string]>]> = [];
+    for (const [swId, map] of allLabels) {
+      allSwitchPortLabels.push([swId, [...map.entries()]]);
+    }
+    const nameIds = new Set<string>([...this.devices.keys(), ...this.nodeOverrides.keys()]);
+    const deviceDisplayNames: Array<[string, string]> = [];
+    for (const id of nameIds) {
+      deviceDisplayNames.push([id, this.getDeviceDisplayName(id)]);
+    }
+    return {
+      hours,
+      nowSec,
+      routerDevice: 'router',
+      switchDevice: 'switch',
+      switchName: this.switchLiveName ?? this.s.switchName,
+      wanIfaces: this.detectedWanIfaces(),
+      switchIds: this.getSwitchDeviceIds(),
+      switchPortLabels: [...this.getSwitchPortLabels().entries()],
+      allSwitchPortLabels,
+      deviceDisplayNames
+    };
   }
 
   public rebuildTopology(
@@ -1790,7 +1862,9 @@ export class BridgeState {
     this.topologyPayload = payload;
     this.topologyEtag = etag;
     this.topologyJson = json;
-    this.topologyGzip = gzipSync(json, { level: GZIP_LEVEL });
+    this.topologyGzip = null;
+    this.topologyGzipEtag = '';
+    this.scheduleTopologyGzip(json, etag);
     this.scheduleSnapshotSave();
   }
 
@@ -1905,9 +1979,12 @@ export class BridgeState {
       Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
     );
     const json = Buffer.from(JSON.stringify(restored.topology), 'utf8');
+    const etag = `"snap-${String(restored.savedAt)}"`;
     this.topologyJson = json;
-    this.topologyGzip = gzipSync(json, { level: GZIP_LEVEL });
-    this.topologyEtag = `"snap-${String(restored.savedAt)}"`;
+    this.topologyEtag = etag;
+    this.topologyGzip = null;
+    this.topologyGzipEtag = '';
+    this.scheduleTopologyGzip(json, etag);
     const linkByTarget = new Map<string, TopologyLink>();
     for (const l of restored.topology.links) linkByTarget.set(l.target, l);
     for (const n of restored.topology.nodes) {

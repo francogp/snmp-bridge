@@ -17,6 +17,7 @@ import { SnmpClient } from '../src/server/snmpClient.ts';
 import type { LldpNeighbor } from '../src/server/snmpTypes.ts';
 import { buildTopologyPayload, inferMultiDeviceTree } from '../src/server/topologyBuilder.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
+import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const servers: Server[] = [];
@@ -34,6 +35,7 @@ afterEach(async () => {
 
 function makeSettings(dbPath: string, overrides: Record<string, string> = {}) {
   return loadSettings({
+    ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     BRIDGE_DB_PATH: dbPath,
     ROUTER_ENABLED: 'false',
@@ -311,54 +313,58 @@ describe('server/main all endpoints', () => {
       (await fetch(`${base}/api/router`, { method: 'POST', headers: apiHeaders })).status
     ).toBe(405);
 
-    const dataRes = await fetch(`${base}/topology/data`);
+    const adminCookie = await loginTestAdmin(base);
+    const dataRes = await fetch(`${base}/topology/data`, { headers: { cookie: adminCookie } });
     expect(dataRes.status).toBe(200);
     const etag = dataRes.headers.get('ETag') ?? '';
     expect(etag.length).toBeGreaterThan(2);
-    const notMod = await fetch(`${base}/topology/data`, { headers: { 'If-None-Match': etag } });
+    const notMod = await fetch(`${base}/topology/data`, {
+      headers: { 'If-None-Match': etag, cookie: adminCookie }
+    });
     expect(notMod.status).toBe(304);
 
-    const putPrefs = await fetch(`${base}/topology/prefs`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ expand_all_hosts: true })
+    const prefsGone = await fetch(`${base}/topology/prefs`, {
+      headers: { cookie: adminCookie }
     });
-    expect(putPrefs.status).toBe(200);
-    const getPrefs = await fetch(`${base}/topology/prefs`);
-    await expect(getPrefs.json()).resolves.toEqual({
-      expand_all_hosts: true,
-      show_status_ear: true
-    });
+    expect(prefsGone.status).toBe(404);
 
-    expect((await fetch(`${base}/topology/history?hours=6`)).status).toBe(200);
-    expect((await fetch(`${base}/topology/unknown`)).status).toBe(404);
+    expect(
+      (await fetch(`${base}/topology/history?hours=6`, { headers: { cookie: adminCookie } })).status
+    ).toBe(200);
+    expect(
+      (await fetch(`${base}/topology/unknown`, { headers: { cookie: adminCookie } })).status
+    ).toBe(404);
     expect((await fetch(`${base}/unknown-root`)).status).toBe(404);
 
     // Node state API validation and persistence
     const badJson = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: '{bad'
     });
     expect(badJson.status).toBe(400);
 
     const badBody = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: '', saved: 'yes', alert_mode: 'invalid' })
     });
     expect(badBody.status).toBe(400);
 
     const badOrigin = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json', Origin: 'https://evil.example' },
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        Origin: 'https://evil.example'
+      },
       body: JSON.stringify({ id: 'host:aa:bb', saved: true, alert_mode: 'critical' })
     });
     expect(badOrigin.status).toBe(403);
 
     const unknownNode = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:does-not-exist', saved: true, alert_mode: 'critical' })
     });
     expect(unknownNode.status).toBe(404);
@@ -368,7 +374,7 @@ describe('server/main all endpoints', () => {
     db.upsertNodeOverride('host:aa:bb', 'Servidor Critico', 'server', 'rack A', 100);
     const setCrit = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', saved: true, alert_mode: 'critical' })
     });
     expect(setCrit.status).toBe(200);
@@ -474,28 +480,28 @@ describe('server/main all endpoints', () => {
 
     const badAliasType = await fetch(`${base}/topology/node-alias`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', alias: 123 })
     });
     expect(badAliasType.status).toBe(400);
 
     const badAliasCtrl = await fetch(`${base}/topology/node-alias`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', alias: '  bad\t' })
     });
     expect(badAliasCtrl.status).toBe(400);
 
     const unknownAlias = await fetch(`${base}/topology/node-alias`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:nope', alias: 'Nope' })
     });
     expect(unknownAlias.status).toBe(404);
 
     const saveAliasRes = await fetch(`${base}/topology/node-alias`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', alias: '  Alias Nuevo  ' })
     });
     expect(saveAliasRes.status).toBe(200);
@@ -568,14 +574,14 @@ describe('server/main all endpoints', () => {
     // node-state API: forbid ignored when unsaved, allow when saved
     const badIgnore = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', saved: false, alert_mode: 'ignored' })
     });
     expect(badIgnore.status).toBe(400);
 
     const setIgnore = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', saved: true, alert_mode: 'ignored' })
     });
     expect(setIgnore.status).toBe(200);
@@ -587,28 +593,28 @@ describe('server/main all endpoints', () => {
     // icon_kind API: validation, preservation of existing overrides (including node_kind), and null reset
     const badIconEmpty = await fetch(`${base}/topology/icon-kind`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', icon_kind: '' })
     });
     expect(badIconEmpty.status).toBe(400);
 
     const badIconUnknown = await fetch(`${base}/topology/icon-kind`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', icon_kind: 'toaster' })
     });
     expect(badIconUnknown.status).toBe(400);
 
     const missingNodeIcon = await fetch(`${base}/topology/icon-kind`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:does-not-exist', icon_kind: 'printer' })
     });
     expect(missingNodeIcon.status).toBe(404);
 
     const setIcon = await fetch(`${base}/topology/icon-kind`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', icon_kind: 'printer' })
     });
     expect(setIcon.status).toBe(200);
@@ -620,7 +626,7 @@ describe('server/main all endpoints', () => {
 
     const resetIcon = await fetch(`${base}/topology/icon-kind`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', icon_kind: null })
     });
     expect(resetIcon.status).toBe(200);

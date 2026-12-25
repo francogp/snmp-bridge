@@ -7,19 +7,40 @@ import { dirname } from 'node:path';
 import { Database } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 
+import type { AuthRole } from '../shared/auth.ts';
 import { canonicalEndpointId } from '../shared/deviceIdentity.ts';
 import { type DeviceKind, isDeviceKind } from '../shared/deviceKinds.ts';
 import { numOrNull } from '../shared/format.ts';
 import { normalizeMac } from '../shared/mac.ts';
-import { asText } from '../shared/normalize.ts';
+import { asText, hasControlChar } from '../shared/normalize.ts';
 import { type AlertMode, isAlertMode } from '../shared/types.ts';
+import {
+  type DbHistoryPayload,
+  type HistorySamplePort,
+  type HistorySampleRouter,
+  type HistorySampleWan,
+  queryHistory,
+  querySwitchPortHistoryAll,
+  RAW_RETENTION_DAYS,
+  SECONDS_PER_DAY,
+  SECONDS_PER_HOUR
+} from './historyQueries.ts';
 
-const SECONDS_PER_DAY = 86400;
-const SECONDS_PER_HOUR = 3600;
-const HISTORY_BUCKET_SECONDS = 300;
+export type { DbHistoryPayload, HistorySamplePort, HistorySampleRouter, HistorySampleWan };
+
 const BUSY_TIMEOUT_MS = 5000;
-export const SCHEMA_VERSION = 5;
+const DEFAULT_CLEANUP_CHUNK_SIZE = 5_000;
+export const SCHEMA_VERSION = 6;
 export const MAX_AUTO_ANCHOR_AGE_SEC = 7 * SECONDS_PER_DAY;
+
+export interface DbAuthSession {
+  readonly token_hash: string;
+  readonly username: string;
+  readonly role: AuthRole;
+  readonly cred_fingerprint: string;
+  readonly created_at: number;
+  readonly expires_at: number;
+}
 
 export interface DbPortAnchor {
   readonly mac: string;
@@ -45,11 +66,15 @@ export interface DbNodeIdentity {
 const DROP_ALL_TABLES_SQL = `
 DROP TABLE IF EXISTS router_samples;
 DROP TABLE IF EXISTS interface_samples;
+DROP TABLE IF EXISTS router_samples_hourly;
+DROP TABLE IF EXISTS device_samples_hourly;
+DROP TABLE IF EXISTS interface_samples_hourly;
 DROP TABLE IF EXISTS nvr_camera_state;
 DROP TABLE IF EXISTS device_samples;
 DROP TABLE IF EXISTS node_overrides;
 DROP TABLE IF EXISTS node_identities;
 DROP TABLE IF EXISTS port_anchors;
+DROP TABLE IF EXISTS auth_sessions;
 DROP TABLE IF EXISTS oui_cache;
 DROP TABLE IF EXISTS meta;
 DROP TABLE IF EXISTS offline_nodes;
@@ -200,16 +225,6 @@ export interface DbNodeOverride {
 const MAX_NODE_ID_LEN = 256;
 const MAX_NODE_ALIAS_RAW_LEN = 256;
 const MAX_NODE_ALIAS_LEN = 128;
-const ASCII_SPACE_CODE = 32;
-const ASCII_DEL_CODE = 127;
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < ASCII_SPACE_CODE || code === ASCII_DEL_CODE) return true;
-  }
-  return false;
-}
 
 export function normalizeNodeAlias(alias: string | null): string | null {
   if (alias === null) return null;
@@ -233,38 +248,6 @@ export function assertValidNodeId(nodeId: string): string {
     throw new Error('Invalid node_id');
   }
   return trimmed;
-}
-
-export interface HistorySampleRouter {
-  readonly ts: number;
-  readonly cpu_pct_avg: number | null;
-  readonly cpu_pct_max: number | null;
-  readonly mem_used_pct_avg: number | null;
-  readonly temp_c_avg: number | null;
-  readonly temp_c_max: number | null;
-}
-
-export interface HistorySampleWan {
-  readonly ts: number;
-  readonly rx_mbps_avg: number | null;
-  readonly tx_mbps_avg: number | null;
-  readonly rx_mbps_max: number | null;
-  readonly tx_mbps_max: number | null;
-}
-
-export interface HistorySamplePort {
-  readonly ts: number;
-  readonly rx_mbps_avg: number | null;
-  readonly tx_mbps_avg: number | null;
-}
-
-export interface DbHistoryPayload {
-  readonly bucket_seconds: number;
-  readonly hours: number;
-  readonly router: HistorySampleRouter[];
-  readonly wans: Map<string, HistorySampleWan[]>;
-  readonly devices: Map<string, HistorySampleRouter[]>;
-  readonly switch_ports: Map<string, HistorySamplePort[]>;
 }
 
 const SCHEMA_SQL = `
@@ -358,18 +341,46 @@ CREATE TABLE IF NOT EXISTS offline_nodes (
   last_online_ts INTEGER NOT NULL,
   offline_since_ts INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'viewer')),
+  cred_fingerprint TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS router_samples_hourly (
+  ts_hour INTEGER PRIMARY KEY,
+  cpu_pct_avg REAL,
+  cpu_pct_max REAL,
+  mem_used_pct_avg REAL,
+  temp_c_avg REAL,
+  temp_c_max REAL
+);
+CREATE TABLE IF NOT EXISTS device_samples_hourly (
+  ts_hour INTEGER NOT NULL,
+  device TEXT NOT NULL,
+  cpu_pct_avg REAL,
+  cpu_pct_max REAL,
+  mem_used_pct_avg REAL,
+  temp_c_avg REAL,
+  temp_c_max REAL,
+  PRIMARY KEY (device, ts_hour)
+);
+CREATE INDEX IF NOT EXISTS idx_dev_hourly_ts ON device_samples_hourly(ts_hour);
+CREATE TABLE IF NOT EXISTS interface_samples_hourly (
+  ts_hour INTEGER NOT NULL,
+  device TEXT NOT NULL,
+  if_name TEXT NOT NULL,
+  rx_mbps_avg REAL,
+  rx_mbps_max REAL,
+  tx_mbps_avg REAL,
+  tx_mbps_max REAL,
+  PRIMARY KEY (device, if_name, ts_hour)
+);
+CREATE INDEX IF NOT EXISTS idx_if_hourly_ts ON interface_samples_hourly(ts_hour);
 `;
-
-function mapRouterHistoryRow(r: Record<string, unknown>): HistorySampleRouter {
-  return {
-    ts: Number(r.bts ?? 0),
-    cpu_pct_avg: numOrNull(r.cpu_pct_avg),
-    cpu_pct_max: numOrNull(r.cpu_pct_max),
-    mem_used_pct_avg: numOrNull(r.mem_used_pct_avg),
-    temp_c_avg: numOrNull(r.temp_c_avg),
-    temp_c_max: numOrNull(r.temp_c_max)
-  };
-}
 
 function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
   if (typeof r.node_id !== 'string' || r.node_id.trim().length === 0) {
@@ -404,7 +415,6 @@ export class MetricsDB {
   private stmtWriteRouter: ReturnType<Database['prepare']> | null = null;
   private stmtWriteIf: ReturnType<Database['prepare']> | null = null;
   private stmtWriteDevice: ReturnType<Database['prepare']> | null = null;
-  private stmtWanByArity = new Map<number, ReturnType<Database['prepare']>>();
 
   public constructor(dbPath: string, retentionDays: number) {
     this.dbPath = dbPath;
@@ -457,7 +467,10 @@ export class MetricsDB {
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`
       ).run(String(SCHEMA_VERSION));
     };
-    if (hasExistingTables && (storedVersion === 2 || storedVersion === 3 || storedVersion === 4)) {
+    if (
+      hasExistingTables &&
+      (storedVersion === 2 || storedVersion === 3 || storedVersion === 4 || storedVersion === 5)
+    ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
     }
@@ -482,7 +495,7 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4,
+    storedVersion: 2 | 3 | 4 | 5,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -500,7 +513,13 @@ export class MetricsDB {
       if (storedVersion === 2 || storedVersion === 3) {
         this.migrateV3ToV4(db, tables);
       }
-      this.migrateV4ToV5(db, tables);
+      if (storedVersion < 5) {
+        this.migrateV4ToV5(db, tables);
+      }
+      db.prepare(
+        `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      ).run(String(SCHEMA_VERSION));
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -517,7 +536,6 @@ export class MetricsDB {
     this.stmtWriteRouter = null;
     this.stmtWriteIf = null;
     this.stmtWriteDevice = null;
-    this.stmtWanByArity.clear();
     if (this.conn) {
       this.conn.close();
       this.conn = null;
@@ -583,17 +601,170 @@ export class MetricsDB {
     this.stmtWriteDevice.run(ts, device, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
   }
 
-  public cleanupOld(
+  private computeCutoffHours(
+    nowSec: number,
+    retentionDaysOverride?: number
+  ): { rawCutoffHour: number; hourlyCutoffHour: number } {
+    const retentionDays = retentionDaysOverride ?? this.retentionDays;
+    const rawDays = Math.min(retentionDays, RAW_RETENTION_DAYS);
+    const rawCutoffHour =
+      Math.floor((nowSec - rawDays * SECONDS_PER_DAY) / SECONDS_PER_HOUR) * SECONDS_PER_HOUR;
+    const hourlyCutoffHour =
+      Math.floor((nowSec - retentionDays * SECONDS_PER_DAY) / SECONDS_PER_HOUR) * SECONDS_PER_HOUR;
+    return { rawCutoffHour, hourlyCutoffHour };
+  }
+
+  public rollupRawToHourly(
     nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000),
     retentionDaysOverride?: number
+  ): void {
+    const db = this.requireConn();
+    const { rawCutoffHour } = this.computeCutoffHours(nowSec, retentionDaysOverride);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `INSERT OR REPLACE INTO router_samples_hourly
+           (ts_hour, cpu_pct_avg, cpu_pct_max, mem_used_pct_avg, temp_c_avg, temp_c_max)
+         SELECT (ts - (ts % ?)) AS ts_hour,
+                ROUND(AVG(cpu_pct), 2),
+                ROUND(MAX(cpu_pct), 2),
+                ROUND(AVG(mem_used_pct), 2),
+                ROUND(AVG(CASE WHEN temp_c > 0 THEN temp_c END), 1),
+                ROUND(MAX(CASE WHEN temp_c > 0 THEN temp_c END), 1)
+         FROM router_samples
+         WHERE ts < ?
+         GROUP BY ts_hour`
+      ).run(SECONDS_PER_HOUR, rawCutoffHour);
+
+      db.prepare(
+        `INSERT OR REPLACE INTO device_samples_hourly
+           (ts_hour, device, cpu_pct_avg, cpu_pct_max, mem_used_pct_avg, temp_c_avg, temp_c_max)
+         SELECT (ts - (ts % ?)) AS ts_hour,
+                device,
+                ROUND(AVG(cpu_pct), 2),
+                ROUND(MAX(cpu_pct), 2),
+                ROUND(AVG(mem_used_pct), 2),
+                ROUND(AVG(CASE WHEN temp_c > 0 THEN temp_c END), 1),
+                ROUND(MAX(CASE WHEN temp_c > 0 THEN temp_c END), 1)
+         FROM device_samples
+         WHERE ts < ?
+         GROUP BY device, ts_hour`
+      ).run(SECONDS_PER_HOUR, rawCutoffHour);
+
+      db.prepare(
+        `INSERT OR REPLACE INTO interface_samples_hourly
+           (ts_hour, device, if_name, rx_mbps_avg, rx_mbps_max, tx_mbps_avg, tx_mbps_max)
+         SELECT (ts - (ts % ?)) AS ts_hour,
+                device,
+                if_name,
+                ROUND(AVG(rx_mbps), 2),
+                ROUND(MAX(rx_mbps), 2),
+                ROUND(AVG(tx_mbps), 2),
+                ROUND(MAX(tx_mbps), 2)
+         FROM interface_samples
+         WHERE ts < ?
+         GROUP BY device, if_name, ts_hour`
+      ).run(SECONDS_PER_HOUR, rawCutoffHour);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public async cleanupOldChunked(
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000),
+    retentionDaysOverride?: number,
+    chunkSize: number = DEFAULT_CLEANUP_CHUNK_SIZE,
+    shouldAbort?: () => boolean
+  ): Promise<number> {
+    const safeChunk = Math.max(1, Math.floor(chunkSize));
+    const { rawCutoffHour, hourlyCutoffHour } = this.computeCutoffHours(
+      nowSec,
+      retentionDaysOverride
+    );
+    const targets: ReadonlyArray<readonly [string, string, number]> = [
+      ['router_samples', 'ts', rawCutoffHour],
+      ['interface_samples', 'ts', rawCutoffHour],
+      ['device_samples', 'ts', rawCutoffHour],
+      ['router_samples_hourly', 'ts_hour', hourlyCutoffHour],
+      ['device_samples_hourly', 'ts_hour', hourlyCutoffHour],
+      ['interface_samples_hourly', 'ts_hour', hourlyCutoffHour]
+    ];
+    let total = 0;
+    for (const [table, col, cutoff] of targets) {
+      if (shouldAbort?.()) return total;
+      const sql = `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`;
+      for (;;) {
+        if (shouldAbort?.() || !this.conn) return total;
+        const res = this.conn.prepare(sql).run(cutoff, safeChunk);
+        const removed = Number(res.changes);
+        total += removed;
+        if (removed < safeChunk) break;
+        await new Promise<void>((resolveYield) => setImmediate(resolveYield));
+      }
+    }
+    return total;
+  }
+
+  public createAuthSession(session: DbAuthSession): void {
+    const db = this.requireConn();
+    db.prepare(
+      `INSERT INTO auth_sessions
+         (token_hash, username, role, cred_fingerprint, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      session.token_hash,
+      session.username,
+      session.role,
+      session.cred_fingerprint,
+      session.created_at,
+      session.expires_at
+    );
+  }
+
+  public getAuthSession(tokenHash: string): DbAuthSession | null {
+    const db = this.requireConn();
+    const row = db
+      .prepare(
+        `SELECT token_hash, username, role, cred_fingerprint, created_at, expires_at
+         FROM auth_sessions
+         WHERE token_hash = ?`
+      )
+      .get(tokenHash) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const roleRaw = asText(row.role);
+    if (roleRaw !== 'admin' && roleRaw !== 'viewer') return null;
+    return {
+      token_hash: asText(row.token_hash),
+      username: asText(row.username),
+      role: roleRaw,
+      cred_fingerprint: asText(row.cred_fingerprint),
+      created_at: Number(row.created_at ?? 0),
+      expires_at: Number(row.expires_at ?? 0)
+    };
+  }
+
+  public extendAuthSession(tokenHash: string, expiresAt: number): void {
+    const db = this.requireConn();
+    db.prepare('UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ?').run(
+      expiresAt,
+      tokenHash
+    );
+  }
+
+  public deleteAuthSession(tokenHash: string): boolean {
+    const db = this.requireConn();
+    const res = db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(tokenHash);
+    return Number(res.changes) > 0;
+  }
+
+  public pruneExpiredAuthSessions(
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): number {
     const db = this.requireConn();
-    const days = retentionDaysOverride ?? this.retentionDays;
-    const cutoff = nowSec - days * SECONDS_PER_DAY;
-    const r1 = db.prepare('DELETE FROM router_samples WHERE ts < ?').run(cutoff);
-    const r2 = db.prepare('DELETE FROM interface_samples WHERE ts < ?').run(cutoff);
-    const r3 = db.prepare('DELETE FROM device_samples WHERE ts < ?').run(cutoff);
-    return Number(r1.changes) + Number(r2.changes) + Number(r3.changes);
+    const res = db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(nowSec);
+    return Number(res.changes);
   }
 
   public updateAndGetCameraHistory(
@@ -646,124 +817,7 @@ export class MetricsDB {
     switchDevice = 'switch',
     nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbHistoryPayload {
-    const db = this.requireConn();
-    const since = nowSec - hours * SECONDS_PER_HOUR;
-
-    const routerRows = db
-      .prepare(
-        `SELECT (ts / ?) * ? AS bts,
-                ROUND(AVG(cpu_pct), 2) AS cpu_pct_avg,
-                ROUND(MAX(cpu_pct), 2) AS cpu_pct_max,
-                ROUND(AVG(mem_used_pct), 2) AS mem_used_pct_avg,
-                ROUND(AVG(CASE WHEN temp_c > 0 THEN temp_c END), 1) AS temp_c_avg,
-                ROUND(MAX(CASE WHEN temp_c > 0 THEN temp_c END), 1) AS temp_c_max
-         FROM router_samples
-         WHERE ts >= ?
-         GROUP BY bts
-         ORDER BY bts ASC`
-      )
-      .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, since) as Array<Record<string, unknown>>;
-
-    const router: HistorySampleRouter[] = routerRows.map((r) => mapRouterHistoryRow(r));
-
-    const wans = new Map<string, HistorySampleWan[]>();
-    if (wanIfaces.length > 0) {
-      for (const ifName of wanIfaces) wans.set(ifName, []);
-      let wanStmt = this.stmtWanByArity.get(wanIfaces.length);
-      if (!wanStmt) {
-        const placeholders = wanIfaces.map(() => '?').join(', ');
-        wanStmt = db.prepare(
-          `SELECT if_name,
-                  (ts / ?) * ? AS bts,
-                  ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
-                  ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg,
-                  ROUND(MAX(rx_mbps), 2) AS rx_mbps_max,
-                  ROUND(MAX(tx_mbps), 2) AS tx_mbps_max
-           FROM interface_samples
-           WHERE device = ? AND if_name IN (${placeholders}) AND ts >= ?
-           GROUP BY if_name, bts
-           ORDER BY if_name ASC, bts ASC`
-        );
-        this.stmtWanByArity.set(wanIfaces.length, wanStmt);
-      }
-      const rows = wanStmt.all(
-        HISTORY_BUCKET_SECONDS,
-        HISTORY_BUCKET_SECONDS,
-        routerDevice,
-        ...wanIfaces,
-        since
-      ) as Array<Record<string, unknown>>;
-      for (const r of rows) {
-        const ifName = asText(r.if_name);
-        const list = wans.get(ifName);
-        if (!list) continue;
-        list.push({
-          ts: Number(r.bts ?? 0),
-          rx_mbps_avg: numOrNull(r.rx_mbps_avg),
-          tx_mbps_avg: numOrNull(r.tx_mbps_avg),
-          rx_mbps_max: numOrNull(r.rx_mbps_max),
-          tx_mbps_max: numOrNull(r.tx_mbps_max)
-        });
-      }
-    }
-
-    const devRows = db
-      .prepare(
-        `SELECT device,
-                (ts / ?) * ? AS bts,
-                ROUND(AVG(cpu_pct), 2) AS cpu_pct_avg,
-                ROUND(MAX(cpu_pct), 2) AS cpu_pct_max,
-                ROUND(AVG(mem_used_pct), 2) AS mem_used_pct_avg,
-                ROUND(AVG(CASE WHEN temp_c > 0 THEN temp_c END), 1) AS temp_c_avg,
-                ROUND(MAX(CASE WHEN temp_c > 0 THEN temp_c END), 1) AS temp_c_max
-         FROM device_samples
-         WHERE ts >= ?
-         GROUP BY device, bts
-         ORDER BY device ASC, bts ASC`
-      )
-      .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, since) as Array<Record<string, unknown>>;
-    const devices = new Map<string, HistorySampleRouter[]>();
-    for (const r of devRows) {
-      const dev = asText(r.device);
-      const list = devices.get(dev) ?? [];
-      list.push(mapRouterHistoryRow(r));
-      devices.set(dev, list);
-    }
-
-    const swRows = db
-      .prepare(
-        `SELECT if_name,
-                (ts / ?) * ? AS bts,
-                ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
-                ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg
-         FROM interface_samples
-         WHERE device = ? AND ts >= ?
-         GROUP BY if_name, bts
-         ORDER BY if_name ASC, bts ASC`
-      )
-      .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, switchDevice, since) as Array<
-      Record<string, unknown>
-    >;
-    const switchPorts = new Map<string, HistorySamplePort[]>();
-    for (const r of swRows) {
-      const ifName = asText(r.if_name);
-      const list = switchPorts.get(ifName) ?? [];
-      list.push({
-        ts: Number(r.bts ?? 0),
-        rx_mbps_avg: numOrNull(r.rx_mbps_avg),
-        tx_mbps_avg: numOrNull(r.tx_mbps_avg)
-      });
-      switchPorts.set(ifName, list);
-    }
-
-    return {
-      bucket_seconds: HISTORY_BUCKET_SECONDS,
-      hours,
-      router,
-      wans,
-      devices,
-      switch_ports: switchPorts
-    };
+    return queryHistory(this.requireConn(), hours, wanIfaces, routerDevice, switchDevice, nowSec);
   }
 
   public getSwitchPortHistoryAll(
@@ -771,54 +825,7 @@ export class MetricsDB {
     deviceIds: readonly string[],
     nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): Map<string, Map<string, HistorySamplePort[]>> {
-    const out = new Map<string, Map<string, HistorySamplePort[]>>();
-    if (!deviceIds.length) return out;
-    const db = this.requireConn();
-    const since = nowSec - hours * SECONDS_PER_HOUR;
-    const placeholders = deviceIds.map(() => '?').join(', ');
-    const rows = db
-      .prepare(
-        `SELECT device,
-                if_name,
-                (ts / ?) * ? AS bts,
-                ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
-                ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg
-         FROM interface_samples
-         WHERE device IN (${placeholders}) AND ts >= ?
-         GROUP BY device, if_name, bts
-         ORDER BY device ASC, if_name ASC, bts ASC`
-      )
-      .all(HISTORY_BUCKET_SECONDS, HISTORY_BUCKET_SECONDS, ...deviceIds, since) as Array<
-      Record<string, unknown>
-    >;
-
-    const activeKeys = new Set<string>();
-    const grouped = new Map<string, HistorySamplePort[]>();
-    for (const r of rows) {
-      const dev = asText(r.device);
-      const ifName = asText(r.if_name);
-      const rx = numOrNull(r.rx_mbps_avg);
-      const tx = numOrNull(r.tx_mbps_avg);
-      const key = `${dev}\u0000${ifName}`;
-      if ((rx ?? 0) > 0 || (tx ?? 0) > 0) activeKeys.add(key);
-      const list = grouped.get(key) ?? [];
-      list.push({ ts: Number(r.bts ?? 0), rx_mbps_avg: rx, tx_mbps_avg: tx });
-      grouped.set(key, list);
-    }
-
-    for (const [key, list] of grouped) {
-      if (!activeKeys.has(key)) continue;
-      const sepIdx = key.indexOf('\u0000');
-      const dev = key.slice(0, sepIdx);
-      const ifName = key.slice(sepIdx + 1);
-      let devMap = out.get(dev);
-      if (!devMap) {
-        devMap = new Map<string, HistorySamplePort[]>();
-        out.set(dev, devMap);
-      }
-      devMap.set(ifName, list);
-    }
-    return out;
+    return querySwitchPortHistoryAll(this.requireConn(), hours, deviceIds, nowSec);
   }
 
   private findNodeOverride(nodeId: string): DbNodeOverride | undefined {
@@ -1116,10 +1123,6 @@ export class MetricsDB {
         );
       }
     }
-    db.prepare(
-      `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    ).run(String(SCHEMA_VERSION));
   }
 
   public setNodeWolEnabled(
@@ -1540,6 +1543,11 @@ export class MetricsDB {
   public clearRuntimeSnapshot(): void {
     const db = this.requireConn();
     db.prepare('DELETE FROM meta WHERE key = ?').run(MetricsDB.RUNTIME_SNAPSHOT_META_KEY);
+  }
+
+  /** Returns the primary SQLite connection handle for inline read helpers and tests. */
+  public getConnection(): Database {
+    return this.requireConn();
   }
 
   private requireConn(): Database {

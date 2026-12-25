@@ -313,11 +313,17 @@ describe('ui/plugin', () => {
     const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/topology/prefs')) {
-        return new Response(JSON.stringify({ expand_all_hosts: true }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' }
-        });
+      if (url.includes('/topology/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            username: 'admin',
+            role: 'admin',
+            expires_at: 9_999_999_999,
+            public_viewer_enabled: false
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
       }
       return new Response(JSON.stringify(payload), {
         status: 200,
@@ -332,6 +338,7 @@ describe('ui/plugin', () => {
       refreshIntervalMs: 60000,
       fetcher: mockFetch
     });
+    await new Promise((r) => setTimeout(r, 20));
     await handle.refresh();
     expect(container.querySelector('.sb-topo-root')).not.toBeNull();
     expect(container.querySelector('svg')).not.toBeNull();
@@ -499,11 +506,17 @@ describe('ui/plugin', () => {
     const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/topology/prefs')) {
-        return new Response(JSON.stringify({ expand_all_hosts: false }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' }
-        });
+      if (url.includes('/topology/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            username: 'admin',
+            role: 'admin',
+            expires_at: 9_999_999_999,
+            public_viewer_enabled: false
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
       }
       return new Response(JSON.stringify(payload), {
         status: 200,
@@ -518,6 +531,7 @@ describe('ui/plugin', () => {
       refreshIntervalMs: 60000,
       fetcher: mockFetch
     });
+    await new Promise((r) => setTimeout(r, 20));
     await handle.refresh();
 
     const mainEl = container.querySelector('.sb-main') as HTMLElement;

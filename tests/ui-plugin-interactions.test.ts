@@ -1,10 +1,25 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vite-plus/test';
 
+import type { AuthSessionPayload } from '../src/shared/auth.ts';
 import { DEFAULT_THRESHOLDS, type SettingsApiPayload } from '../src/shared/thresholds.ts';
 import type { TopologyPayload } from '../src/shared/types.ts';
 import { mountTopologyWidget } from '../src/ui/plugin.ts';
 import { createSettingsPanel } from '../src/ui/settingsPanel.ts';
+
+const ADMIN_SESSION: AuthSessionPayload = {
+  authenticated: true,
+  username: 'admin',
+  role: 'admin',
+  expires_at: 9_999_999_999,
+  public_viewer_enabled: false
+};
+
+const adminSessionResponse = (): Response =>
+  new Response(JSON.stringify(ADMIN_SESSION), {
+    status: 200,
+    headers: { 'content-type': 'application/json' }
+  });
 
 describe('ui/plugin interactions', () => {
   it('handles pan, zoom, tab switching, fit, expand toggle, refresh cooldown, and 304 responses', async () => {
@@ -17,13 +32,11 @@ describe('ui/plugin interactions', () => {
     };
 
     let dataCalls = 0;
-    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/topology/prefs')) {
-        if (init?.method === 'PUT')
-          return new Response('{"expand_all_hosts":true}', { status: 200 });
-        return new Response('{"expand_all_hosts":false}', { status: 200 });
+      if (url.includes('/topology/auth/session')) {
+        return adminSessionResponse();
       }
       if (url.includes('/topology/history')) {
         return new Response('{"router":[]}', { status: 200 });
@@ -52,6 +65,7 @@ describe('ui/plugin interactions', () => {
       embed: true,
       fetcher: mockFetch
     });
+    await new Promise((r) => setTimeout(r, 20));
     await handle.refresh();
     await handle.refresh();
 
@@ -107,8 +121,8 @@ describe('ui/plugin interactions', () => {
     const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/topology/prefs')) {
-        return new Response('{"expand_all_hosts":false}', { status: 200 });
+      if (url.includes('/topology/auth/session')) {
+        return adminSessionResponse();
       }
       if (url.includes('/topology/history')) {
         return new Response(JSON.stringify(historyPayload), {
@@ -134,6 +148,7 @@ describe('ui/plugin interactions', () => {
       embed: true,
       fetcher: mockFetch
     });
+    await new Promise((r) => setTimeout(r, 20));
     await handle.refresh();
     await new Promise((r) => setTimeout(r, 20));
 
@@ -179,8 +194,8 @@ describe('ui/plugin interactions', () => {
     const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/topology/prefs')) {
-        return new Response('{"expand_all_hosts":true}', { status: 200 });
+      if (url.includes('/topology/auth/session')) {
+        return adminSessionResponse();
       }
       if (url.includes('/topology/history')) {
         return new Response('{}', { status: 200 });
@@ -203,6 +218,7 @@ describe('ui/plugin interactions', () => {
       embed: true,
       fetcher: mockFetch
     });
+    await new Promise((r) => setTimeout(r, 20));
     await handle.refresh();
     await new Promise((r) => setTimeout(r, 20));
 
@@ -296,8 +312,8 @@ describe('ui/plugin interactions', () => {
     const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/topology/prefs')) {
-        return new Response('{"expand_all_hosts":false}', { status: 200 });
+      if (url.includes('/topology/auth/session')) {
+        return adminSessionResponse();
       }
       if (url.includes('/topology/history')) {
         return new Response('{"router":[]}', { status: 200 });
@@ -320,6 +336,7 @@ describe('ui/plugin interactions', () => {
       embed: true,
       fetcher: mockFetch
     });
+    await new Promise((r) => setTimeout(r, 20));
     await handle.refresh();
     await new Promise((r) => setTimeout(r, 20));
 

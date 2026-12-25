@@ -52,10 +52,13 @@ test('renders Option C trust pill, Animation 1C halo, intruder filter chip, disa
     ]
   };
 
-  server = await startTopologyFixtureServer(topology, { expand_all_hosts: true });
+  server = await startTopologyFixtureServer(topology);
   const errors: string[] = [];
   page.on('pageerror', (err) => errors.push(err.message));
 
+  await page.addInitScript(() => {
+    window.localStorage.setItem('sb_pref_expand_all:', '1');
+  });
   await page.goto(`${server.url}/topology`, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('[data-node-id="host:intruder"] .sb-trust-pill')).toBeVisible();
   await expect(page.locator('[data-node-id="host:intruder"] .sb-trust-pill title')).toContainText(

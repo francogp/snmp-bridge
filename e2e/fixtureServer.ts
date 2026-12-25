@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve, sep } from 'node:path';
 
+import type { AuthSessionPayload } from '../src/shared/auth.ts';
 import {
   applyThresholdsPatch,
   DEFAULT_THRESHOLDS,
@@ -10,6 +11,7 @@ import {
   type SettingsApiPayload,
   type ThresholdsConfig
 } from '../src/shared/thresholds.ts';
+import { TEST_AUTH_ENV } from '../tests/helpers/testAuth.ts';
 
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
 
@@ -31,17 +33,22 @@ function readFixtureJsonBody(
   });
 }
 
+export interface FixtureServerOptions {
+  readonly authSession?: AuthSessionPayload;
+}
+
 export function startTopologyFixtureServer(
   topology: unknown,
-  prefs: { expand_all_hosts: boolean; show_status_ear?: boolean } = {
-    expand_all_hosts: false,
-    show_status_ear: true
-  }
+  fixtureOpts?: FixtureServerOptions
 ): Promise<FixtureServerHandle> {
-  const currentPrefs = {
-    expand_all_hosts: prefs.expand_all_hosts,
-    show_status_ear: prefs.show_status_ear ?? true
+  const defaultSession: AuthSessionPayload = fixtureOpts?.authSession ?? {
+    authenticated: true,
+    username: 'admin',
+    role: 'admin',
+    expires_at: 9_999_999_999,
+    public_viewer_enabled: false
   };
+  let currentSession: AuthSessionPayload = defaultSession;
   let currentThresholds: ThresholdsConfig = DEFAULT_THRESHOLDS;
   const currentRuntime = {
     site_name: 'Homelab',
@@ -92,22 +99,47 @@ export function startTopologyFixtureServer(
       res.end(JSON.stringify({ router: [], devices: {} }));
       return;
     }
-    if (url.pathname === '/topology/prefs') {
-      if (req.method === 'PUT') {
-        readFixtureJsonBody(req, (parsed) => {
-          if (typeof parsed.expand_all_hosts === 'boolean') {
-            currentPrefs.expand_all_hosts = parsed.expand_all_hosts;
-          }
-          if (typeof parsed.show_status_ear === 'boolean') {
-            currentPrefs.show_status_ear = parsed.show_status_ear;
-          }
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify(currentPrefs));
-        });
-        return;
-      }
+    if (url.pathname === '/topology/auth/session' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(currentPrefs));
+      res.end(JSON.stringify(currentSession));
+      return;
+    }
+    if (url.pathname === '/topology/auth/login' && req.method === 'POST') {
+      readFixtureJsonBody(req, (parsed) => {
+        const username = typeof parsed.username === 'string' ? parsed.username : '';
+        const password = typeof parsed.password === 'string' ? parsed.password : '';
+        const isAdmin =
+          username === TEST_AUTH_ENV.AUTH_ADMIN_USER && password === TEST_AUTH_ENV.AUTH_ADMIN_PASS;
+        const isViewer =
+          username === TEST_AUTH_ENV.AUTH_VIEWER_USER &&
+          password === TEST_AUTH_ENV.AUTH_VIEWER_PASS;
+        if (!isAdmin && !isViewer) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ detail: 'Usuario o contraseña incorrectos' }));
+          return;
+        }
+        currentSession = {
+          authenticated: true,
+          username,
+          role: isAdmin ? 'admin' : 'viewer',
+          expires_at: 9_999_999_999,
+          public_viewer_enabled: defaultSession.public_viewer_enabled
+        };
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(currentSession));
+      });
+      return;
+    }
+    if (url.pathname === '/topology/auth/logout' && req.method === 'POST') {
+      currentSession = {
+        authenticated: false,
+        username: null,
+        role: null,
+        expires_at: null,
+        public_viewer_enabled: defaultSession.public_viewer_enabled
+      };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(currentSession));
       return;
     }
     if (url.pathname === '/topology/settings') {

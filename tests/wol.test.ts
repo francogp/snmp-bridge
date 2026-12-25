@@ -18,6 +18,7 @@ import {
   isNodeWolOnline,
   isWolStandbyPort
 } from '../src/shared/wol.ts';
+import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 describe('shared/wol', () => {
   it('evaluates isNodeWolOnline strictly (arp and retained are NOT online)', () => {
@@ -73,6 +74,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     db.open();
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'Test',
       LAN_CIDRS: '192.168.88.0/24',
       ALLOWED_CIDRS: '127.0.0.1/32,::1/128',
@@ -125,9 +127,11 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         });
         state.rebuildTopology(1000);
 
+        const adminCookie = await loginTestAdmin(baseUrl);
         // 415 missing Content-Type
         const r415 = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'POST',
+          headers: { cookie: adminCookie },
           body: JSON.stringify({ id: pcId })
         });
         expect(r415.status).toBe(415);
@@ -135,7 +139,11 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         // 403 cross-site Sec-Fetch-Site
         const rCross = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Sec-Fetch-Site': 'cross-site',
+            cookie: adminCookie
+          },
           body: JSON.stringify({ id: pcId })
         });
         expect(rCross.status).toBe(403);
@@ -143,7 +151,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         // 403 infra node
         const rInfra = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', cookie: adminCookie },
           body: JSON.stringify({ id: 'router', wol_enabled: true })
         });
         expect(rInfra.status).toBe(403);
@@ -151,7 +159,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         // 403 not opted in yet
         const rNotOpted = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', cookie: adminCookie },
           body: JSON.stringify({ id: pcId })
         });
         expect(rNotOpted.status).toBe(403);
@@ -159,7 +167,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         // 404 unknown node
         const r404 = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', cookie: adminCookie },
           body: JSON.stringify({ id: 'dev:11:22:33:44:55:66', wol_enabled: true })
         });
         expect(r404.status).toBe(404);
@@ -167,7 +175,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         // 200 enable WoL
         const rPut = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', cookie: adminCookie },
           body: JSON.stringify({ id: pcId, wol_enabled: true })
         });
         expect(rPut.status).toBe(200);
@@ -176,7 +184,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         // 200 send WoL on ARP-only host (NOT online -> NOT 409!)
         const rSend = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', cookie: adminCookie },
           body: JSON.stringify({ id: pcId })
         });
         expect(rSend.status).toBe(200);
@@ -188,7 +196,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         // 429 cooldown with Retry-After
         const r429 = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', cookie: adminCookie },
           body: JSON.stringify({ id: pcId })
         });
         expect(r429.status).toBe(429);
@@ -224,7 +232,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
         state.rebuildTopology(1001);
         const r409 = await fetch(`${baseUrl}/topology/node-wol`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', cookie: adminCookie },
           body: JSON.stringify({ id: pcId })
         });
         expect(r409.status).toBe(409);

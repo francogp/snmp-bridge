@@ -1,10 +1,14 @@
 /**
  * Multi-MAC access port classifier and dynamic IEEE OUI resolver backed by SQLite cache.
  */
+import { Worker } from 'node:worker_threads';
+
 import type { DbNodeOverride, MetricsDB } from './db.ts';
 import { httpGetText } from './httpClient.ts';
+import { parseIeeeOuiEntries } from './ouiWorker.ts';
+import { resolveWorkerUrl } from './workerUrl.ts';
 
-const OUI_BASE16_RE = /^([0-9A-Fa-f]{6})\s+\(base 16\)\s+(.+)$/;
+const OUI_PARSE_TIMEOUT_MS = 10_000;
 const VIRT_VENDOR_RE =
   /\b(vmware|qemu|kvm|proxmox|xen(?:source)?|citrix|parallels|virtualbox|innotek|pcs systemtechnik|virtual|hyper-v|docker)\b/i;
 
@@ -54,16 +58,42 @@ export function isLaaMac(mac: string | null | undefined): boolean {
 }
 
 export function parseIeeeOuiText(text: string): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const line of text.split(/\r?\n/)) {
-    const m = OUI_BASE16_RE.exec(line.trim());
-    if (!m?.[1] || !m[2]) continue;
-    const vendor = m[2].split(/\s+/).filter(Boolean).join(' ');
-    if (vendor) {
-      out.set(m[1].toUpperCase(), vendor);
-    }
-  }
-  return out;
+  return new Map<string, string>(parseIeeeOuiEntries(text));
+}
+
+function parseOuiInWorker(text: string): Promise<Map<string, string>> {
+  return new Promise<Map<string, string>>((resolvePromise, rejectPromise) => {
+    const worker = new Worker(resolveWorkerUrl(import.meta.url, 'ouiWorker'), {
+      workerData: text
+    });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      void worker.terminate();
+      rejectPromise(new Error('OUI parser worker timed out'));
+    }, OUI_PARSE_TIMEOUT_MS);
+    timer.unref();
+
+    const finish = (cb: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate().finally(cb);
+    };
+
+    worker.once('message', (entries: Array<[string, string]>) => {
+      finish(() => resolvePromise(new Map<string, string>(entries)));
+    });
+    worker.once('error', (err) => {
+      finish(() => rejectPromise(err instanceof Error ? err : new Error(String(err))));
+    });
+    worker.once('exit', (code) => {
+      if (!settled && code !== 0) {
+        finish(() => rejectPromise(new Error(`OUI worker exited with code ${String(code)}`)));
+      }
+    });
+  });
 }
 
 export class OuiResolver {
@@ -72,6 +102,7 @@ export class OuiResolver {
   private readonly ttlSec: number;
   private readonly fetchTimeoutMs: number;
   private readonly enabled: boolean;
+  private readonly parseTextFn: (text: string) => Promise<Map<string, string>>;
   private table = new Map<string, string>();
   public updatedAt: number | null = null;
   private refreshing = false;
@@ -81,13 +112,15 @@ export class OuiResolver {
     sourceUrl = 'https://standards-oui.ieee.org/oui/oui.txt',
     ttlDays = 30,
     fetchTimeoutSec = 15,
-    enabled = true
+    enabled = true,
+    parseTextFn: (text: string) => Promise<Map<string, string>> = parseOuiInWorker
   ) {
     this.db = db;
     this.sourceUrl = sourceUrl;
     this.ttlSec = Math.max(1, ttlDays) * SECONDS_PER_DAY;
     this.fetchTimeoutMs = Math.max(3, fetchTimeoutSec) * 1000;
     this.enabled = enabled;
+    this.parseTextFn = parseTextFn;
   }
 
   public get size(): number {
@@ -138,7 +171,7 @@ export class OuiResolver {
       if (status < HTTP_OK_MIN || status >= HTTP_OK_MAX) {
         throw new Error(`OUI fetch HTTP ${String(status)}`);
       }
-      const parsed = parseIeeeOuiText(text);
+      const parsed = await this.parseTextFn(text);
       if (parsed.size < MIN_OUI_ENTRIES) {
         throw new Error(`Unexpectedly small OUI table (${String(parsed.size)} entries)`);
       }

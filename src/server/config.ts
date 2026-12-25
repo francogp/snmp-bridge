@@ -1,9 +1,17 @@
 /**
  * Environment-driven configuration loader and CIDR/IP helpers.
  */
+import { hkdfSync } from 'node:crypto';
 import { isIP } from 'node:net';
 
-import type { RuntimeSettingKey } from '../shared/thresholds.ts';
+import {
+  MAX_AUTH_PASSWORD_LEN,
+  MAX_AUTH_USERNAME_LEN,
+  MIN_AUTH_PASSWORD_LEN,
+  MIN_AUTH_SESSION_SECRET_LEN
+} from '../shared/auth.ts';
+import { hasControlChar } from '../shared/normalize.ts';
+import { RUNTIME_SETTING_BOUNDS, type RuntimeSettingKey } from '../shared/thresholds.ts';
 import { parseRouterRestTargets, type RouterRestTarget } from './routerRestConfig.ts';
 
 export type { RouterRestTarget };
@@ -51,6 +59,24 @@ const DEFAULT_OUI_TTL_DAYS = 30;
 const DEFAULT_OUI_TIMEOUT = 15;
 const DEFAULT_SNMP_PORT = 161;
 const DEFAULT_OUI_URL = 'https://standards-oui.ieee.org/oui/oui.txt';
+const DEFAULT_AUTH_SESSION_TTL_DAYS = 7;
+const MIN_AUTH_SESSION_TTL_DAYS = 1;
+const MAX_AUTH_SESSION_TTL_DAYS = 90;
+const SECONDS_PER_DAY = 86_400;
+const AUTH_HKDF_KEY_LEN = 32;
+const AUTH_HKDF_SALT = 'snmp-bridge-auth-salt-v1';
+const AUTH_HKDF_INFO = 'snmp-bridge-session-secret-v1';
+const FORBIDDEN_PASSWORDS = new Set([
+  'password',
+  'admin123',
+  'viewer123',
+  '12345678',
+  'qwerty123',
+  'changeme'
+]);
+const WEAK_SECRET_SUBSTRINGS = ['change-me', 'changeme', 'your-'] as const;
+
+export type AuthCookieSecureMode = 'auto' | 'true' | 'false';
 
 export interface ParsedCidr {
   readonly raw: string;
@@ -137,6 +163,15 @@ export interface Settings {
   readonly ouiFetchTimeout: number;
   readonly wolBroadcastAddr: string | null;
   readonly wolCooldownSeconds: number;
+
+  readonly authPublicViewer: boolean;
+  readonly authAdminUser: string;
+  readonly authAdminPass: string;
+  readonly authViewerUser: string | null;
+  readonly authViewerPass: string | null;
+  readonly authSessionSecret: string;
+  readonly authSessionTtlSec: number;
+  readonly authCookieSecure: AuthCookieSecureMode;
 }
 
 const DEFAULT_WOL_COOLDOWN_SEC = 20;
@@ -149,7 +184,7 @@ const BYTE_SHIFT = 8n;
 const HEXTET_SHIFT = 16n;
 const IPV4_MAPPED_PREFIX = '::ffff:';
 
-function stripIpv4Mapped(addr: string): string {
+export function stripIpv4Mapped(addr: string): string {
   const lower = addr.trim().toLowerCase();
   if (lower.startsWith(IPV4_MAPPED_PREFIX)) {
     const tail = lower.slice(IPV4_MAPPED_PREFIX.length);
@@ -283,6 +318,124 @@ function readInt(env: NodeJS.ProcessEnv, name: string, fallback: number, minVal 
   return val;
 }
 
+function isWeakOrPlaceholderSecret(value: string): boolean {
+  const lower = value.toLowerCase();
+  if (FORBIDDEN_PASSWORDS.has(lower)) return true;
+  return WEAK_SECRET_SUBSTRINGS.some((sub) => lower.includes(sub));
+}
+
+function assertValidAuthUsername(name: string, raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_AUTH_USERNAME_LEN || hasControlChar(trimmed)) {
+    throw new Error(
+      `${name} must be 1-${String(MAX_AUTH_USERNAME_LEN)} printable characters in .env`
+    );
+  }
+  return trimmed;
+}
+
+function assertValidAuthPassword(name: string, raw: string): string {
+  if (
+    raw.length < MIN_AUTH_PASSWORD_LEN ||
+    raw.length > MAX_AUTH_PASSWORD_LEN ||
+    isWeakOrPlaceholderSecret(raw)
+  ) {
+    throw new Error(
+      `${name} must be ${String(MIN_AUTH_PASSWORD_LEN)}-${String(MAX_AUTH_PASSWORD_LEN)} chars and non-placeholder in .env`
+    );
+  }
+  return raw;
+}
+
+function parseAuthCookieSecure(raw: string): AuthCookieSecureMode {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'auto' || lower === 'true' || lower === 'false') return lower;
+  throw new Error(`AUTH_COOKIE_SECURE must be one of auto|true|false, got '${raw}'`);
+}
+
+function resolveAuthSettings(
+  env: NodeJS.ProcessEnv,
+  apiKey: string
+): Pick<
+  Settings,
+  | 'authPublicViewer'
+  | 'authAdminUser'
+  | 'authAdminPass'
+  | 'authViewerUser'
+  | 'authViewerPass'
+  | 'authSessionSecret'
+  | 'authSessionTtlSec'
+  | 'authCookieSecure'
+> {
+  const authPublicViewer = readBool(env, 'AUTH_PUBLIC_VIEWER', false);
+  const authAdminUser = assertValidAuthUsername('AUTH_ADMIN_USER', readStr(env, 'AUTH_ADMIN_USER'));
+  const authAdminPass = assertValidAuthPassword('AUTH_ADMIN_PASS', readStr(env, 'AUTH_ADMIN_PASS'));
+
+  const rawViewerUser = readStr(env, 'AUTH_VIEWER_USER');
+  const rawViewerPass = readStr(env, 'AUTH_VIEWER_PASS');
+  let authViewerUser: string | null = null;
+  let authViewerPass: string | null = null;
+
+  if (rawViewerUser || rawViewerPass) {
+    if (!rawViewerUser || !rawViewerPass) {
+      throw new Error('Both AUTH_VIEWER_USER and AUTH_VIEWER_PASS must be set together');
+    }
+    authViewerUser = assertValidAuthUsername('AUTH_VIEWER_USER', rawViewerUser);
+    authViewerPass = assertValidAuthPassword('AUTH_VIEWER_PASS', rawViewerPass);
+  }
+
+  if (authViewerUser !== null && authAdminUser.toLowerCase() === authViewerUser.toLowerCase()) {
+    throw new Error('AUTH_ADMIN_USER and AUTH_VIEWER_USER must be distinct');
+  }
+
+  const rawSessionSecret = readStr(env, 'AUTH_SESSION_SECRET');
+  let authSessionSecret: string;
+  if (rawSessionSecret) {
+    if (
+      rawSessionSecret.length < MIN_AUTH_SESSION_SECRET_LEN ||
+      isWeakOrPlaceholderSecret(rawSessionSecret)
+    ) {
+      throw new Error(
+        `AUTH_SESSION_SECRET must be at least ${String(MIN_AUTH_SESSION_SECRET_LEN)} chars and non-placeholder`
+      );
+    }
+    authSessionSecret = rawSessionSecret;
+  } else {
+    authSessionSecret = Buffer.from(
+      hkdfSync(
+        'sha256',
+        Buffer.from(apiKey, 'utf8'),
+        Buffer.from(AUTH_HKDF_SALT, 'utf8'),
+        Buffer.from(AUTH_HKDF_INFO, 'utf8'),
+        AUTH_HKDF_KEY_LEN
+      )
+    ).toString('hex');
+  }
+
+  const ttlDays = readInt(
+    env,
+    'AUTH_SESSION_TTL_DAYS',
+    DEFAULT_AUTH_SESSION_TTL_DAYS,
+    MIN_AUTH_SESSION_TTL_DAYS
+  );
+  if (ttlDays > MAX_AUTH_SESSION_TTL_DAYS) {
+    throw new Error(
+      `AUTH_SESSION_TTL_DAYS must be <= ${String(MAX_AUTH_SESSION_TTL_DAYS)}, got ${String(ttlDays)}`
+    );
+  }
+
+  return {
+    authPublicViewer,
+    authAdminUser,
+    authAdminPass,
+    authViewerUser,
+    authViewerPass,
+    authSessionSecret,
+    authSessionTtlSec: ttlDays * SECONDS_PER_DAY,
+    authCookieSecure: parseAuthCookieSecure(readStr(env, 'AUTH_COOKIE_SECURE', 'auto'))
+  };
+}
+
 export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   const apiKey = readStr(env, 'BRIDGE_API_KEY');
   if (PLACEHOLDER_KEYS.has(apiKey.toLowerCase())) {
@@ -389,6 +542,14 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     );
   }
 
+  const retentionDays = readInt(env, 'RETENTION_DAYS', DEFAULT_RETENTION_DAYS, 1);
+  if (retentionDays > RUNTIME_SETTING_BOUNDS.retention_days.max) {
+    throw new Error(
+      `RETENTION_DAYS must be <= ${String(RUNTIME_SETTING_BOUNDS.retention_days.max)}, got ${String(retentionDays)}`
+    );
+  }
+  const authSettings = resolveAuthSettings(env, apiKey);
+
   return {
     bindHost: readStr(env, 'BRIDGE_BIND_HOST', '127.0.0.1'),
     port: readInt(env, 'BRIDGE_PORT', DEFAULT_PORT, 1),
@@ -425,7 +586,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     snmpPortOverrides: parseSnmpPortOverrides(readStr(env, 'SNMP_PORT_OVERRIDES', '')),
 
     dbPath: readStr(env, 'DB_PATH', '/app/data/metrics.db'),
-    retentionDays: readInt(env, 'RETENTION_DAYS', DEFAULT_RETENTION_DAYS, 1),
+    retentionDays,
     offlineRetentionHours: readInt(
       env,
       'OFFLINE_RETENTION_HOURS',
@@ -504,6 +665,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     ouiSourceUrl: readStr(env, 'OUI_SOURCE_URL', DEFAULT_OUI_URL) || DEFAULT_OUI_URL,
     ouiFetchTimeout: readInt(env, 'OUI_FETCH_TIMEOUT_SECONDS', DEFAULT_OUI_TIMEOUT, 3),
     wolBroadcastAddr,
-    wolCooldownSeconds: wolCooldownRaw
+    wolCooldownSeconds: wolCooldownRaw,
+    ...authSettings
   };
 }

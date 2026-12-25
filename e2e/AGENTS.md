@@ -14,7 +14,8 @@ QA and repository maintainers verifying visual, behavioral, and HTTP API parity 
 
 ## Key Files
 
-- [fixtureServer.ts](fixtureServer.ts) — Shared in-process HTTP fixture server serving built UI assets and mock topology JSON for E2E specs.
+- [auth-and-history.spec.ts](auth-and-history.spec.ts) — Playwright E2E suite verifying Option B login flow, read-only viewer gating, and `localStorage` persistence of `#sb-hist-range`.
+- [fixtureServer.ts](fixtureServer.ts) — Shared in-process HTTP fixture server serving built UI assets, mock auth session endpoints, and mock topology JSON for E2E specs.
 - [identity-and-conflicts.spec.ts](identity-and-conflicts.spec.ts) — Playwright E2E suite verifying multi-IP grouped cards, IP conflict critical alert ordering after intruders, and secondary MAC link/unlink controls.
 - [intruder.spec.ts](intruder.spec.ts) — Playwright E2E suite verifying trust pill Option C, Animation 1C intruder halo, intruder filter chip, disabled ignored radio when unsaved, and router un-save confirmation dialog.
 - [mobile.spec.ts](mobile.spec.ts) — Playwright mobile/tablet E2E suite verifying collapsible legend, touch pan, pinch-to-zoom, and tap-to-open detail drawer.

@@ -106,7 +106,7 @@ function parseTranslate(raw: string | null): { x: number; y: number } {
 let fixture: FixtureServerHandle;
 
 test.beforeAll(async () => {
-  fixture = await startTopologyFixtureServer(SAMPLE_TOPOLOGY, { expand_all_hosts: true });
+  fixture = await startTopologyFixtureServer(SAMPLE_TOPOLOGY);
 });
 
 test.afterAll(async () => {
@@ -116,6 +116,9 @@ test.afterAll(async () => {
 test('topology search highlights matches, navigates prev/next preserving zoom, and expands hidden ARP nodes', async ({
   page
 }) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem('sb_pref_expand_all:', '1');
+  });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(`${fixture.url}/topology`);
   await page.locator('.sb-svg .sb-layer-nodes > g[data-node-id="router"]').waitFor();

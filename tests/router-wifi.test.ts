@@ -5,6 +5,7 @@ import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { parseRouterWifiClients } from '../src/server/routerWifi.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 describe('RouterOS Wi-Fi registration table signal enrichment', () => {
   it('parses RouterOS Wi-Fi clients with band and dBm signal', () => {
@@ -43,6 +44,7 @@ describe('RouterOS Wi-Fi registration table signal enrichment', () => {
 
   it('attaches band, rssi, and formatted signal label to clients on router Wi-Fi', () => {
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       LAN_CIDR: '192.168.88.0/24',
       ROUTER_ENABLED: 'true',
@@ -129,6 +131,7 @@ describe('RouterOS Wi-Fi registration table signal enrichment', () => {
 
   it('attaches win_exporter and snmpv3 telemetry to mesh wifi_client nodes', () => {
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       LAN_CIDR: '192.168.88.0/24',
       ROUTER_ENABLED: 'true',

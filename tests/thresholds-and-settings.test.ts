@@ -24,6 +24,7 @@ import type { TopologyNode } from '../src/shared/types.ts';
 import { ALERT_ICON_KEYS, FA_ALERT_ICONS } from '../src/ui/deviceIcons.ts';
 import { nodeGauges } from '../src/ui/gauges.ts';
 import { getNodeAlerts } from '../src/ui/nodeAlerts.ts';
+import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const openDbs: MetricsDB[] = [];
 const tempDirs: string[] = [];
@@ -156,7 +157,7 @@ describe('thresholds & icon uniqueness', () => {
 });
 
 describe('db cleanup override & /topology/settings HTTP API', () => {
-  it('supports runtime retentionDaysOverride in cleanupOld()', () => {
+  it('supports runtime retentionDaysOverride in cleanupOldChunked()', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-cleanup-'));
     tempDirs.push(dir);
     const db = new MetricsDB(join(dir, 'metrics.db'), 30);
@@ -167,7 +168,7 @@ describe('db cleanup override & /topology/settings HTTP API', () => {
     const freshTs = nowSec - 1 * 86_400;
     db.writeDeviceSample(oldTs, 'srv', 10, 20, 100, 40);
     db.writeDeviceSample(freshTs, 'srv', 15, 25, 200, 42);
-    const deleted = db.cleanupOld(nowSec, 3);
+    const deleted = await db.cleanupOldChunked(nowSec, 3);
     expect(deleted).toBe(1);
     const hist = db.getHistory(24 * 10, [], 'router', 'switch', nowSec);
     expect(hist.devices.get('srv')).toHaveLength(1);
@@ -177,6 +178,7 @@ describe('db cleanup override & /topology/settings HTTP API', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-settings-api-'));
     tempDirs.push(dir);
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-1234567890-abcdef',
       DB_PATH: join(dir, 'metrics.db'),
       SITE_NAME: 'EnvSite',
@@ -203,7 +205,8 @@ describe('db cleanup override & /topology/settings HTTP API', () => {
     const port = typeof addr === 'object' && addr ? addr.port : 0;
     const base = `http://127.0.0.1:${String(port)}`;
     try {
-      const getRes = await fetch(`${base}/topology/settings`);
+      const adminCookie = await loginTestAdmin(base);
+      const getRes = await fetch(`${base}/topology/settings`, { headers: { cookie: adminCookie } });
       expect(getRes.status).toBe(200);
       const initial = (await getRes.json()) as {
         runtime: { site_name: string };
@@ -215,7 +218,7 @@ describe('db cleanup override & /topology/settings HTTP API', () => {
       // Partial PUT persists threshold override & runtime setting
       const putRes = await fetch(`${base}/topology/settings`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', cookie: adminCookie },
         body: JSON.stringify({
           thresholds: { by_kind: { server: { temp: { warn: 80, crit: 95 } } } },
           runtime: { site_name: 'UiSite', topology_ui_refresh_seconds: 15 }
@@ -234,7 +237,7 @@ describe('db cleanup override & /topology/settings HTTP API', () => {
       // Revert site_name back to .env with null
       const revRes = await fetch(`${base}/topology/settings`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', cookie: adminCookie },
         body: JSON.stringify({ runtime: { site_name: null } })
       });
       expect(revRes.status).toBe(200);
@@ -248,7 +251,7 @@ describe('db cleanup override & /topology/settings HTTP API', () => {
       // Non-object JSON rejected with 400
       const badRes = await fetch(`${base}/topology/settings`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', cookie: adminCookie },
         body: '[]'
       });
       expect(badRes.status).toBe(400);

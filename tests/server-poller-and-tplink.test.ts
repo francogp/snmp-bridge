@@ -11,6 +11,7 @@ import { MetricsDB } from '../src/server/db.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const servers: Server[] = [];
@@ -37,6 +38,7 @@ describe('server/poller BridgeState lifecycle', () => {
     tempDirs.push(dir);
     const dbPath = join(dir, 'metrics.db');
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: dbPath,
       ROUTER_ENABLED: 'true',
@@ -188,6 +190,7 @@ describe('server/tplinkClient error path', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as AddressInfo).port;
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',
@@ -210,6 +213,7 @@ function createOfflineTestState(snmpOverride?: Partial<SnmpClient>) {
   db.open();
   openDbs.push(db);
   const settings = loadSettings({
+    ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     BRIDGE_DB_PATH: join(dir, 'metrics.db'),
     ROUTER_ENABLED: 'true',
@@ -465,7 +469,7 @@ describe('server/poller offline transition semantics', () => {
     expect(off.has(hostId)).toBe(false);
   });
 
-  it('evicts suppressed orphaned child once retired parent is no longer tracked', () => {
+  it('evicts suppressed orphaned child once retired parent is no longer tracked', async () => {
     const { state, db } = createOfflineTestState();
     const t1 = 1_700_000_000;
     const t2 = t1 + 300;
@@ -484,7 +488,7 @@ describe('server/poller offline transition semantics', () => {
     expect(db.getOfflineNodes().has(hostId)).toBe(false);
 
     // Expire parent from offline_nodes via public daily cleanup seam after 72h
-    state.runDailyCleanup(t3);
+    await state.runDailyCleanup(t3);
     state.rebuildTopology(t3, []);
     expect(db.getOfflineNodes().has('switch')).toBe(false);
     expect(db.getOfflineNodes().has(hostId)).toBe(false);
@@ -515,7 +519,7 @@ describe('server/poller offline transition semantics', () => {
     );
   });
 
-  it('transitions offline critical node to offline_retained with fresh 72h timer on unpin or ignored', () => {
+  it('transitions offline critical node to offline_retained with fresh 72h timer on unpin or ignored', async () => {
     const { state, db } = createOfflineTestState();
     const t1 = 1_700_000_000;
     const t2 = t1 + 100 * 3600;
@@ -547,7 +551,7 @@ describe('server/poller offline transition semantics', () => {
       offline_since_ts: t1 - 200 * 3600
     });
     state.reloadPersistedState();
-    state.runDailyCleanup(t2);
+    await state.runDailyCleanup(t2);
     state.rebuildTopology(t2);
     expect(db.getOfflineNodes().has(hostId)).toBe(true);
     state.rebuildTopology(t2 + 1);
@@ -564,7 +568,7 @@ describe('server/poller offline transition semantics', () => {
 
     // Stays visible before 72h elapses
     const before72h = (offAfterUnpin?.offline_since_ts ?? t2) + 71 * 3600;
-    state.runDailyCleanup(before72h);
+    await state.runDailyCleanup(before72h);
     state.rebuildTopology(before72h);
     expect(db.getOfflineNodes().has(hostId)).toBe(true);
 
@@ -577,16 +581,17 @@ describe('server/poller offline transition semantics', () => {
     // Unsaving resets to normal and starts fresh 72h timer; past 72h prunes it
     state.setNodeState(hostId, false, 'normal');
     const farPast = (db.getOfflineNodes().get(hostId)?.offline_since_ts ?? t2) + 73 * 3600;
-    state.runDailyCleanup(farPast);
+    await state.runDailyCleanup(farPast);
     state.rebuildTopology(farPast);
     expect(db.getOfflineNodes().has(hostId)).toBe(false);
   });
 
-  it('keeps critical offline nodes retained even when OFFLINE_RETENTION_HOURS is 0', () => {
+  it('keeps critical offline nodes retained even when OFFLINE_RETENTION_HOURS is 0', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'crit-ret0-'));
     tempDirs.push(dir);
     const dbPath = join(dir, 'metrics.db');
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       DB_PATH: dbPath,
       ROUTER_ENABLED: 'true',
@@ -623,7 +628,7 @@ describe('server/poller offline transition semantics', () => {
       offline_since_ts: t1
     });
     state.reloadPersistedState();
-    state.runDailyCleanup(t1 + 365 * 24 * 3600);
+    await state.runDailyCleanup(t1 + 365 * 24 * 3600);
     state.rebuildTopology(t1 + 365 * 24 * 3600);
     expect(state.topologyPayload.nodes.find((n) => n.id === 'host:crit-zero')?.source).toBe(
       'critical_retained'
@@ -674,6 +679,7 @@ describe('server/poller offline transition semantics', () => {
     db.open();
     openDbs.push(db);
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),
       LAN_CIDR: '192.168.88.0/24',
@@ -764,6 +770,7 @@ describe('server/poller offline transition semantics', () => {
     db.open();
     openDbs.push(db);
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),
       LAN_CIDRS: '192.168.1.0/24',
@@ -846,6 +853,7 @@ describe('server/poller offline transition semantics', () => {
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     db.open();
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),
       LAN_CIDRS: '192.168.88.0/24',

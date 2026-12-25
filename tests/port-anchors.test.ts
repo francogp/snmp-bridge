@@ -11,11 +11,12 @@ import type { DbNodeOverride, DbPortAnchor } from '../src/server/db.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 import { resolveWolBroadcastAddr } from '../src/server/wolClient.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 import { makeFakeOui } from './helpers/topologyArbitraries.ts';
 
 describe('SQLite schema v4 -> v5 migration & port_anchors', () => {
-  it('exposes SCHEMA_VERSION = 5 and MAX_AUTO_ANCHOR_AGE_SEC = 7 days', () => {
-    expect(SCHEMA_VERSION).toBe(5);
+  it('exposes SCHEMA_VERSION = 6 and MAX_AUTO_ANCHOR_AGE_SEC = 7 days', () => {
+    expect(SCHEMA_VERSION).toBe(6);
     expect(MAX_AUTO_ANCHOR_AGE_SEC).toBe(7 * 86_400);
   });
 
@@ -66,7 +67,7 @@ describe('SQLite schema v4 -> v5 migration & port_anchors', () => {
       const db = new MetricsDB(dbPath, 7);
       db.open();
       try {
-        expect(db.getMeta('schema_version')).toBe('5');
+        expect(db.getMeta('schema_version')).toBe('6');
         const ov = db.getNodeOverrides().get('dev:24:5E:BE:41:1C:DE');
         expect(ov?.saved).toBe(true);
         expect(ov?.wol_enabled).toBe(false);
@@ -117,6 +118,7 @@ describe('SQLite schema v4 -> v5 migration & port_anchors', () => {
 
   it('resolves directed WoL broadcast address from matching IPv4 LAN CIDR', () => {
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'Test',
       LAN_CIDRS: '192.168.88.0/24',
       ROUTER_ENABLED: 'false',
@@ -131,6 +133,7 @@ describe('SQLite schema v4 -> v5 migration & port_anchors', () => {
 
 function makeTestSettings() {
   return loadSettings({
+    ...TEST_AUTH_ENV,
     SITE_NAME: 'Test',
     LAN_CIDRS: '192.168.88.0/24',
     ROUTER_ENABLED: 'false',

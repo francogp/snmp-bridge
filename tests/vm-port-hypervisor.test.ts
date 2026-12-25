@@ -15,6 +15,7 @@ import { buildNodeFields } from '../src/ui/detailFields.ts';
 import { isDetailAliasEditing, renderDetailPanel } from '../src/ui/detailPanel.ts';
 import { computeLayout } from '../src/ui/layout.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 describe('VM port and hypervisor identification', () => {
   it('detects closed VmNicVendor union from OUI MAC prefixes and vendor strings', () => {
@@ -102,6 +103,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-vm-hypervisor-unit-test-123',
       LAN_CIDRS: '192.168.0.0/24,192.168.1.0/24,192.168.100.0/24',
@@ -222,6 +224,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-vm-vh-inherit-unit-test-123',
       LAN_CIDR: '192.168.0.0/24,192.168.1.0/24',
@@ -381,6 +384,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-hv-promote-unit-test-1234',
       LAN_CIDRS: '192.168.0.0/24',
@@ -502,6 +506,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-hv-dual-unit-test-12345',
       LAN_CIDRS: '192.168.0.0/24',
@@ -584,6 +589,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-router-fdb-hv-test-1234',
       LAN_CIDRS: '192.168.0.0/24',
@@ -702,6 +708,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-sw-over-router-fdb-1234',
       LAN_CIDRS: '192.168.0.0/24',
@@ -794,6 +801,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-hv-dedup-orphan-link-123',
       LAN_CIDRS: '192.168.0.0/24',
@@ -898,6 +906,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-skip-wan-fdb-test-1234',
       LAN_CIDRS: '192.168.0.0/24',
@@ -971,6 +980,7 @@ describe('VM port and hypervisor identification', () => {
       miss_count: 0
     };
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-hv-lease-only-ip-1234',
       LAN_CIDRS: '192.168.0.0/24',

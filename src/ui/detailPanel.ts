@@ -145,8 +145,16 @@ interface AlertModeHandle {
   readonly sync: (nextNode: TopologyNode, nextUnsavedDescendantCount: number) => void;
 }
 
+export interface DetailPanelOptions {
+  readonly readOnly?: boolean;
+  readonly wolState?: WolUiState;
+  readonly onSaveWolEnabled?: SaveWolEnabledHandler;
+  readonly onWakeNode?: WakeNodeHandler;
+}
+
 interface DetailPanelSession {
   nodeId: string;
+  readOnly: boolean;
   globalSig: string;
   aliasSig: string;
   hypervisorSig: string;
@@ -1197,21 +1205,30 @@ export function renderDetailPanel(
   thresholdsConfig?: ThresholdsConfig,
   onLinkNodeMac?: LinkNodeMacHandler,
   onUnlinkNodeMac?: UnlinkNodeMacHandler,
-  wolOptions?: {
-    readonly wolState?: WolUiState;
-    readonly onSaveWolEnabled?: SaveWolEnabledHandler;
-    readonly onWakeNode?: WakeNodeHandler;
-  }
+  panelOptions?: DetailPanelOptions
 ): void {
+  const readOnly = panelOptions?.readOnly === true;
+  const effSaveNodeState = readOnly ? undefined : onSaveNodeState;
+  const effSaveAlias = readOnly ? undefined : onSaveAlias;
+  const effSaveRouterIntruderPolicy = readOnly ? undefined : onSaveRouterIntruderPolicy;
+  const effSaveIconKind = readOnly ? undefined : onSaveIconKind;
+  const effDeleteNode = readOnly ? undefined : onDeleteNode;
+  const effSaveHypervisor = readOnly ? undefined : onSaveHypervisor;
+  const effLinkNodeMac = readOnly ? undefined : onLinkNodeMac;
+  const effUnlinkNodeMac = readOnly ? undefined : onUnlinkNodeMac;
+  const effSaveWolEnabled = readOnly ? undefined : panelOptions?.onSaveWolEnabled;
+  const effWakeNode = readOnly ? undefined : panelOptions?.onWakeNode;
+  const wolState = panelOptions?.wolState;
+
   const sigs = computeDetailSignatures(
     node,
     linkInfo,
     unsavedDescendantCount,
     thresholdsConfig,
-    wolOptions?.wolState
+    wolState
   );
   const existing = panelSessions.get(panel);
-  if (existing && existing.nodeId === node.id) {
+  if (existing && existing.nodeId === node.id && existing.readOnly === readOnly) {
     updateDetailSession(
       panel,
       existing,
@@ -1220,20 +1237,20 @@ export function renderDetailPanel(
       sigs,
       {
         onClose,
-        onSaveNodeState,
-        onSaveAlias,
-        onSaveRouterIntruderPolicy,
-        onSaveIconKind,
-        onDeleteNode,
-        onSaveHypervisor,
-        onLinkNodeMac,
-        onUnlinkNodeMac,
-        onSaveWolEnabled: wolOptions?.onSaveWolEnabled,
-        onWakeNode: wolOptions?.onWakeNode
+        onSaveNodeState: effSaveNodeState,
+        onSaveAlias: effSaveAlias,
+        onSaveRouterIntruderPolicy: effSaveRouterIntruderPolicy,
+        onSaveIconKind: effSaveIconKind,
+        onDeleteNode: effDeleteNode,
+        onSaveHypervisor: effSaveHypervisor,
+        onLinkNodeMac: effLinkNodeMac,
+        onUnlinkNodeMac: effUnlinkNodeMac,
+        onSaveWolEnabled: effSaveWolEnabled,
+        onWakeNode: effWakeNode
       },
       unsavedDescendantCount,
       thresholdsConfig,
-      wolOptions?.wolState
+      wolState
     );
     return;
   }
@@ -1280,45 +1297,40 @@ export function renderDetailPanel(
   );
 
   const alertHandle =
-    onSaveNodeState || onSaveRouterIntruderPolicy
+    effSaveNodeState || effSaveRouterIntruderPolicy
       ? appendAlertModeSelector(
           alertControlsHost,
           node,
-          onSaveNodeState,
-          onSaveRouterIntruderPolicy,
+          effSaveNodeState,
+          effSaveRouterIntruderPolicy,
           unsavedDescendantCount
         )
       : null;
-  const aliasCleanup = onSaveAlias ? appendAliasEditor(aliasHost, node, onSaveAlias) : null;
+  const aliasCleanup = effSaveAlias ? appendAliasEditor(aliasHost, node, effSaveAlias) : null;
   const hypervisorCleanup =
-    onSaveHypervisor && node.type === 'host'
-      ? appendHypervisorEditor(hypervisorHost, node, onSaveHypervisor)
+    effSaveHypervisor && node.type === 'host'
+      ? appendHypervisorEditor(hypervisorHost, node, effSaveHypervisor)
       : null;
   const macLinkCleanup =
-    (onLinkNodeMac || onUnlinkNodeMac) && node.id.startsWith('dev:')
-      ? appendMacLinkEditor(macLinkHost, node, onLinkNodeMac, onUnlinkNodeMac)
+    (effLinkNodeMac || effUnlinkNodeMac) && node.id.startsWith('dev:')
+      ? appendMacLinkEditor(macLinkHost, node, effLinkNodeMac, effUnlinkNodeMac)
       : null;
-  const iconCleanup = onSaveIconKind
-    ? appendIconKindSelector(iconHost, node, onSaveIconKind)
+  const iconCleanup = effSaveIconKind
+    ? appendIconKindSelector(iconHost, node, effSaveIconKind)
     : null;
   const wolCleanup =
-    (wolOptions?.onSaveWolEnabled || wolOptions?.onWakeNode) && isWolEligibleNode(node)
-      ? appendWolSection(
-          wolHost,
-          node,
-          wolOptions?.wolState,
-          wolOptions?.onSaveWolEnabled,
-          wolOptions?.onWakeNode
-        )
+    (effSaveWolEnabled || effWakeNode) && isWolEligibleNode(node)
+      ? appendWolSection(wolHost, node, wolState, effSaveWolEnabled, effWakeNode)
       : null;
   renderKvFields(kvHost, node, linkInfo, thresholdsConfig);
   appendDetailSections(sectionsHost, node);
-  const deleteCleanup = onDeleteNode
-    ? appendDeleteSection(deleteHost, panel, node, onDeleteNode, onClose)
+  const deleteCleanup = effDeleteNode
+    ? appendDeleteSection(deleteHost, panel, node, effDeleteNode, onClose)
     : null;
 
   const session: DetailPanelSession = {
     nodeId: node.id,
+    readOnly,
     globalSig: sigs.globalSig,
     aliasSig: sigs.aliasSig,
     hypervisorSig: sigs.hypervisorSig,

@@ -71,9 +71,12 @@ const IDENTITY_TOPOLOGY = {
 test('groups multi-IP chips, sorts IP conflicts after intruders, and links/unlinks secondary MACs', async ({
   page
 }) => {
-  const srv = await startTopologyFixtureServer(IDENTITY_TOPOLOGY, { expand_all_hosts: true });
+  const srv = await startTopologyFixtureServer(IDENTITY_TOPOLOGY);
   const calls: string[] = [];
   try {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('sb_pref_expand_all:', '1');
+    });
     await page.route('**/topology/node-identity', async (route) => {
       calls.push(route.request().method());
       await route.fulfill({

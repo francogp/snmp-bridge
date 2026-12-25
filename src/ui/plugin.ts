@@ -2,6 +2,14 @@
  * Embeddable IPDiff plugin entrypoint (SSR-safe; zero window/document access at module eval time).
  * Host applications should import the stylesheet explicitly: `import 'snmp-bridge/plugin.css'`.
  */
+import {
+  type AuthRole,
+  type AuthSessionPayload,
+  formatRangeLabel,
+  HISTORY_RANGE_OPTIONS_HOURS,
+  type HistoryRangeHours,
+  isHistoryRangeHours
+} from '../shared/auth.ts';
 import type { DeviceKind } from '../shared/deviceKinds.ts';
 import { countUnsavedDescendantsForRouter } from '../shared/intruder.ts';
 import type {
@@ -15,7 +23,6 @@ import type {
   TopologyLink,
   TopologyNode,
   TopologyPayload,
-  TopologyPrefs,
   WolResult,
   WolUiState
 } from '../shared/types.ts';
@@ -31,6 +38,8 @@ import {
 } from './historyView.ts';
 import type { NodePosition } from './layout.ts';
 import { createLegendPanel, type LegendItem } from './legendPanel.ts';
+import { readLocalTopologyPrefs, writeLocalTopologyPrefs } from './localPrefs.ts';
+import { createLoginView, type LoginViewHandle } from './loginView.ts';
 import { nodeSize } from './nodeGeometry.ts';
 import { centerViewBoxOnPoint, findMatchingNodeIds } from './nodeSearch.ts';
 import {
@@ -47,7 +56,7 @@ import { attachSvgCamera } from './svgCamera.ts';
 import { hEl, svgEl } from './svgDom.ts';
 import { openWolConfirmModal, WolHttpError } from './wolModal.ts';
 
-export type { TopologyNode, TopologyPayload, TopologyPrefs, HistoryPayload };
+export type { TopologyNode, TopologyPayload, HistoryPayload };
 
 export interface TopologyPluginOptions {
   readonly baseUrl?: string;
@@ -107,7 +116,14 @@ function resolveTheme(container: HTMLElement, mode: 'dark' | 'light' | 'auto'): 
 }
 
 const DEFAULT_REFRESH_MS = 30_000;
-
+const DEFAULT_HISTORY_HOURS: HistoryRangeHours = 24;
+const HOURS_PER_DAY = 24;
+const SECONDS_PER_MINUTE = 60;
+const PAD_TWO = 2;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
+const HTTP_NOT_MODIFIED = 304;
+const HTTP_TOO_MANY_REQUESTS = 429;
 const WOL_POLL_INTERVAL_MS = 5_000;
 const WOL_TIMEOUT_MS = 60_000;
 
@@ -159,7 +175,7 @@ export function mountTopologyWidget(
   tabTopo.id = 'sb-tab-topo';
   tabTopo.type = 'button';
   tabTopo.setAttribute('aria-pressed', 'true');
-  const tabHist = hEl('button', 'sb-btn', 'Histórico 24h');
+  const tabHist = hEl('button', 'sb-btn', 'Histórico');
   tabHist.id = 'sb-tab-hist';
   tabHist.type = 'button';
   tabHist.setAttribute('aria-pressed', 'false');
@@ -187,7 +203,29 @@ export function mountTopologyWidget(
   earChk.checked = true;
   earLabel.append(earChk, globalThis.document.createTextNode('Mostrar estados'));
 
-  headerLeft.append(refreshBtn, fitBtn, titleWrap, tabs, expandLabel, earLabel);
+  const authBadge = hEl('span', 'sb-auth-badge');
+  authBadge.id = 'sb-auth-badge';
+  authBadge.hidden = true;
+  const loginBtn = hEl('button', 'sb-btn sb-btn-login', 'Iniciar sesión');
+  loginBtn.id = 'sb-btn-login';
+  loginBtn.type = 'button';
+  loginBtn.hidden = true;
+  const logoutBtn = hEl('button', 'sb-btn sb-btn-logout', 'Salir');
+  logoutBtn.id = 'sb-btn-logout';
+  logoutBtn.type = 'button';
+  logoutBtn.hidden = true;
+
+  headerLeft.append(
+    refreshBtn,
+    fitBtn,
+    titleWrap,
+    tabs,
+    expandLabel,
+    earLabel,
+    authBadge,
+    loginBtn,
+    logoutBtn
+  );
   const statusBar = hEl('div', 'sb-status-row');
   header.append(headerLeft, statusBar);
 
@@ -226,7 +264,12 @@ export function mountTopologyWidget(
     return opt;
   };
   histSwitchSelect.appendChild(makeAllDevicesOption());
-  histToolbar.append(histFilter, histSwitchSelect);
+  const histRangeSelect = globalThis.document.createElement('select');
+  histRangeSelect.id = 'sb-hist-range';
+  histRangeSelect.name = 'history_range';
+  histRangeSelect.className = 'sb-hist-range';
+  histRangeSelect.setAttribute('aria-label', 'Rango temporal de histórico');
+  histToolbar.append(histFilter, histSwitchSelect, histRangeSelect);
   const charts = hEl('div', 'sb-chart-grid');
   histView.append(histToolbar, charts);
 
@@ -425,6 +468,272 @@ export function mountTopologyWidget(
     }
   };
 
+  let currentRole: AuthRole | null = null;
+  let currentUsername: string | null = null;
+  let publicViewerEnabled = false;
+  let isAuthenticated = false;
+  let activeLoginView: LoginViewHandle | null = null;
+  let authBootErrorBox: HTMLElement | null = null;
+
+  const isAdminRole = (): boolean => currentRole === 'admin';
+
+  const stopTimers = (): void => {
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+    if (fastScanTimer !== null) {
+      clearTimeout(fastScanTimer);
+      fastScanTimer = null;
+    }
+    clearWolPollTimer();
+  };
+
+  const applyAuthRoleUi = (): void => {
+    const admin = isAdminRole();
+    refreshBtn.hidden = !admin;
+    tabSettings.hidden = !admin;
+    if (!admin && main.classList.contains('sb-settings-open')) {
+      showTopoTab();
+    }
+    if (isAuthenticated && currentRole) {
+      authBadge.hidden = false;
+      authBadge.className = `sb-auth-badge ${admin ? 'sb-role-badge-admin' : 'sb-role-badge-viewer'}`;
+      const roleText = admin ? 'Admin' : 'Solo lectura';
+      authBadge.textContent = currentUsername ? `${currentUsername} · ${roleText}` : roleText;
+      loginBtn.hidden = true;
+      logoutBtn.hidden = false;
+    } else if (publicViewerEnabled && currentRole === 'viewer') {
+      authBadge.hidden = false;
+      authBadge.className = 'sb-auth-badge sb-role-badge-viewer';
+      authBadge.textContent = 'Solo lectura';
+      loginBtn.hidden = false;
+      logoutBtn.hidden = true;
+    } else {
+      authBadge.hidden = true;
+      loginBtn.hidden = true;
+      logoutBtn.hidden = true;
+    }
+  };
+
+  const clearAuthErrorBox = (): void => {
+    authBootErrorBox?.remove();
+    authBootErrorBox = null;
+  };
+
+  const unmountLoginView = (): void => {
+    if (activeLoginView) {
+      activeLoginView.destroy();
+      activeLoginView = null;
+    }
+  };
+
+  const resetAuthState = (): void => {
+    lastEtag = null;
+    historyEtags.clear();
+    historyByHours.clear();
+    isAuthenticated = false;
+    currentUsername = null;
+    currentRole = null;
+  };
+
+  const syncHistoryRangeOptions = (retentionDays: number | null): void => {
+    const allowed =
+      retentionDays === null
+        ? [...HISTORY_RANGE_OPTIONS_HOURS]
+        : HISTORY_RANGE_OPTIONS_HOURS.filter(
+            (h) =>
+              h <= Math.max(DEFAULT_HISTORY_HOURS, retentionDays * HOURS_PER_DAY) ||
+              h === DEFAULT_HISTORY_HOURS
+          );
+    const optionsList = allowed.length > 0 ? allowed : [DEFAULT_HISTORY_HOURS];
+    if (retentionDays !== null && !optionsList.includes(activeHistoryHours)) {
+      activeHistoryHours = DEFAULT_HISTORY_HOURS;
+      writeLocalTopologyPrefs(baseUrl, { history_hours: activeHistoryHours });
+    }
+    histRangeSelect.textContent = '';
+    for (const h of optionsList) {
+      const opt = globalThis.document.createElement('option');
+      opt.value = String(h);
+      opt.textContent = formatRangeLabel(h);
+      histRangeSelect.appendChild(opt);
+    }
+    histRangeSelect.value = String(activeHistoryHours);
+  };
+
+  const showAuthBootError = (message: string): void => {
+    stopTimers();
+    unmountLoginView();
+    clearAuthErrorBox();
+    header.hidden = true;
+    main.hidden = true;
+    const box = hEl('main', 'sb-login-root sb-login-single');
+    const card = hEl('div', 'sb-login-form-wrap');
+    card.appendChild(hEl('h1', 'sb-login-title', 'No se pudo verificar la sesión'));
+    const alertEl = hEl('div', 'sb-login-alert', message);
+    alertEl.setAttribute('role', 'alert');
+    const retryBtn = hEl('button', 'sb-login-submit', 'Reintentar');
+    retryBtn.id = 'sb-auth-retry';
+    retryBtn.type = 'button';
+    retryBtn.addEventListener(
+      'click',
+      () => {
+        void bootstrapAuth();
+      },
+      { once: true }
+    );
+    card.append(alertEl, retryBtn);
+    box.appendChild(card);
+    root.appendChild(box);
+    authBootErrorBox = box;
+  };
+
+  const handleLoginSubmit = async (username: string, password: string): Promise<void> => {
+    try {
+      const res = await fetchFn(`${baseUrl}/topology/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      });
+      if (res.status === HTTP_TOO_MANY_REQUESTS) {
+        let retrySec: number | null = null;
+        try {
+          const body = (await res.json()) as { retry_after_sec?: number };
+          if (typeof body.retry_after_sec === 'number') retrySec = body.retry_after_sec;
+        } catch {
+          // Keep generic rate-limit copy
+        }
+        if (retrySec !== null) {
+          const totalSec = Math.max(0, Math.ceil(retrySec));
+          const mins = String(Math.floor(totalSec / SECONDS_PER_MINUTE));
+          const secs = String(totalSec % SECONDS_PER_MINUTE).padStart(PAD_TWO, '0');
+          activeLoginView?.setError(
+            `Demasiados intentos. Esperá ${mins}:${secs} antes de volver a intentar.`
+          );
+        } else {
+          activeLoginView?.setError('Demasiados intentos. Esperá unos minutos.');
+        }
+        return;
+      }
+      if (res.status === HTTP_UNAUTHORIZED) {
+        activeLoginView?.setError('Usuario o contraseña incorrectos. Verificá tus credenciales.');
+        return;
+      }
+      if (!res.ok) {
+        activeLoginView?.setError('No se pudo conectar con el servidor. Intentá nuevamente.');
+        return;
+      }
+      const session = (await res.json()) as AuthSessionPayload;
+      if (!destroyed) {
+        enterAppWithSession(session);
+      }
+    } catch {
+      activeLoginView?.setError('No se pudo conectar con el servidor. Intentá nuevamente.');
+    }
+  };
+
+  const showLoginScreen = (notice?: string): void => {
+    stopTimers();
+    clearAuthErrorBox();
+    unmountLoginView();
+    destroyDetailPanel(detailPanel);
+    closeDetailPanel();
+    header.hidden = true;
+    main.hidden = true;
+    activeLoginView = createLoginView({
+      siteName: options.siteName ?? 'Homelab',
+      embed: Boolean(options.embed),
+      publicViewerEnabled,
+      initialNotice: notice,
+      onSubmit: handleLoginSubmit,
+      onCancelToViewer: publicViewerEnabled
+        ? () => {
+            unmountLoginView();
+            header.hidden = false;
+            main.hidden = false;
+            currentRole = 'viewer';
+            isAuthenticated = false;
+            currentUsername = null;
+            applyAuthRoleUi();
+            if (lastData) renderGraph(lastData, true);
+            rearmPollTimer(currentRefreshMs);
+            void fetchTopology();
+          }
+        : undefined
+    });
+    root.appendChild(activeLoginView.element);
+    activeLoginView.focus();
+  };
+
+  const handleUnauthorizedResponse = (): void => {
+    resetAuthState();
+    showLoginScreen('Tu sesión caducó. Iniciá sesión para continuar.');
+  };
+
+  const handleForbiddenDowngrade = async (): Promise<void> => {
+    if (!publicViewerEnabled) return;
+    try {
+      const res = await fetchFn(`${baseUrl}/topology/auth/session`);
+      if (!res.ok) return;
+      const session = (await res.json()) as AuthSessionPayload;
+      if (destroyed) return;
+      const wasAdmin = isAdminRole();
+      isAuthenticated = session.authenticated;
+      currentRole = session.authenticated ? session.role : 'viewer';
+      currentUsername = session.authenticated ? session.username : null;
+      applyAuthRoleUi();
+      if (wasAdmin && !isAdminRole()) {
+        reportError(new Error('Tu sesión pasó a modo solo lectura.'), HTTP_FORBIDDEN);
+        authBadge.title = 'Tu sesión caducó. Modo solo lectura activo.';
+      }
+      if (lastData) renderGraph(lastData, true);
+    } catch {
+      // Ignore transient network errors during role check
+    }
+  };
+
+  const enterAppWithSession = (session: AuthSessionPayload): void => {
+    clearAuthErrorBox();
+    unmountLoginView();
+    publicViewerEnabled = session.public_viewer_enabled;
+    isAuthenticated = session.authenticated;
+    currentRole = session.authenticated
+      ? session.role
+      : session.public_viewer_enabled
+        ? 'viewer'
+        : null;
+    currentUsername = session.authenticated ? session.username : null;
+    header.hidden = false;
+    main.hidden = false;
+    applyAuthRoleUi();
+    rearmPollTimer(currentRefreshMs);
+    if (lastData) renderGraph(lastData, true);
+    void Promise.allSettled([fetchSettings(), fetchTopology(), fetchHistory()]);
+  };
+
+  const bootstrapAuth = async (): Promise<void> => {
+    if (destroyed) return;
+    try {
+      const res = await fetchFn(`${baseUrl}/topology/auth/session`);
+      if (!res.ok) {
+        showAuthBootError(`No se pudo verificar la sesión (HTTP ${String(res.status)}).`);
+        return;
+      }
+      const session = (await res.json()) as AuthSessionPayload;
+      if (destroyed) return;
+      publicViewerEnabled = session.public_viewer_enabled;
+      if (session.authenticated || session.public_viewer_enabled) {
+        enterAppWithSession(session);
+        return;
+      }
+      showLoginScreen();
+    } catch {
+      if (!destroyed) {
+        showAuthBootError('Error de conexión al verificar la sesión.');
+      }
+    }
+  };
+
   const runNodeMutation = async (
     nodeId: string,
     path: string,
@@ -440,6 +749,13 @@ export function mountTopologyWidget(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      if (res.status === HTTP_UNAUTHORIZED) {
+        handleUnauthorizedResponse();
+        return false;
+      }
+      if (res.status === HTTP_FORBIDDEN) {
+        void handleForbiddenDowngrade();
+      }
       if (!res.ok) {
         reportError(new Error(`HTTP ${String(res.status)} ${errorLabel}`), res.status);
         return false;
@@ -609,6 +925,13 @@ export function mountTopologyWidget(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: nodeId })
       });
+      if (res.status === HTTP_UNAUTHORIZED) {
+        handleUnauthorizedResponse();
+        throw new WolHttpError(res.status, 'Sesión expirada');
+      }
+      if (res.status === HTTP_FORBIDDEN) {
+        void handleForbiddenDowngrade();
+      }
       if (!res.ok) {
         let detail = `HTTP ${String(res.status)}`;
         try {
@@ -649,31 +972,18 @@ export function mountTopologyWidget(
   };
 
   const deleteNode = async (nodeId: string): Promise<boolean> => {
-    detailMutationInFlight = true;
-    try {
-      const res = await fetchFn(`${baseUrl}/topology/node`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: nodeId })
-      });
-      if (!res.ok) {
-        reportError(new Error(`HTTP ${res.status} deleting node`), res.status);
-        return false;
-      }
-      const raw: unknown = await res.json();
-      if (!raw || typeof raw !== 'object') return false;
-      const body = raw as { topology?: TopologyPayload; etag?: string };
-      if (destroyed) return true;
-      if (typeof body.etag === 'string') lastEtag = body.etag;
-      if (selectedNodeId === nodeId) closeDetailPanel();
-      if (body.topology) renderGraph(body.topology, true);
-      return true;
-    } catch (err) {
-      reportError(err);
-      return false;
-    } finally {
-      detailMutationInFlight = false;
+    const ok = await runNodeMutation(
+      nodeId,
+      '/topology/node',
+      { id: nodeId },
+      'deleting node',
+      true,
+      'DELETE'
+    );
+    if (ok && selectedNodeId === nodeId) {
+      closeDetailPanel();
     }
+    return ok;
   };
 
   const renderSelectedDetail = (
@@ -681,25 +991,27 @@ export function mountTopologyWidget(
     inc: TopologyLink | undefined,
     unsavedCount: number
   ): void => {
+    const admin = isAdminRole();
     renderDetailPanel(
       detailPanel,
       node,
       inc,
       closeDetailPanel,
-      saveNodeState,
-      saveNodeAlias,
-      saveRouterIntruderPolicy,
-      saveNodeIconKind,
-      deleteNode,
-      saveNodeHypervisor,
+      admin ? saveNodeState : undefined,
+      admin ? saveNodeAlias : undefined,
+      admin ? saveRouterIntruderPolicy : undefined,
+      admin ? saveNodeIconKind : undefined,
+      admin ? deleteNode : undefined,
+      admin ? saveNodeHypervisor : undefined,
       unsavedCount,
       currentThresholdsConfig,
-      linkNodeMac,
-      unlinkNodeMac,
+      admin ? linkNodeMac : undefined,
+      admin ? unlinkNodeMac : undefined,
       {
+        readOnly: !admin,
         wolState: wolStates.get(node.id),
-        onSaveWolEnabled: saveNodeWolEnabled,
-        onWakeNode: handleWakeNode
+        onSaveWolEnabled: admin ? saveNodeWolEnabled : undefined,
+        onWakeNode: admin ? handleWakeNode : undefined
       }
     );
   };
@@ -749,6 +1061,7 @@ export function mountTopologyWidget(
       rearmPollTimer(nextRefreshMs);
     }
     settingsPanel.update(payload, force);
+    syncHistoryRangeOptions(payload.runtime.retention_days);
     if (lastData) renderGraph(lastData);
   };
 
@@ -758,6 +1071,13 @@ export function mountTopologyWidget(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch)
     });
+    if (res.status === HTTP_UNAUTHORIZED) {
+      handleUnauthorizedResponse();
+      throw new Error('Sesión expirada');
+    }
+    if (res.status === HTTP_FORBIDDEN) {
+      void handleForbiddenDowngrade();
+    }
     if (!res.ok) {
       let errMsg = `HTTP ${String(res.status)} guardando configuración`;
       try {
@@ -791,7 +1111,9 @@ export function mountTopologyWidget(
   container.textContent = '';
   container.appendChild(root);
 
-  const expandedParents = new Set<string>();
+  const initialPrefs = readLocalTopologyPrefs(baseUrl);
+  const expandedParents = new Set<string>(initialPrefs.expanded_parents);
+  let activeHistoryHours: HistoryRangeHours = initialPrefs.history_hours;
   const ARP_COLLAPSED_PREFIX = 'sb_arp_collapsed:';
   const collapsedArpParents = new Set<string>();
   const hydratedArpParents = new Set<string>();
@@ -820,9 +1142,14 @@ export function mountTopologyWidget(
       if (isArpCollapsed(n.id)) collapsedArpParents.add(n.id);
     }
   };
-  let expandAllHosts = false;
-  let showStatusEar = true;
+  let expandAllHosts = initialPrefs.expand_all_hosts;
+  let showStatusEar = initialPrefs.show_status_ear;
+  expandChk.checked = expandAllHosts;
+  earChk.checked = showStatusEar;
   let lastEtag: string | null = null;
+  const historyEtags = new Map<HistoryRangeHours, string>();
+  const historyByHours = new Map<HistoryRangeHours, HistoryPayload>();
+  let historyFetchSeq = 0;
   let lastData: TopologyPayload | null = null;
   let lastHistory: HistoryPayload | null = null;
   let selectedNodeId: string | null = null;
@@ -963,7 +1290,7 @@ export function mountTopologyWidget(
       showStatusEar,
       thresholdsConfig: currentThresholdsConfig,
       wolStates,
-      onWakeNode: handleWakeNode,
+      ...(isAdminRole() ? { onWakeNode: handleWakeNode } : {}),
       collapsedArpParents,
       onToggleArpSection: (parentId) => {
         toggleArpCollapsed(parentId);
@@ -979,6 +1306,7 @@ export function mountTopologyWidget(
       onToggleExpand: (nodeId) => {
         if (expandedParents.has(nodeId)) expandedParents.delete(nodeId);
         else expandedParents.add(nodeId);
+        writeLocalTopologyPrefs(baseUrl, { expanded_parents: [...expandedParents] });
         if (lastData) renderGraph(lastData);
       },
       onToggleQueues: (nodeId) => {
@@ -1044,51 +1372,75 @@ export function mountTopologyWidget(
   };
 
   const fetchTopology = async (): Promise<void> => {
-    if (destroyed) return;
+    if (destroyed || activeLoginView !== null) return;
     try {
       const headers: HeadersInit = lastEtag ? { 'If-None-Match': lastEtag } : {};
       const res = await fetchFn(`${baseUrl}/topology/data`, { headers });
-      if (res.status === 304 && lastData) return;
+      if (res.status === HTTP_UNAUTHORIZED) {
+        handleUnauthorizedResponse();
+        return;
+      }
+      if (res.status === HTTP_NOT_MODIFIED && lastData) return;
       if (!res.ok) {
         reportError(new Error(`HTTP ${res.status} fetching topology`), res.status);
         return;
       }
       lastEtag = res.headers.get('ETag');
       const data = (await res.json()) as TopologyPayload;
-      if (!destroyed) renderGraph(data);
+      if (!destroyed && activeLoginView === null) renderGraph(data);
     } catch (err) {
       reportError(err);
     }
   };
 
-  const fetchHistory = async (): Promise<void> => {
-    if (destroyed) return;
+  const applyHistoryPayload = (data: HistoryPayload): void => {
+    lastHistory = data;
+    const prevSw = histSwitchSelect.value;
+    histSwitchSelect.textContent = '';
+    histSwitchSelect.appendChild(makeAllDevicesOption());
+    for (const item of listHistoryFilterOptions(data, lastData?.nodes)) {
+      const opt = globalThis.document.createElement('option');
+      opt.value = item.value;
+      opt.textContent = item.label;
+      histSwitchSelect.appendChild(opt);
+    }
+    if ([...histSwitchSelect.options].some((o) => o.value === prevSw)) {
+      histSwitchSelect.value = prevSw;
+    }
+    renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value, lastData?.nodes);
+    if (selectedNodeId) {
+      const sel = lastNodeById.get(selectedNodeId);
+      if (sel) syncDetailHistoryCharts(sel);
+    }
+  };
+
+  const fetchHistory = async (hours: HistoryRangeHours = activeHistoryHours): Promise<void> => {
+    if (destroyed || activeLoginView !== null) return;
+    const seq = ++historyFetchSeq;
+    const cachedEtag = historyEtags.get(hours);
+    const headers: HeadersInit = cachedEtag ? { 'If-None-Match': cachedEtag } : {};
     try {
-      const res = await fetchFn(`${baseUrl}/topology/history?hours=24`);
+      const res = await fetchFn(`${baseUrl}/topology/history?hours=${String(hours)}`, { headers });
+      if (seq !== historyFetchSeq || destroyed || activeLoginView !== null) return;
+      if (res.status === HTTP_UNAUTHORIZED) {
+        handleUnauthorizedResponse();
+        return;
+      }
+      if (res.status === HTTP_NOT_MODIFIED) {
+        const cached = historyByHours.get(hours);
+        if (cached) applyHistoryPayload(cached);
+        return;
+      }
       if (!res.ok) {
         reportError(new Error(`HTTP ${res.status} fetching history`), res.status);
         return;
       }
+      const etag = res.headers.get('ETag');
+      if (etag) historyEtags.set(hours, etag);
       const data = (await res.json()) as HistoryPayload;
-      if (destroyed) return;
-      lastHistory = data;
-      const prevSw = histSwitchSelect.value;
-      histSwitchSelect.textContent = '';
-      histSwitchSelect.appendChild(makeAllDevicesOption());
-      for (const item of listHistoryFilterOptions(data, lastData?.nodes)) {
-        const opt = globalThis.document.createElement('option');
-        opt.value = item.value;
-        opt.textContent = item.label;
-        histSwitchSelect.appendChild(opt);
-      }
-      if ([...histSwitchSelect.options].some((o) => o.value === prevSw)) {
-        histSwitchSelect.value = prevSw;
-      }
-      renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value, lastData?.nodes);
-      if (selectedNodeId) {
-        const sel = lastNodeById.get(selectedNodeId);
-        if (sel) syncDetailHistoryCharts(sel);
-      }
+      if (seq !== historyFetchSeq || destroyed || activeLoginView !== null) return;
+      historyByHours.set(hours, data);
+      applyHistoryPayload(data);
     } catch (err) {
       reportError(err);
     }
@@ -1133,28 +1485,26 @@ export function mountTopologyWidget(
     }
   });
 
-  const fetchPrefs = async (): Promise<void> => {
-    try {
-      const res = await fetchFn(`${baseUrl}/topology/prefs`);
-      if (!res.ok) return;
-      const prefs = (await res.json()) as TopologyPrefs;
-      const nextExpand = Boolean(prefs.expand_all_hosts);
-      const nextEar = prefs.show_status_ear !== false;
-      const changed = nextExpand !== expandAllHosts || nextEar !== showStatusEar;
-      expandAllHosts = nextExpand;
-      showStatusEar = nextEar;
-      expandChk.checked = expandAllHosts;
-      earChk.checked = showStatusEar;
-      if (changed && lastData) renderGraph(lastData);
-    } catch {
-      // Optional endpoint; default false
-    }
-  };
+  bind(histRangeSelect, 'change', () => {
+    const parsed = Number.parseInt(histRangeSelect.value, 10);
+    if (!isHistoryRangeHours(parsed)) return;
+    activeHistoryHours = parsed;
+    writeLocalTopologyPrefs(baseUrl, { history_hours: parsed });
+    void fetchHistory(parsed);
+  });
 
   const fetchSettings = async (): Promise<void> => {
-    if (destroyed) return;
+    if (destroyed || activeLoginView !== null) return;
     try {
       const res = await fetchFn(`${baseUrl}/topology/settings`);
+      if (res.status === HTTP_UNAUTHORIZED) {
+        handleUnauthorizedResponse();
+        return;
+      }
+      if (res.status === HTTP_FORBIDDEN) {
+        void handleForbiddenDowngrade();
+        return;
+      }
       if (!res.ok) {
         settingsPanel.setError(`No se pudo cargar la configuración (HTTP ${String(res.status)}).`);
         return;
@@ -1194,24 +1544,45 @@ export function mountTopologyWidget(
     fitAll();
   });
 
-  const persistPrefs = (patch: Partial<TopologyPrefs>): void => {
-    void fetchFn(`${baseUrl}/topology/prefs`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
-    }).catch((err: unknown) => {
-      console.warn('Failed to persist topology prefs:', err);
-    });
-  };
+  bind(loginBtn, 'click', () => {
+    showLoginScreen();
+  });
+  bind(logoutBtn, 'click', () => {
+    void (async () => {
+      try {
+        const res = await fetchFn(`${baseUrl}/topology/auth/logout`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}'
+        });
+        if (res.ok) {
+          const next = (await res.json()) as AuthSessionPayload;
+          publicViewerEnabled = next.public_viewer_enabled;
+        }
+      } catch {
+        // Proceed to local sign-out state regardless
+      }
+      if (destroyed) return;
+      resetAuthState();
+      if (publicViewerEnabled) {
+        currentRole = 'viewer';
+        applyAuthRoleUi();
+        if (lastData) renderGraph(lastData, true);
+      } else {
+        showLoginScreen();
+      }
+    })();
+  });
+
   bind(expandChk, 'change', () => {
     expandAllHosts = expandChk.checked;
+    writeLocalTopologyPrefs(baseUrl, { expand_all_hosts: expandAllHosts });
     if (lastData) renderGraph(lastData);
-    persistPrefs({ expand_all_hosts: expandAllHosts });
   });
   bind(earChk, 'change', () => {
     showStatusEar = earChk.checked;
+    writeLocalTopologyPrefs(baseUrl, { show_status_ear: showStatusEar });
     if (lastData) renderGraph(lastData);
-    persistPrefs({ show_status_ear: showStatusEar });
   });
 
   bind(refreshBtn, 'click', () => {
@@ -1220,6 +1591,14 @@ export function mountTopologyWidget(
       refreshBtn.textContent = 'Refrescando…';
       try {
         const res = await fetchFn(`${baseUrl}/topology/refresh`, { method: 'POST' });
+        if (res.status === HTTP_UNAUTHORIZED) {
+          handleUnauthorizedResponse();
+          return;
+        }
+        if (res.status === HTTP_FORBIDDEN) {
+          void handleForbiddenDowngrade();
+          return;
+        }
         if (res.ok) {
           const data = (await res.json()) as {
             triggered?: boolean;
@@ -1252,14 +1631,14 @@ export function mountTopologyWidget(
       clearInterval(timer);
       timer = null;
     }
-    if (destroyed || globalThis.document?.hidden) return;
+    if (destroyed || activeLoginView !== null || globalThis.document?.hidden) return;
     timer = setInterval(() => {
-      if (!globalThis.document?.hidden) void fetchTopology();
+      if (!globalThis.document?.hidden && activeLoginView === null) void fetchTopology();
     }, currentRefreshMs);
   };
-  rearmPollTimer(currentRefreshMs);
 
   const onVisibilityChange = (): void => {
+    if (activeLoginView !== null) return;
     if (globalThis.document?.hidden) {
       if (timer !== null) {
         clearInterval(timer);
@@ -1281,12 +1660,15 @@ export function mountTopologyWidget(
     globalThis.document?.removeEventListener('visibilitychange', onVisibilityChange);
   });
 
-  void Promise.allSettled([fetchPrefs(), fetchSettings(), fetchTopology(), fetchHistory()]);
+  syncHistoryRangeOptions(null);
+  void bootstrapAuth();
 
   return {
     refresh: fetchTopology,
     destroy: () => {
       destroyed = true;
+      unmountLoginView();
+      clearAuthErrorBox();
       if (vbSaveTimer !== null) {
         clearTimeout(vbSaveTimer);
         vbSaveTimer = null;

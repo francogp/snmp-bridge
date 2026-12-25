@@ -12,6 +12,7 @@ import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
+import { TEST_AUTH_ENV, loginTestAdmin } from '../tests/helpers/testAuth.ts';
 
 const SITE_NAME = 'Homelab';
 const REFRESH_SEC = '30';
@@ -164,7 +165,7 @@ function startParityServer(
   getPrefs: () => boolean;
   getRefreshCount: () => number;
 }> {
-  let expandAllHosts = false;
+  const expandAllHosts = false;
   let refreshCount = 0;
 
   const srv: Server = createServer((req, res) => {
@@ -198,27 +199,22 @@ function startParityServer(
       res.end(JSON.stringify(FIXTURE_TOPOLOGY));
       return;
     }
+    if (url.pathname === '/topology/auth/session' && method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          authenticated: true,
+          username: 'admin',
+          role: 'admin',
+          expires_at: 9_999_999_999,
+          public_viewer_enabled: false
+        })
+      );
+      return;
+    }
     if (url.pathname === '/topology/history' && method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(FIXTURE_HISTORY));
-      return;
-    }
-    if (url.pathname === '/topology/prefs' && method === 'GET') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ expand_all_hosts: expandAllHosts }));
-      return;
-    }
-    if (url.pathname === '/topology/prefs' && method === 'PUT') {
-      const chunks: Buffer[] = [];
-      req.on('data', (c: Buffer) => chunks.push(c));
-      req.on('end', () => {
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-          expand_all_hosts?: boolean;
-        };
-        expandAllHosts = Boolean(parsed.expand_all_hosts);
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ expand_all_hosts: expandAllHosts }));
-      });
       return;
     }
     if (url.pathname === '/topology/refresh' && method === 'POST') {
@@ -288,7 +284,7 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         await expect(tsPage.locator('#app')).toHaveAttribute('data-refresh-seconds', REFRESH_SEC);
       }
 
-      // 1. Header controls & button labels parity (normalize diacritics for Topología / Histórico 24h)
+      // 1. Header controls & button labels parity (normalize diacritics for Topología / Histórico)
       const stripDiacritics = (text: string): string =>
         text
           .normalize('NFD')
@@ -302,7 +298,7 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         'Refrescar',
         'Centrar todo',
         'Topologia',
-        'Historico 24h',
+        'Historico',
         'Expandir hosts'
       ]) {
         expect(mainHeaderText).toContain(stripDiacritics(label));
@@ -396,8 +392,9 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
       await tsPage.locator('#sb-btn-refresh').click();
 
       if (mainSrv && tsSrv) {
-        await expect.poll(() => mainSrv.getPrefs()).toBe(true);
-        await expect.poll(() => tsSrv.getPrefs()).toBe(true);
+        await expect
+          .poll(() => tsPage.evaluate(() => window.localStorage.getItem('sb_pref_expand_all:')))
+          .toBe('1');
         await expect.poll(() => mainSrv.getRefreshCount()).toBeGreaterThanOrEqual(1);
         await expect.poll(() => tsSrv.getRefreshCount()).toBeGreaterThanOrEqual(1);
       }
@@ -425,6 +422,7 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
     const dir = mkdtempSync(join(tmpdir(), 'e2e-real-srv-'));
     const dbPath = join(dir, 'metrics.db');
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'e2e-test-api-key-super-long-valid-1234',
       BRIDGE_DB_PATH: dbPath,
       ROUTER_ENABLED: 'false',
@@ -457,23 +455,26 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
       expect(htmlText).toContain('data-refresh-seconds="30"');
       expect(htmlText).not.toContain('__REFRESH_SECONDS__');
 
-      const dataRes = await request.get(`${base}/topology/data`);
+      const adminCookie = await loginTestAdmin(base);
+      const dataRes = await request.get(`${base}/topology/data`, {
+        headers: { cookie: adminCookie }
+      });
       expect(dataRes.status()).toBe(200);
       const etag = dataRes.headers().etag ?? '';
       expect(etag.length).toBeGreaterThan(2);
       const notMod = await request.get(`${base}/topology/data`, {
-        headers: { 'If-None-Match': etag }
+        headers: { 'If-None-Match': etag, cookie: adminCookie }
       });
       expect(notMod.status()).toBe(304);
 
-      const putPrefs = await request.put(`${base}/topology/prefs`, {
-        data: { expand_all_hosts: true }
+      const prefsGone = await request.get(`${base}/topology/prefs`, {
+        headers: { cookie: adminCookie }
       });
-      expect(putPrefs.status()).toBe(200);
-      const getPrefs = await request.get(`${base}/topology/prefs`);
-      expect(await getPrefs.json()).toEqual({ expand_all_hosts: true, show_status_ear: true });
+      expect(prefsGone.status()).toBe(404);
 
-      const hist = await request.get(`${base}/topology/history?hours=24`);
+      const hist = await request.get(`${base}/topology/history?hours=24`, {
+        headers: { cookie: adminCookie }
+      });
       expect(hist.status()).toBe(200);
     } finally {
       await new Promise<void>((res) => server.close(() => res()));

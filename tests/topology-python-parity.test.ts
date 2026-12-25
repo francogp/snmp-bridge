@@ -4,10 +4,12 @@ import { loadSettings } from '../src/server/config.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 describe('topology synthetic 1:1 parity with Python (192.168.88.210)', () => {
   it('resolves physical router FDB port (ether3) instead of bridge-local and marks Wi-Fi links status up', () => {
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-key-123456',
       LAN_CIDRS: '192.168.88.0/24',
       ROUTER_ENABLED: 'false',

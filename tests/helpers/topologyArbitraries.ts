@@ -10,6 +10,7 @@ import {
   inferMultiDeviceTree,
   type TreeDeviceInput
 } from '../../src/server/topologyBuilder.ts';
+import { TEST_AUTH_ENV } from './testAuth.ts';
 export { buildTopologyPayload, inferMultiDeviceTree, type TreeDeviceInput };
 
 export interface PbtConfig {
@@ -34,6 +35,7 @@ export function makeMac(index: number): string {
 
 export function makeMinimalSettings(overrides: Record<string, string> = {}): Settings {
   return loadSettings({
+    ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     ROUTER_ENABLED: 'true',
     ROUTER_HOST: '192.168.88.1',

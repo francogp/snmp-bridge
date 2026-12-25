@@ -14,6 +14,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 
 ## Key Files
 
+- [auth.ts](auth.ts) — Shared `AUTH_ROLES`, session/login payloads, credential bounds, and history range options (`24h`/`7d`/`30d`/`90d`).
 - [deviceIdentity.ts](deviceIdentity.ts) — Canonical `dev:<MAC>` ID helpers, physical MAC eligibility filters, OEM serial sanitizer, and multi-IP/MAC pair builder.
 - [deviceKinds.ts](deviceKinds.ts) — Canonical `DEVICE_KINDS` union, type guard, and Spanish labels for UI icon overrides.
 - [diskFormat.ts](diskFormat.ts) — Pure disk name, size formatting, and fullest-volume selection helpers.
@@ -26,7 +27,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [serialSanitizer.ts](serialSanitizer.ts) — OEM serial number and SMBIOS UUID sanitizer rejecting dummy vendor placeholders.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
 - [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults, per-`DeviceKind` resolution, and fail-loud validation for runtime settings overrides.
-- [types.ts](types.ts) — Canonical topology, device, alert, history, and API payload TypeScript interfaces.
+- [types.ts](types.ts) — Canonical topology, device, alert, history (`hours`, `bucket_seconds`), and API payload TypeScript interfaces (`TopologyPrefs` removed in favor of browser `localStorage`).
 - [vmVendor.ts](vmVendor.ts) — Closed `VmNicVendor` detection and display labels shared by server and UI.
 - [wol.ts](wol.ts) — Pure Wake-on-LAN magic packet builder, IPv4 broadcast calculator, standby port predicate, and online guard.
 

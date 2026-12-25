@@ -1,7 +1,8 @@
 /**
- * 24-hour history SVG charts with real-first 2-line port titles, automatic temperature
+ * Multi-range history SVG charts with real-first 2-line port titles, automatic temperature
  * charts, switch selector + search filtering, and reusable node-scoped detail/tooltip views.
  */
+import { formatRangeLabel } from '../shared/auth.ts';
 import type { HistoryPayload, HistoryPoint, TopologyNode } from '../shared/types.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
@@ -27,10 +28,11 @@ interface ChartSpec {
   readonly points: readonly HistoryPoint[];
   readonly series: readonly ChartSeries[];
   readonly unit: string;
+  readonly hours?: number;
 }
 
 const CHART_EMPTY_X = 200;
-const CHART_EMPTY_Y = 65;
+const CHART_EMPTY_Y = 68;
 const CHART_EMPTY_FONT = 11;
 const CHART_LABEL_X = 6;
 const CHART_STROKE_W = 1.8;
@@ -39,6 +41,8 @@ const SPARK_STROKE_W = 1.5;
 const SPARK_DOT_R = 2.5;
 const CHART_LABEL_Y = 12;
 const CHART_LABEL_FONT = 9;
+const CHART_AXIS_Y = 130;
+const CHART_AXIS_FONT = 8.5;
 const CHART_PLOT_W = 380;
 const CHART_PLOT_X_OFFSET = 10;
 const CHART_PLOT_BOTTOM_Y = 105;
@@ -47,6 +51,58 @@ const SPARK_W = 220;
 const SPARK_H = 44;
 const SPARK_PAD = 4;
 const MAX_TOOLTIP_SPARKLINES = 2;
+const DEFAULT_HISTORY_HOURS = 24;
+const MS_PER_SECOND = 1000;
+const AXIS_PAD_LEN = 2;
+
+function formatChartAxisTimestamp(tsSec: number, hours: number): string {
+  const zdt = Temporal.Instant.fromEpochMilliseconds(tsSec * MS_PER_SECOND).toZonedDateTimeISO(
+    Temporal.Now.timeZoneId()
+  );
+  const hh = String(zdt.hour).padStart(AXIS_PAD_LEN, '0');
+  const mm = String(zdt.minute).padStart(AXIS_PAD_LEN, '0');
+  if (hours <= DEFAULT_HISTORY_HOURS) return `${hh}:${mm}`;
+  const dd = String(zdt.day).padStart(AXIS_PAD_LEN, '0');
+  const mo = String(zdt.month).padStart(AXIS_PAD_LEN, '0');
+  return `${dd}/${mo} ${hh}:${mm}`;
+}
+
+function appendChartXAxis(
+  svg: SVGSVGElement,
+  points: readonly HistoryPoint[],
+  hours: number
+): void {
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (!first || !last) return;
+  const ticks: ReadonlyArray<{ readonly x: number; readonly anchor: string; readonly ts: number }> =
+    points.length === 1
+      ? [{ x: CHART_PLOT_X_OFFSET + CHART_PLOT_W / 2, anchor: 'middle', ts: first.ts }]
+      : [
+          { x: CHART_PLOT_X_OFFSET, anchor: 'start', ts: first.ts },
+          {
+            x: CHART_PLOT_X_OFFSET + CHART_PLOT_W / 2,
+            anchor: 'middle',
+            ts: points[Math.floor((points.length - 1) / 2)]?.ts ?? first.ts
+          },
+          { x: CHART_PLOT_X_OFFSET + CHART_PLOT_W, anchor: 'end', ts: last.ts }
+        ];
+  for (const t of ticks) {
+    svg.appendChild(
+      svgEl(
+        'text',
+        {
+          x: t.x,
+          y: CHART_AXIS_Y,
+          fill: '#71717a',
+          'font-size': CHART_AXIS_FONT,
+          'text-anchor': t.anchor
+        },
+        formatChartAxisTimestamp(t.ts, hours)
+      )
+    );
+  }
+}
 
 const PORT_TITLE_RE = /^(.+?)\s*\((.+)\)$/;
 
@@ -319,13 +375,14 @@ function collectHistorySpecs(data: HistoryPayload, nodes?: readonly TopologyNode
     });
   }
   pushSwitchPortHistorySpecs(specs, data, labelMap);
-  return specs;
+  const hours = data.hours ?? DEFAULT_HISTORY_HOURS;
+  return specs.map((s) => ({ ...s, hours }));
 }
 
 function renderChartCard(spec: ChartSpec): HTMLElement {
   const card = hEl('div', 'sb-chart-card');
   card.appendChild(buildChartHeading(spec.title));
-  const svg = svgEl('svg', { class: 'sb-chart-svg', viewBox: '0 0 400 120' });
+  const svg = svgEl('svg', { class: 'sb-chart-svg', viewBox: '0 0 400 136' });
   if (!spec.points.length) {
     svg.appendChild(
       svgEl(
@@ -364,6 +421,7 @@ function renderChartCard(spec: ChartSpec): HTMLElement {
     );
     appendSeriesGraphic(svg, coords, s.color, CHART_STROKE_W, CHART_DOT_R);
   }
+  appendChartXAxis(svg, spec.points, spec.hours ?? DEFAULT_HISTORY_HOURS);
   card.appendChild(svg);
 
   const legend = hEl('div', 'sb-chart-legend');
@@ -532,7 +590,13 @@ export function renderNodeHistoryCharts(
   const specs = findNodeHistorySpecs(node, data);
   if (!specs.length) return;
   const section = hEl('section', 'sb-detail-charts');
-  section.appendChild(hEl('h4', 'sb-detail-charts-heading', 'Histórico 24h'));
+  section.appendChild(
+    hEl(
+      'h4',
+      'sb-detail-charts-heading',
+      `Histórico (${formatRangeLabel(data.hours ?? DEFAULT_HISTORY_HOURS)})`
+    )
+  );
   for (const spec of specs) {
     section.appendChild(renderChartCard(spec));
   }

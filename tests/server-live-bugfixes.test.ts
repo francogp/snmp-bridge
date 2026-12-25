@@ -18,6 +18,7 @@ import { formatWifiClientLinkLabel } from '../src/server/topologyNodes.ts';
 import { appendRetainedOfflineNodes } from '../src/server/topologyRetained.ts';
 import * as winExporterClient from '../src/server/winExporterClient.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 
@@ -36,6 +37,7 @@ describe('live bugfixes regression suite', () => {
     db.open();
     try {
       const settings = loadSettings({
+        ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         BRIDGE_DB_PATH: join(dir, 'metrics.db'),
         LAN_CIDRS: '192.168.88.0/24',
@@ -132,6 +134,7 @@ describe('live bugfixes regression suite', () => {
 
   it('reads SwOS mtxrGaugeTable temperature in whole degrees Celsius', async () => {
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'true',
@@ -209,8 +212,8 @@ describe('live bugfixes regression suite', () => {
     const db = new MetricsDB(dbPath, 7);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(5);
-      expect(db.getMeta('schema_version')).toBe('5');
+      expect(SCHEMA_VERSION).toBe(6);
+      expect(db.getMeta('schema_version')).toBe('6');
       expect(db.getNodeOverrides().get('host:AA:BB')?.display_name).toBe('Saved PC');
       expect(db.getNodeOverrides().get('host:AA:BB')?.alert_mode).toBe('critical');
       expect(db.getOfflineNodes().get('host:AA:BB')?.last_band).toBeNull();
@@ -271,6 +274,7 @@ describe('live bugfixes regression suite', () => {
     db.open();
     try {
       const settings = loadSettings({
+        ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         BRIDGE_DB_PATH: join(dir, 'metrics.db'),
         LAN_CIDRS: '192.168.88.0/24',
@@ -358,6 +362,7 @@ describe('live bugfixes regression suite', () => {
     const dir = mkdtempSync(join(tmpdir(), 'win-history-sample-'));
     tempDirs.push(dir);
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),
       LAN_CIDRS: '192.168.88.0/24',

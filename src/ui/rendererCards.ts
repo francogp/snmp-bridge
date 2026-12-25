@@ -945,6 +945,7 @@ function renderAnchorTab(
   const wolState = cb?.wolStates?.get(node.id);
   const spec = resolveAnchorTabSpec(node, wolState);
   if (!spec) return;
+  if (spec.interactive && !cb?.onWakeNode) return;
   let label = spec.label;
   let tabW = estimateAnchorTabWidth(label);
   if (expandW > 0 && expandW + tabW + ANCHOR_TAB_MIN_GAP > w && label.startsWith('ANCLADO')) {
@@ -1542,7 +1543,8 @@ export function renderStandaloneNodeCardSvg(
         }
       : undefined
   );
-  const hasTab = hasBottomAnchorTab(n);
+  const anchorSpec = resolveAnchorTabSpec(n, undefined);
+  const hasTab = hasBottomAnchorTab(n) && anchorSpec !== null && !anchorSpec.interactive;
   if (hasTab) {
     renderAnchorTab(group, n, width, height, 0);
   }
@@ -1622,7 +1624,8 @@ export function renderTopologyNode(
   const showExpand =
     !cb.expandAllHosts &&
     (hiddenCount > 0 || (cb.expandedParents.has(n.id) && collapsibleCount > 0));
-  const hasAnchorTab = resolveAnchorTabSpec(n, cb.wolStates?.get(n.id)) !== null;
+  const anchorSpec = resolveAnchorTabSpec(n, cb.wolStates?.get(n.id));
+  const hasAnchorTab = anchorSpec !== null && (!anchorSpec.interactive || Boolean(cb.onWakeNode));
   let expandW = 0;
   if (showExpand) {
     expandW = renderExpandPill(g, n.id, hiddenCount, w, h, hasAnchorTab, cb);

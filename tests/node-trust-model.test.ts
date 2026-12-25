@@ -24,6 +24,7 @@ import { computeLayout } from '../src/ui/layout.ts';
 import { isInactiveOrArpHost } from '../src/ui/layoutHostState.ts';
 import { ALERT_CATEGORY_META, getNodeAlerts } from '../src/ui/nodeAlerts.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
+import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const openDbs: MetricsDB[] = [];
@@ -39,6 +40,7 @@ function trackDb(dbPath: string, retentionDays = 30): MetricsDB {
 
 function makeTestSettings(dbPath: string, offlineRetentionHours = '72') {
   return loadSettings({
+    ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     DB_PATH: dbPath,
     ROUTER_ENABLED: 'true',
@@ -180,10 +182,11 @@ describe('HTTP 400/404 contracts, offline retention, anti-cascade bypass, and de
     openServers.push(srv);
     await new Promise<void>((done) => srv.listen(0, '127.0.0.1', () => done()));
     const base = `http://127.0.0.1:${String((srv.address() as AddressInfo).port)}`;
+    const adminCookie = await loginTestAdmin(base);
 
     const wanRes = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: wanNode?.id, saved: true, alert_mode: 'critical' })
     });
     expect(wanRes.status).toBe(200);
@@ -202,21 +205,21 @@ describe('HTTP 400/404 contracts, offline retention, anti-cascade bypass, and de
     };
     const hubRes = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'hub:test', saved: true, alert_mode: 'normal' })
     });
     expect(hubRes.status).toBe(400);
 
     const unknownPolicy = await fetch(`${base}/topology/router-intruder-policy`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'router:missing', detect_intruders: true })
     });
     expect(unknownPolicy.status).toBe(404);
 
     const unsavedPolicy = await fetch(`${base}/topology/router-intruder-policy`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'router:1', detect_intruders: true })
     });
     expect(unsavedPolicy.status).toBe(400);
@@ -224,19 +227,19 @@ describe('HTTP 400/404 contracts, offline retention, anti-cascade bypass, and de
     // Save router, enable detect_intruders, then verify unsaving returns 400 until policy disabled
     const saveRouter = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'router:1', saved: true, alert_mode: 'normal' })
     });
     expect(saveRouter.status).toBe(200);
     const enablePolicy = await fetch(`${base}/topology/router-intruder-policy`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'router:1', detect_intruders: true })
     });
     expect(enablePolicy.status).toBe(200);
     const blockedUnsave = await fetch(`${base}/topology/node-state`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'router:1', saved: false, alert_mode: 'normal' })
     });
     expect(blockedUnsave.status).toBe(400);

@@ -33,8 +33,11 @@ const SETTINGS_TOPOLOGY = {
 test('settings gear tab edits server temp threshold and persists across reload', async ({
   page
 }) => {
-  const srv = await startTopologyFixtureServer(SETTINGS_TOPOLOGY, { expand_all_hosts: true });
+  const srv = await startTopologyFixtureServer(SETTINGS_TOPOLOGY);
   try {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('sb_pref_expand_all:', '1');
+    });
     await page.goto(`${srv.url}/topology`);
     await page.waitForSelector('.sb-layer-nodes g[data-node-id="host:srv-hot"]');
 

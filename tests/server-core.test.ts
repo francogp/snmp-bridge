@@ -22,6 +22,7 @@ import { parseSizeKb, parseTimeticksSec } from '../src/server/snmpScalarParsers.
 import { parseHrStorage } from '../src/server/snmpStorageParsers.ts';
 import { splitKv } from '../src/server/snmpTableParsers.ts';
 import { inferMultiDeviceTree } from '../src/server/topologyBuilder.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 
@@ -62,12 +63,14 @@ describe('server/config', () => {
 
   it('loads SNMP_DISCOVERY_RETRIES with default 1 and honors explicit values', () => {
     const defaults = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false'
     });
     expect(defaults.snmpDiscoveryRetries).toBe(1);
     const custom = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',
@@ -77,6 +80,7 @@ describe('server/config', () => {
     expect(custom.snmpDiscoveryTimeout).toBe(4);
     expect(custom.snmpDiscoveryRetries).toBe(3);
     const zero = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',
@@ -88,6 +92,7 @@ describe('server/config', () => {
   it('validates BRIDGE_API_KEY and loads defaults cleanly', () => {
     expect(() => loadSettings({ BRIDGE_API_KEY: 'change-me' })).toThrow('BRIDGE_API_KEY');
     const s = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'super-secret-non-placeholder-token-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',
@@ -100,7 +105,7 @@ describe('server/config', () => {
 });
 
 describe('server/db', () => {
-  it('stores samples, camera state, OUI cache, prefs meta, and cleans old samples only', () => {
+  it('stores samples, camera state, OUI cache, prefs meta, and cleans old samples only', async () => {
     const db = makeTempDb();
     const now = 1_700_000_000;
     const oldTs = now - 10 * 86400;
@@ -116,7 +121,7 @@ describe('server/db', () => {
     db.upsertNodeOverride('node-1', 'Custom Name', 'server', 'rack 1', now);
     db.replaceOuiCache(new Map([['005056', 'VMware, Inc.']]), now);
 
-    const deleted = db.cleanupOld(now);
+    const deleted = await db.cleanupOldChunked(now);
     expect(deleted).toBe(3);
     expect(db.getMeta('ui_expand_all_hosts')).toBe('1');
     expect(db.getNodeOverrides().get('node-1')?.display_name).toBe('Custom Name');
@@ -248,6 +253,7 @@ describe('server/poller helpers', () => {
 
   it('parses OFFLINE_RETENTION_HOURS / DB_CLEANUP_HOUR and schedules daily midnight cleanup', () => {
     const def = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false'
@@ -256,6 +262,7 @@ describe('server/poller helpers', () => {
     expect(def.dbCleanupHour).toBe(0);
 
     const custom = loadSettings({
+      ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false',

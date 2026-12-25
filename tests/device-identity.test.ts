@@ -11,6 +11,7 @@ import {
   pickCanonicalMac,
   sanitizeSerialNumber
 } from '../src/shared/deviceIdentity.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 describe('canonicalEndpointId', () => {
   it('normalizes valid MACs into dev:<MAC>', () => {
@@ -122,6 +123,7 @@ describe('buildIpMacPairs', () => {
 describe('canonical Wi-Fi 7 MLO merging (Poco F8 Ultra live case)', () => {
   it('keeps primary wifi_client under AP and groups secondary FDB Ether 4 MAC/IP without phantom wired links', () => {
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'Test',
       LAN_CIDRS: '192.168.88.0/24',
       ROUTER_HOST: '192.168.88.1',

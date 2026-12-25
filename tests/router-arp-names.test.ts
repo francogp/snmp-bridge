@@ -10,6 +10,7 @@ import {
   parseArpComments
 } from '../src/server/routerArpComments.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
+import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 function makeSwitch(mac: string, portLabel: string): ManagedDevice {
   return {
@@ -209,6 +210,7 @@ describe('RouterOS static ARP comments and name priority', () => {
     const router = makeRouter('AA:BB:CC:DD:EE:99', '192.168.0.99');
     const sw = makeSwitch(mac, 'CEVT-001317');
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-arp-disabled-unit-test-1234',
       LAN_CIDR: '192.168.0.0/24,192.168.1.0/24',
@@ -261,6 +263,7 @@ describe('RouterOS static ARP comments and name priority', () => {
       [sw.id, sw]
     ]);
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-arp-names-unit-test-123456',
       LAN_CIDR: '192.168.0.0/24,192.168.1.0/24',
@@ -339,6 +342,7 @@ describe('RouterOS static ARP comments and name priority', () => {
     const router = makeRouter('AA:BB:CC:DD:EE:99', '192.168.0.99');
     const sw = makeSwitch('AA:BB:CC:DD:EE:88', 'TAG');
     const settings = loadSettings({
+      ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-all-node-types-unit-test-123',
       LAN_CIDR: '192.168.0.0/24,192.168.1.0/24',

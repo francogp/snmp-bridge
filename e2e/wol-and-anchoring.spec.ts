@@ -92,8 +92,11 @@ const SAMPLE_TOPOLOGY = {
 test('Option F anchor tabs and native Wake-on-LAN modal work from tab and detail panel', async ({
   page
 }) => {
-  const srv = await startTopologyFixtureServer(SAMPLE_TOPOLOGY, { expand_all_hosts: true });
+  const srv = await startTopologyFixtureServer(SAMPLE_TOPOLOGY);
   try {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('sb_pref_expand_all:', '1');
+    });
     await page.route('**/topology/node-wol', async (route) => {
       if (route.request().method() === 'POST') {
         await route.fulfill({

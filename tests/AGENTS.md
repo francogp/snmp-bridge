@@ -23,6 +23,7 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [server-core.test.ts](server-core.test.ts) — Unit tests for server config loading, CIDR checks, and SQLite DB operations.
 - [server-http-and-health.test.ts](server-http-and-health.test.ts) — Unit tests for HTTP client, Digest auth, and container healthcheck.
 - [server-http-security.test.ts](server-http-security.test.ts) — Integration tests for HTTP endpoints and CIDR/auth security rules.
+- [server-live-bugfixes.test.ts](server-live-bugfixes.test.ts) — Regression tests for `winHostData` merging, IP-less LAA `wifi_client` collapsing, and SwOS `mtxrGaugeTable` temperature parsing.
 - [server-poller-and-tplink.test.ts](server-poller-and-tplink.test.ts) — Integration tests for `BridgeState` polling lifecycle, cooldown, and TP-Link error paths.
 - [server-snmp-client.test.ts](server-snmp-client.test.ts) — Mocked `execFile` tests for `SnmpClient` discovery, metrics, topology, LLDP, and QNAP probes.
 - [server-topology-and-main.test.ts](server-topology-and-main.test.ts) — Integration tests for topology assembly and all HTTP API/topology routes.

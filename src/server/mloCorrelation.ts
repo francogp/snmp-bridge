@@ -72,7 +72,7 @@ export function collapseLaaFdbDuplicates(
   for (const node of nodes) {
     const mac = normalizeMac(node.mac);
     const isCandidate =
-      node.type === 'host' &&
+      (node.type === 'host' || node.type === 'wifi_client') &&
       !node.ip &&
       !node.saved &&
       node.alert_mode !== 'critical' &&

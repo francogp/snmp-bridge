@@ -305,6 +305,7 @@
   height: 100%;
   cursor: default;
   touch-action: none;
+  user-select: none;
 
   &:active {
     cursor: grabbing;
@@ -640,6 +641,7 @@
   line-height: 1.4;
   overflow-y: auto;
   overscroll-behavior: contain;
+  contain: layout style;
 }
 
 .sb-alerts-panel {
@@ -695,6 +697,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  contain: layout style paint;
 }
 
 .sb-alerts-head {

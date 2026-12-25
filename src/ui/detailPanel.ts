@@ -42,13 +42,46 @@ export type SaveRouterIntruderPolicyHandler = (
 export type SaveAliasHandler = (nodeId: string, alias: string | null) => Promise<boolean>;
 export type SaveIconKindHandler = (nodeId: string, iconKind: DeviceKind | null) => Promise<boolean>;
 
+interface AlertModeHandle {
+  readonly cleanup: () => void;
+  readonly sync: (nextNode: TopologyNode, nextUnsavedDescendantCount: number) => void;
+}
+
+interface DetailPanelSession {
+  nodeId: string;
+  globalSig: string;
+  aliasSig: string;
+  hypervisorSig: string;
+  iconSig: string;
+  kvSig: string;
+  sectionsSig: string;
+  deleteSig: string;
+  titleEl: HTMLElement;
+  chipsHost: HTMLElement;
+  alertControlsHost: HTMLElement;
+  aliasHost: HTMLElement;
+  hypervisorHost: HTMLElement;
+  iconHost: HTMLElement;
+  kvHost: HTMLElement;
+  sectionsHost: HTMLElement;
+  deleteHost: HTMLElement;
+  chartsHost: HTMLElement;
+  alertHandle: AlertModeHandle | null;
+  aliasCleanup: (() => void) | null;
+  hypervisorCleanup: (() => void) | null;
+  iconCleanup: (() => void) | null;
+  deleteCleanup: (() => void) | null;
+}
+
 const panelCleanups = new WeakMap<HTMLElement, () => void>();
+const panelSessions = new WeakMap<HTMLElement, DetailPanelSession>();
 const MAX_ALIAS_LEN = 128;
 const PIN_RADIO_ICON_SIZE = 12;
 
 export function destroyDetailPanel(panel: HTMLElement): void {
   panelCleanups.get(panel)?.();
   panelCleanups.delete(panel);
+  panelSessions.delete(panel);
 }
 
 export function isDetailAliasEditing(panel: HTMLElement): boolean {
@@ -61,7 +94,8 @@ export function isDetailAliasEditing(panel: HTMLElement): boolean {
   return isHypervisorEditing(panel);
 }
 
-function appendIdentityChips(headText: HTMLElement, node: TopologyNode): void {
+function updateIdentityChips(chipsHost: HTMLElement, node: TopologyNode): void {
+  chipsHost.textContent = '';
   const custom = node.custom_name?.trim() || '';
   const real = node.real_name?.trim() || '';
   const alias = node.alias?.trim() || '';
@@ -72,10 +106,8 @@ function appendIdentityChips(headText: HTMLElement, node: TopologyNode): void {
   if (alias && alias !== custom && alias !== real) {
     chips.push({ cls: 'sb-dp-name-chip', text: `Alias: ${alias}` });
   }
-  if (chips.length === 0) return;
-  const stack = hEl('div', 'sb-dp-names');
-  for (const c of chips) stack.appendChild(hEl('span', c.cls, c.text));
-  headText.appendChild(stack);
+  chipsHost.style.display = chips.length > 0 ? '' : 'none';
+  for (const c of chips) chipsHost.appendChild(hEl('span', c.cls, c.text));
 }
 
 function appendAliasEditor(
@@ -235,7 +267,7 @@ function appendAlertModeSelector(
   onSaveNodeState?: SaveNodeStateHandler,
   onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler,
   unsavedDescendantCount = 0
-): () => void {
+): AlertModeHandle {
   alertModeSeq += 1;
   const groupName = `sb-alert-mode-${String(alertModeSeq)}`;
 
@@ -498,17 +530,43 @@ function appendAlertModeSelector(
     );
   };
 
+  const syncPolicyCount = (nextUnsavedCount: number): void => {
+    if (!policyLabelEl) return;
+    const policyBox = policyLabelEl.parentElement;
+    if (!policyBox) return;
+    const existing = policyBox.querySelector<HTMLElement>('.sb-dp-policy-count');
+    const shouldShow = !currentDetectIntruders && nextUnsavedCount > 0;
+    if (shouldShow) {
+      const text = `(${String(nextUnsavedCount)} equipo(s) sin guardar pasarán a Intruso)`;
+      if (existing) existing.textContent = text;
+      else policyBox.appendChild(hEl('div', 'sb-dp-policy-count', text));
+    } else {
+      existing?.remove();
+    }
+  };
+
   syncControls();
   savedChk.addEventListener('change', onSavedChange);
   list.addEventListener('change', onChange);
   detectChk?.addEventListener('change', onDetectChange);
   panel.appendChild(fieldset);
 
-  return () => {
-    removeConfirm();
-    savedChk.removeEventListener('change', onSavedChange);
-    list.removeEventListener('change', onChange);
-    detectChk?.removeEventListener('change', onDetectChange);
+  return {
+    cleanup: () => {
+      removeConfirm();
+      savedChk.removeEventListener('change', onSavedChange);
+      list.removeEventListener('change', onChange);
+      detectChk?.removeEventListener('change', onDetectChange);
+    },
+    sync: (nextNode, nextUnsavedCount) => {
+      if (!busy) {
+        currentSaved = Boolean(nextNode.saved);
+        currentMode = nextNode.alert_mode ?? 'normal';
+        currentDetectIntruders = nextNode.type === 'router' && Boolean(nextNode.detect_intruders);
+        syncControls();
+      }
+      syncPolicyCount(nextUnsavedCount);
+    }
   };
 }
 
@@ -717,11 +775,11 @@ function appendIconKindSelector(
 export type DeleteNodeHandler = (nodeId: string) => Promise<boolean>;
 
 function appendDeleteSection(
+  host: HTMLElement,
   panel: HTMLElement,
   node: TopologyNode,
   onDeleteNode: DeleteNodeHandler,
-  onClose: () => void,
-  runCleanups: () => void
+  onClose: () => void
 ): () => void {
   const wrap = hEl('div', 'sb-dp-delete-wrap');
   const triggerBtn = hEl('button', 'sb-dp-danger', 'Eliminar nodo');
@@ -766,7 +824,7 @@ function appendDeleteSection(
           if (disposed) return;
           if (ok) {
             closeDialog();
-            runCleanups();
+            destroyDetailPanel(panel);
             onClose();
           } else {
             errEl.textContent = 'No se pudo eliminar el nodo.';
@@ -794,12 +852,182 @@ function appendDeleteSection(
 
   triggerBtn.addEventListener('click', onTriggerClick);
   wrap.append(triggerBtn, errEl);
-  panel.appendChild(wrap);
+  host.appendChild(wrap);
   return () => {
     disposed = true;
     triggerBtn.removeEventListener('click', onTriggerClick);
     if (activeDialog) activeDialog.remove();
   };
+}
+
+function renderKvFields(
+  kvHost: HTMLElement,
+  node: TopologyNode,
+  linkInfo: TopologyLink | undefined,
+  thresholdsConfig?: ThresholdsConfig
+): void {
+  kvHost.textContent = '';
+  for (const f of buildNodeFields(node, linkInfo, thresholdsConfig)) {
+    if (f.k === 'Nombre') continue;
+    kvHost.appendChild(hEl('div', 'sb-dp-k', f.k));
+    kvHost.appendChild(hEl('div', 'sb-dp-v', f.v));
+  }
+}
+
+interface DetailSignatures {
+  readonly titleText: string;
+  readonly globalSig: string;
+  readonly aliasSig: string;
+  readonly hypervisorSig: string;
+  readonly iconSig: string;
+  readonly kvSig: string;
+  readonly sectionsSig: string;
+  readonly deleteSig: string;
+}
+
+interface DetailCallbacks {
+  readonly onClose: () => void;
+  readonly onSaveNodeState?: SaveNodeStateHandler;
+  readonly onSaveAlias?: SaveAliasHandler;
+  readonly onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler;
+  readonly onSaveIconKind?: SaveIconKindHandler;
+  readonly onDeleteNode?: DeleteNodeHandler;
+  readonly onSaveHypervisor?: SaveHypervisorHandler;
+}
+
+function computeDetailSignatures(
+  node: TopologyNode,
+  linkInfo: TopologyLink | undefined,
+  unsavedDescendantCount: number,
+  thresholdsConfig?: ThresholdsConfig
+): DetailSignatures {
+  const titleText = node.name.trim().length > 0 ? node.name : node.id;
+  if (titleText.trim().length === 0) {
+    throw new Error('Topology node is missing required identifier');
+  }
+  const fields = buildNodeFields(node, linkInfo, thresholdsConfig);
+  const aliasSig = JSON.stringify([
+    node.custom_name ?? '',
+    node.real_name ?? '',
+    node.alias ?? '',
+    node.name
+  ]);
+  const hypervisorSig =
+    node.type === 'host' ? JSON.stringify([node.hypervisor_name ?? '', node.vm_notes ?? '']) : '';
+  const iconSig = JSON.stringify([node.icon_kind ?? '', node.type, node.name]);
+  const kvSig = JSON.stringify(fields);
+  const sectionsSig = JSON.stringify([
+    node.type,
+    node.status,
+    'storage' in node ? node.storage : null,
+    'queues' in node ? node.queues : null,
+    'details' in node ? node.details : null,
+    'hdd' in node ? node.hdd : null,
+    'ports' in node ? node.ports : null,
+    'interfaces' in node ? node.interfaces : null,
+    'cameras' in node ? node.cameras : null
+  ]);
+  const deleteSig = JSON.stringify([node.id, node.name]);
+  const globalSig = JSON.stringify([
+    titleText,
+    node.saved ?? false,
+    node.alert_mode ?? 'normal',
+    node.type === 'router' ? Boolean(node.detect_intruders) : false,
+    unsavedDescendantCount,
+    aliasSig,
+    hypervisorSig,
+    iconSig,
+    kvSig,
+    sectionsSig,
+    deleteSig
+  ]);
+  return {
+    titleText,
+    globalSig,
+    aliasSig,
+    hypervisorSig,
+    iconSig,
+    kvSig,
+    sectionsSig,
+    deleteSig
+  };
+}
+
+function replaceSlot(
+  host: HTMLElement,
+  prevCleanup: (() => void) | null,
+  mount: () => () => void
+): () => void {
+  prevCleanup?.();
+  host.textContent = '';
+  return mount();
+}
+
+function updateDetailSession(
+  panel: HTMLElement,
+  existing: DetailPanelSession,
+  node: TopologyNode,
+  linkInfo: TopologyLink | undefined,
+  sigs: DetailSignatures,
+  cbs: DetailCallbacks,
+  unsavedDescendantCount: number,
+  thresholdsConfig?: ThresholdsConfig
+): void {
+  if (existing.globalSig === sigs.globalSig) {
+    panel.style.display = 'block';
+    return;
+  }
+  const prevScrollTop = panel.scrollTop;
+  existing.globalSig = sigs.globalSig;
+  existing.titleEl.textContent = sigs.titleText;
+  updateIdentityChips(existing.chipsHost, node);
+  existing.alertHandle?.sync(node, unsavedDescendantCount);
+
+  if (cbs.onSaveAlias && existing.aliasSig !== sigs.aliasSig) {
+    const fn = cbs.onSaveAlias;
+    existing.aliasCleanup = replaceSlot(existing.aliasHost, existing.aliasCleanup, () =>
+      appendAliasEditor(existing.aliasHost, node, fn)
+    );
+    existing.aliasSig = sigs.aliasSig;
+  }
+  if (
+    cbs.onSaveHypervisor &&
+    node.type === 'host' &&
+    existing.hypervisorSig !== sigs.hypervisorSig
+  ) {
+    const fn = cbs.onSaveHypervisor;
+    existing.hypervisorCleanup = replaceSlot(
+      existing.hypervisorHost,
+      existing.hypervisorCleanup,
+      () => appendHypervisorEditor(existing.hypervisorHost, node, fn)
+    );
+    existing.hypervisorSig = sigs.hypervisorSig;
+  }
+  if (cbs.onSaveIconKind && existing.iconSig !== sigs.iconSig) {
+    const fn = cbs.onSaveIconKind;
+    existing.iconCleanup = replaceSlot(existing.iconHost, existing.iconCleanup, () =>
+      appendIconKindSelector(existing.iconHost, node, fn)
+    );
+    existing.iconSig = sigs.iconSig;
+  }
+  if (existing.kvSig !== sigs.kvSig) {
+    renderKvFields(existing.kvHost, node, linkInfo, thresholdsConfig);
+    existing.kvSig = sigs.kvSig;
+  }
+  if (existing.sectionsSig !== sigs.sectionsSig) {
+    existing.sectionsHost.textContent = '';
+    appendDetailSections(existing.sectionsHost, node);
+    existing.sectionsSig = sigs.sectionsSig;
+  }
+  if (cbs.onDeleteNode && existing.deleteSig !== sigs.deleteSig) {
+    const fn = cbs.onDeleteNode;
+    existing.deleteCleanup = replaceSlot(existing.deleteHost, existing.deleteCleanup, () =>
+      appendDeleteSection(existing.deleteHost, panel, node, fn, cbs.onClose)
+    );
+    existing.deleteSig = sigs.deleteSig;
+  }
+  panel.style.display = 'block';
+  panel.scrollTop = prevScrollTop;
 }
 
 export function renderDetailPanel(
@@ -816,67 +1044,134 @@ export function renderDetailPanel(
   unsavedDescendantCount = 0,
   thresholdsConfig?: ThresholdsConfig
 ): void {
-  panelCleanups.get(panel)?.();
-  panelCleanups.delete(panel);
+  const sigs = computeDetailSignatures(node, linkInfo, unsavedDescendantCount, thresholdsConfig);
+  const existing = panelSessions.get(panel);
+  if (existing && existing.nodeId === node.id) {
+    updateDetailSession(
+      panel,
+      existing,
+      node,
+      linkInfo,
+      sigs,
+      {
+        onClose,
+        onSaveNodeState,
+        onSaveAlias,
+        onSaveRouterIntruderPolicy,
+        onSaveIconKind,
+        onDeleteNode,
+        onSaveHypervisor
+      },
+      unsavedDescendantCount,
+      thresholdsConfig
+    );
+    return;
+  }
+
+  destroyDetailPanel(panel);
   panel.textContent = '';
+
   const head = hEl('div', 'sb-dp-head');
   const headText = hEl('div', 'sb-dp-head-text');
-  const titleText = node.name.trim().length > 0 ? node.name : node.id;
-  if (titleText.trim().length === 0) {
-    throw new Error('Topology node is missing required identifier');
-  }
-  headText.appendChild(hEl('div', 'sb-dp-title', titleText));
-  appendIdentityChips(headText, node);
+  const titleEl = hEl('div', 'sb-dp-title', sigs.titleText);
+  const chipsHost = hEl('div', 'sb-dp-names');
+  updateIdentityChips(chipsHost, node);
+  headText.append(titleEl, chipsHost);
   head.appendChild(headText);
   const closeBtn = hEl('button', 'sb-dp-close');
   closeBtn.type = 'button';
   closeBtn.appendChild(createFaIconSvg(FA_UI_ICONS.xmark, { size: PIN_RADIO_ICON_SIZE }));
   closeBtn.setAttribute('aria-label', 'Cerrar detalle');
   head.appendChild(closeBtn);
-  panel.appendChild(head);
 
-  const cleanups: Array<() => void> = [];
-  if (onSaveNodeState || onSaveRouterIntruderPolicy) {
-    cleanups.push(
-      appendAlertModeSelector(
-        panel,
-        node,
-        onSaveNodeState,
-        onSaveRouterIntruderPolicy,
-        unsavedDescendantCount
-      )
-    );
-  }
-  if (onSaveAlias) cleanups.push(appendAliasEditor(panel, node, onSaveAlias));
-  if (onSaveHypervisor && node.type === 'host') {
-    cleanups.push(appendHypervisorEditor(panel, node, onSaveHypervisor));
-  }
-  if (onSaveIconKind) cleanups.push(appendIconKindSelector(panel, node, onSaveIconKind));
-  const runCleanups = (): void => {
-    for (const fn of cleanups) fn();
-    panelCleanups.delete(panel);
+  const alertControlsHost = hEl('div', 'sb-dp-alerts-slot');
+  const aliasHost = hEl('div', 'sb-dp-alias-slot');
+  const hypervisorHost = hEl('div', 'sb-dp-hypervisor-slot');
+  const iconHost = hEl('div', 'sb-dp-icon-slot');
+  const kvHost = hEl('div', 'sb-dp-kv');
+  const sectionsHost = hEl('div', 'sb-dp-sections-slot');
+  const deleteHost = hEl('div', 'sb-dp-delete-slot');
+  const chartsHost = hEl('div', 'sb-dp-charts-slot');
+
+  panel.append(
+    head,
+    alertControlsHost,
+    aliasHost,
+    hypervisorHost,
+    iconHost,
+    kvHost,
+    sectionsHost,
+    deleteHost,
+    chartsHost
+  );
+
+  const alertHandle =
+    onSaveNodeState || onSaveRouterIntruderPolicy
+      ? appendAlertModeSelector(
+          alertControlsHost,
+          node,
+          onSaveNodeState,
+          onSaveRouterIntruderPolicy,
+          unsavedDescendantCount
+        )
+      : null;
+  const aliasCleanup = onSaveAlias ? appendAliasEditor(aliasHost, node, onSaveAlias) : null;
+  const hypervisorCleanup =
+    onSaveHypervisor && node.type === 'host'
+      ? appendHypervisorEditor(hypervisorHost, node, onSaveHypervisor)
+      : null;
+  const iconCleanup = onSaveIconKind
+    ? appendIconKindSelector(iconHost, node, onSaveIconKind)
+    : null;
+  renderKvFields(kvHost, node, linkInfo, thresholdsConfig);
+  appendDetailSections(sectionsHost, node);
+  const deleteCleanup = onDeleteNode
+    ? appendDeleteSection(deleteHost, panel, node, onDeleteNode, onClose)
+    : null;
+
+  const session: DetailPanelSession = {
+    nodeId: node.id,
+    globalSig: sigs.globalSig,
+    aliasSig: sigs.aliasSig,
+    hypervisorSig: sigs.hypervisorSig,
+    iconSig: sigs.iconSig,
+    kvSig: sigs.kvSig,
+    sectionsSig: sigs.sectionsSig,
+    deleteSig: sigs.deleteSig,
+    titleEl,
+    chipsHost,
+    alertControlsHost,
+    aliasHost,
+    hypervisorHost,
+    iconHost,
+    kvHost,
+    sectionsHost,
+    deleteHost,
+    chartsHost,
+    alertHandle,
+    aliasCleanup,
+    hypervisorCleanup,
+    iconCleanup,
+    deleteCleanup
   };
-  panelCleanups.set(panel, runCleanups);
+  panelSessions.set(panel, session);
+  panelCleanups.set(panel, () => {
+    session.alertHandle?.cleanup();
+    session.aliasCleanup?.();
+    session.hypervisorCleanup?.();
+    session.iconCleanup?.();
+    session.deleteCleanup?.();
+  });
 
   closeBtn.addEventListener(
     'click',
     () => {
-      runCleanups();
+      destroyDetailPanel(panel);
       onClose();
     },
     { once: true }
   );
 
-  const kv = hEl('div', 'sb-dp-kv');
-  for (const f of buildNodeFields(node, linkInfo, thresholdsConfig)) {
-    if (f.k === 'Nombre') continue;
-    kv.appendChild(hEl('div', 'sb-dp-k', f.k));
-    kv.appendChild(hEl('div', 'sb-dp-v', f.v));
-  }
-  panel.appendChild(kv);
-  appendDetailSections(panel, node);
-  if (onDeleteNode) {
-    cleanups.push(appendDeleteSection(panel, node, onDeleteNode, onClose, runCleanups));
-  }
+  panel.scrollTop = 0;
   panel.style.display = 'block';
 }

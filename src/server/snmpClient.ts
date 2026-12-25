@@ -45,6 +45,7 @@ import {
   OID_LM_FAN_VAL,
   OID_LM_TEMP_VAL,
   OID_MT_BOARD_TEMP,
+  OID_MT_GAUGE_TEMP_VAL,
   OID_MT_CPU_TEMP,
   OID_MT_FAN_RPM,
   OID_MT_QUEUE_SIMPLE_BYTES_IN,
@@ -503,6 +504,7 @@ export class SnmpClient {
     const [
       mtCpu,
       mtBoard,
+      mtGaugeTemp,
       mtFan,
       lmTempRows,
       lmFanRows,
@@ -518,6 +520,7 @@ export class SnmpClient {
     ] = await Promise.all([
       this.safeGetInt(version, confDir, host, OID_MT_CPU_TEMP),
       this.safeGetInt(version, confDir, host, OID_MT_BOARD_TEMP),
+      this.safeGetInt(version, confDir, host, OID_MT_GAUGE_TEMP_VAL),
       this.safeGetInt(version, confDir, host, OID_MT_FAN_RPM),
       this.safeWalkRows(version, confDir, host, OID_LM_TEMP_VAL),
       this.safeWalkRows(version, confDir, host, OID_LM_FAN_VAL),
@@ -532,7 +535,11 @@ export class SnmpClient {
       this.safeWalkRows(version, confDir, host, OID_QNAP_HD_SMART)
     ]);
 
-    const temps = collectSensorTemps([mtCpu, mtBoard], lmTempRows, extTemp, [qCpu, qSys]);
+    const temps = collectSensorTemps([mtCpu, mtBoard], lmTempRows, extTemp, [
+      qCpu,
+      qSys,
+      mtGaugeTemp
+    ]);
     const fans = collectSensorFans([mtFan, extFan], [lmFanRows, qFanRows]);
     const { hddTempC, hdd } = parseQnapHddInfo(qHdDescr, qHdTemp, qHdModel, qHdSmart);
     const result: SnmpSensorResult = {

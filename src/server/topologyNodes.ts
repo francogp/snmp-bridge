@@ -96,24 +96,51 @@ export interface HostBuildCtx {
   readonly lanArpByMac: ReadonlyMap<string, string>;
 }
 
+type HostStatsSource = 'snmpv3' | 'win_exporter' | null;
+
 function pickHostIpAndStats(
   ctx: HostBuildCtx,
   mac: string
-): { ip: string | null; stats: Record<string, unknown>; allIps: string[] } {
+): {
+  ip: string | null;
+  stats: Record<string, unknown>;
+  statsSource: HostStatsSource;
+  allIps: string[];
+} {
   const ips = ctx.allIpsByMac.get(mac) ?? [];
   const leaseIp = ctx.input.dhcpLeases.get(mac)?.ip ?? null;
-  const statsMap = ctx.input.hostSnmpStats;
-  if (statsMap) {
+  const sources: ReadonlyArray<
+    readonly [HostStatsSource, ReadonlyMap<string, Record<string, unknown>> | undefined]
+  > = [
+    ['snmpv3', ctx.input.hostSnmpStats],
+    ['win_exporter', ctx.input.winHostData]
+  ];
+  for (const [source, map] of sources) {
+    if (!map) continue;
     for (const candidate of ips) {
-      const hit = statsMap.get(candidate);
-      if (hit) return { ip: candidate, stats: hit, allIps: ips };
+      const hit = map.get(candidate);
+      if (hit && Object.keys(hit).length > 0) {
+        return { ip: candidate, stats: hit, statsSource: source, allIps: ips };
+      }
     }
     if (leaseIp) {
-      const hit = statsMap.get(leaseIp);
-      if (hit) return { ip: leaseIp, stats: hit, allIps: ips.length > 0 ? ips : [leaseIp] };
+      const hit = map.get(leaseIp);
+      if (hit && Object.keys(hit).length > 0) {
+        return {
+          ip: leaseIp,
+          stats: hit,
+          statsSource: source,
+          allIps: ips.length > 0 ? ips : [leaseIp]
+        };
+      }
     }
   }
-  return { ip: ctx.lanArpByMac.get(mac) ?? leaseIp ?? null, stats: {}, allIps: ips };
+  return {
+    ip: ctx.lanArpByMac.get(mac) ?? leaseIp ?? null,
+    stats: {},
+    statsSource: null,
+    allIps: ips
+  };
 }
 
 function firstNonEmpty(...values: ReadonlyArray<string | null | undefined>): string | null {
@@ -439,8 +466,7 @@ function appendSwitchAccessHosts(
     parentTag: string | null,
     isRouterSource = false
   ): void => {
-    const { ip, stats, allIps } = pickHostIpAndStats(ctx, mac);
-    const hasStats = Object.keys(stats).length > 0;
+    const { ip, stats, statsSource, allIps } = pickHostIpAndStats(ctx, mac);
     const nid = `host:${mac}`;
     const rw = isRouterSource ? ctx.input.routerWifiClients?.get(mac) : undefined;
     const baseNode = buildHostNode(ctx, {
@@ -450,7 +476,7 @@ function appendSwitchAccessHosts(
       stats,
       allIps,
       status: 'up',
-      source: hasStats ? 'fdb+arp+snmpv3' : ip ? 'fdb+arp' : 'fdb',
+      source: statsSource ? `fdb+arp+${statsSource}` : ip ? 'fdb+arp' : 'fdb',
       parentTag
     });
     pushNode(
@@ -615,9 +641,9 @@ export function appendArpFallbackHosts(
   if (!primaryRouter) return;
   for (const [mac, fallbackIp] of ctx.lanArpByMac) {
     if (placedMacs.has(mac)) continue;
-    const { ip, stats, allIps } = pickHostIpAndStats(ctx, mac);
+    const { ip, stats, statsSource, allIps } = pickHostIpAndStats(ctx, mac);
     const useIp = ip ?? fallbackIp;
-    const hasStats = Object.keys(stats).length > 0;
+    const hasStats = statsSource !== null;
     const nid = `arp:${mac}`;
     const node = buildHostNode(ctx, {
       id: nid,
@@ -626,16 +652,17 @@ export function appendArpFallbackHosts(
       stats,
       allIps,
       status: hasStats ? 'up' : 'arp',
-      source: hasStats ? 'arp+snmpv3' : 'arp_fallback'
+      source: statsSource ? `arp+${statsSource}` : 'arp_fallback'
     });
     pushNode(node);
     const isPub = node.zone === 'public';
+    const statsLabel = statsSource === 'win_exporter' ? 'win_exporter' : 'SNMPv3';
     const label = isPub
       ? hasStats
-        ? 'WAN / SNMPv3'
+        ? `WAN / ${statsLabel}`
         : 'Pública / DMZ'
       : hasStats
-        ? 'SNMPv3'
+        ? statsLabel
         : 'Caché ARP';
     links.push({
       source: primaryRouter.id,
@@ -735,9 +762,10 @@ function formatBackhaulLabel(backhaul: BackhaulInfo | null | undefined): string 
   return parts.length > 0 ? parts.join(' / ') : undefined;
 }
 
-function formatWifiClientLinkLabel(band: WifiBand, rssi: number | null): string | undefined {
-  if (rssi !== null)
-    return band !== 'unknown' ? `${band} ${String(rssi)}dBm` : `${String(rssi)}dBm`;
+export function formatWifiClientLinkLabel(band: WifiBand, rssi: number | null): string | undefined {
+  if (rssi !== null && rssi !== 0 && band !== 'unknown' && band !== 'wired') {
+    return `${band} ${String(rssi)}dBm`;
+  }
   return band !== 'unknown' ? band : undefined;
 }
 

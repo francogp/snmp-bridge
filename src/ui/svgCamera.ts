@@ -147,6 +147,7 @@ export function attachSvgCamera(opts: SvgCameraOptions): SvgCameraHandle {
     if (!activeDrag) {
       if (Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) < DRAG_THRESHOLD_PX) return;
       activeDrag = true;
+      globalThis.getSelection?.()?.removeAllRanges?.();
       if (capturedPointerId === null) {
         svg.setPointerCapture?.(e.pointerId);
         capturedPointerId = e.pointerId;

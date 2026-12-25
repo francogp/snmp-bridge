@@ -100,6 +100,7 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
           vendor: null,
           parent_id: 'router',
           parent_label: 'Port1',
+          last_band: null,
           last_online_ts: 1_700_000_000,
           offline_since_ts: 1_700_000_000
         }
@@ -115,6 +116,7 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
           vendor: null,
           parent_id: 'router',
           parent_label: 'Port1',
+          last_band: null,
           last_online_ts: 1_700_000_000,
           offline_since_ts: 1_700_000_000
         }
@@ -219,6 +221,7 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
           vendor: null,
           parent_id: 'router',
           parent_label: null,
+          last_band: null,
           last_online_ts: 1_700_000_000,
           offline_since_ts: 1_700_000_000
         }

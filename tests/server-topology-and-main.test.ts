@@ -408,6 +408,7 @@ describe('server/main all endpoints', () => {
       vendor: null,
       parent_id: 'r1',
       parent_label: 'ether2',
+      last_band: null,
       last_online_ts: 200,
       offline_since_ts: 200
     });
@@ -1149,6 +1150,7 @@ describe('server/topologyBuilder regressions', () => {
           vendor: 'Dell',
           parent_id: 'router',
           parent_label: 'ether2',
+          last_band: null,
           last_online_ts: 1000,
           offline_since_ts: 1000
         }

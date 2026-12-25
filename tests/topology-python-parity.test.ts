@@ -159,6 +159,7 @@ describe('topology synthetic 1:1 parity with Python (192.168.88.210)', () => {
             vendor: 'Intel Corporate',
             parent_id: 'router',
             parent_label: null,
+            last_band: null,
             offline_since_ts: 1000,
             last_online_ts: 900
           }

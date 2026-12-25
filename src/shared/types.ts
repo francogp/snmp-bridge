@@ -7,6 +7,18 @@ import type { DeviceKind } from './deviceKinds.ts';
 export type NodeStatus = 'up' | 'down' | 'stale' | 'arp';
 export type NodeZone = 'lan' | 'public';
 export type WifiBand = '2.4G' | '5G' | '6G' | 'wired' | 'backhaul' | 'unknown';
+const WIFI_BANDS: ReadonlySet<string> = new Set<WifiBand>([
+  '2.4G',
+  '5G',
+  '6G',
+  'wired',
+  'backhaul',
+  'unknown'
+]);
+
+export function isWifiBand(value: unknown): value is WifiBand {
+  return typeof value === 'string' && WIFI_BANDS.has(value);
+}
 export type HubKind = 'virtual_host' | 'multi_nic' | 'hub' | 'pending';
 export type AlertMode = 'normal' | 'critical' | 'ignored';
 

@@ -44,6 +44,7 @@ export const OID_LM_TEMP_VAL = '.1.3.6.1.4.1.2021.16.2.1.3';
 export const OID_LM_FAN_VAL = '.1.3.6.1.4.1.2021.16.3.1.3';
 export const OID_MT_CPU_TEMP = '.1.3.6.1.4.1.14988.1.1.3.11.0';
 export const OID_MT_BOARD_TEMP = '.1.3.6.1.4.1.14988.1.1.3.10.0';
+export const OID_MT_GAUGE_TEMP_VAL = '.1.3.6.1.4.1.14988.1.1.3.100.1.3.52.0';
 export const OID_MT_FAN_RPM = '.1.3.6.1.4.1.14988.1.1.3.17.0';
 export const OID_MT_QUEUE_SIMPLE_NAME = '.1.3.6.1.4.1.14988.1.1.2.1.1.2';
 export const OID_MT_QUEUE_SIMPLE_BYTES_IN = '.1.3.6.1.4.1.14988.1.1.2.1.1.8';

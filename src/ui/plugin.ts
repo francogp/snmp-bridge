@@ -366,9 +366,24 @@ export function mountTopologyWidget(
     }
   };
 
+  let lastDetailHistoryKey: { nodeId: string; historyRef: HistoryPayload } | null = null;
+  const syncDetailHistoryCharts = (node: TopologyNode, force = false): void => {
+    if (!lastHistory) return;
+    if (
+      !force &&
+      lastDetailHistoryKey?.nodeId === node.id &&
+      lastDetailHistoryKey.historyRef === lastHistory
+    ) {
+      return;
+    }
+    renderNodeHistoryCharts(detailPanel, node, lastHistory);
+    lastDetailHistoryKey = { nodeId: node.id, historyRef: lastHistory };
+  };
+
   const closeDetailPanel = (): void => {
     const hadSelection = selectedNodeId !== null;
     selectedNodeId = null;
+    lastDetailHistoryKey = null;
     detailPanel.style.display = 'none';
     main.classList.remove('sb-detail-open');
     if (hadSelection && lastData) renderGraph(lastData);
@@ -536,7 +551,7 @@ export function mountTopologyWidget(
         0,
         currentThresholdsConfig
       );
-      if (lastHistory) renderNodeHistoryCharts(detailPanel, node, lastHistory);
+      syncDetailHistoryCharts(node, true);
     }
     if (!lastHistory) void fetchHistory();
   };
@@ -837,7 +852,7 @@ export function mountTopologyWidget(
             : 0,
           currentThresholdsConfig
         );
-        if (lastHistory) renderNodeHistoryCharts(detailPanel, sel, lastHistory);
+        syncDetailHistoryCharts(sel, forceDetailRefresh);
       }
     }
   };
@@ -901,7 +916,7 @@ export function mountTopologyWidget(
       renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value, lastData?.nodes);
       if (selectedNodeId) {
         const sel = lastNodeById.get(selectedNodeId);
-        if (sel) renderNodeHistoryCharts(detailPanel, sel, data);
+        if (sel) syncDetailHistoryCharts(sel);
       }
     } catch (err) {
       reportError(err);

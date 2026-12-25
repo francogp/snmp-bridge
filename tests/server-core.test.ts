@@ -288,6 +288,7 @@ describe('server/poller helpers', () => {
       vendor: 'Dell',
       parent_id: 'switch:1',
       parent_label: 'Port4',
+      last_band: null,
       last_online_ts: 1000,
       offline_since_ts: 1000 + 2 * 3600
     });
@@ -301,6 +302,7 @@ describe('server/poller helpers', () => {
       vendor: 'Dell',
       parent_id: 'switch:1',
       parent_label: 'Port4',
+      last_band: null,
       last_online_ts: 9999,
       offline_since_ts: 9999
     });
@@ -319,6 +321,7 @@ describe('server/poller helpers', () => {
       vendor: null,
       parent_id: 'switch:1',
       parent_label: 'Port5',
+      last_band: null,
       last_online_ts: 1000,
       offline_since_ts: 1000
     });
@@ -352,6 +355,7 @@ describe('server/poller helpers', () => {
       vendor: null,
       parent_id: 'switch:1',
       parent_label: 'Port8',
+      last_band: null,
       last_online_ts: 1000,
       offline_since_ts: 1000
     });
@@ -364,6 +368,7 @@ describe('server/poller helpers', () => {
       vendor: null,
       parent_id: 'switch:1',
       parent_label: 'Port9',
+      last_band: null,
       last_online_ts: 1000,
       offline_since_ts: 1000
     });

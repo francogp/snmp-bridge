@@ -21,12 +21,32 @@ import {
 import {
   type AlertMode,
   isRetainedState,
+  isWifiBand,
   type MeshAp,
   type MeshClient,
   type TopologyLink,
   type TopologyNode,
-  type TopologyPayload
+  type TopologyPayload,
+  type WifiBand
 } from '../shared/types.ts';
+
+function isWirelessWifiBand(band: WifiBand | undefined): boolean {
+  return band === '2.4G' || band === '5G' || band === '6G';
+}
+
+export function shouldUpdateLastBand(
+  prev: WifiBand | undefined,
+  next: WifiBand | undefined,
+  rssi: number | null | undefined
+): boolean {
+  if (!next || next === 'unknown' || next === 'backhaul') return false;
+  if (isWirelessWifiBand(next)) return true;
+  if (next === 'wired') {
+    if (rssi === 0 && isWirelessWifiBand(prev)) return false;
+    return true;
+  }
+  return false;
+}
 import { isIpInCidr, type Settings } from './config.ts';
 import type { DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
 import { collectDhcpLeases, type DhcpLeaseEntry } from './dhcpClient.ts';
@@ -144,6 +164,7 @@ export class BridgeState {
   private lastKnownNodes = new Map<string, TopologyNode>();
   private lastKnownLinks = new Map<string, TopologyLink>();
   private lastOnlineTs = new Map<string, number>();
+  private readonly lastKnownBand = new Map<string, WifiBand>();
   private readonly deletedDuringPoll = new Set<string>();
   private pollInFlight = false;
   private readLocalArp: () => ReadonlyArray<{ readonly ip: string; readonly mac: string }> =
@@ -1009,6 +1030,7 @@ export class BridgeState {
     this.lastKnownNodes.delete(nodeId);
     this.lastKnownLinks.delete(nodeId);
     this.lastOnlineTs.delete(nodeId);
+    this.lastKnownBand.delete(nodeId);
     this.rebuildTopology();
     this.flushSnapshot();
     return { topology: this.topologyPayload, etag: this.topologyEtag };
@@ -1192,6 +1214,21 @@ export class BridgeState {
     return this.getSettingsPayload();
   }
 
+  private recordLastKnownNode(
+    n: TopologyNode,
+    linkByTarget: ReadonlyMap<string, TopologyLink>
+  ): void {
+    this.lastKnownNodes.set(n.id, n);
+    if (n.type === 'wifi_client' || n.type === 'host') {
+      const band = n.band;
+      if (band && shouldUpdateLastBand(this.lastKnownBand.get(n.id), band, n.rssi)) {
+        this.lastKnownBand.set(n.id, band);
+      }
+    }
+    const inc = linkByTarget.get(n.id);
+    if (inc) this.lastKnownLinks.set(n.id, inc);
+  }
+
   private offlineTracker(): OfflineTrackerState {
     return {
       db: this.db,
@@ -1201,7 +1238,8 @@ export class BridgeState {
       offlineNodes: this.offlineNodes,
       lastKnownNodes: this.lastKnownNodes,
       lastKnownLinks: this.lastKnownLinks,
-      lastOnlineTs: this.lastOnlineTs
+      lastOnlineTs: this.lastOnlineTs,
+      lastKnownBand: this.lastKnownBand
     };
   }
 
@@ -1216,6 +1254,11 @@ export class BridgeState {
   public reloadPersistedState(): void {
     this.nodeOverrides = this.db.getNodeOverrides();
     this.offlineNodes = this.db.getOfflineNodes();
+    for (const [id, off] of this.offlineNodes) {
+      if (isWifiBand(off.last_band) && off.last_band !== 'unknown') {
+        this.lastKnownBand.set(id, off.last_band);
+      }
+    }
     const rawThresholds = this.db.getMeta(BridgeState.THRESHOLDS_META_KEY);
     if (rawThresholds !== null) {
       this.thresholdsConfig = validateThresholdsConfig(JSON.parse(rawThresholds));
@@ -1237,6 +1280,11 @@ export class BridgeState {
     this.db.cleanupOld(nowSec, eff.retentionDays);
     this.db.pruneExpiredOfflineNodes(eff.offlineRetentionHours, nowSec);
     this.offlineNodes = this.db.getOfflineNodes();
+    for (const id of this.lastKnownBand.keys()) {
+      if (!this.lastKnownNodes.has(id) && !this.offlineNodes.has(id)) {
+        this.lastKnownBand.delete(id);
+      }
+    }
     this.historyVersion += 1;
   }
 
@@ -1258,6 +1306,7 @@ export class BridgeState {
       dhcpLeases: this.dhcpLeases,
       routerWifiClients: this.routerWifiClients,
       hostSnmpStats: this.hostSnmpStats,
+      winHostData: this.winHostData,
       nodeOverrides: this.nodeOverrides,
       lastKnownNodes: this.lastKnownNodes,
       lastKnownLinks: this.lastKnownLinks,
@@ -1289,9 +1338,7 @@ export class BridgeState {
         this.offlineNodes.delete(n.id);
         reconnectedIds.push(n.id);
       }
-      this.lastKnownNodes.set(n.id, n);
-      const inc = linkByTarget.get(n.id);
-      if (inc) this.lastKnownLinks.set(n.id, inc);
+      this.recordLastKnownNode(n, linkByTarget);
     }
     if (reconnectedIds.length > 0) this.db.clearOfflineNodes(reconnectedIds);
     this.syncOfflineTransitions(liveConnectedIds, presentIds, nowTs);
@@ -1394,9 +1441,7 @@ export class BridgeState {
     for (const n of restored.topology.nodes) {
       if (n.source === 'critical_retained' || n.source === 'offline_retained') continue;
       if (!isNodeLiveConnected(n)) continue;
-      this.lastKnownNodes.set(n.id, n);
-      const inc = linkByTarget.get(n.id);
-      if (inc) this.lastKnownLinks.set(n.id, inc);
+      this.recordLastKnownNode(n, linkByTarget);
     }
     const hasInfra = Array.from(this.devices.values()).some(
       (d) => d.role === 'router' || d.role === 'switch'

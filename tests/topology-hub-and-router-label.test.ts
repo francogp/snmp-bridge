@@ -36,6 +36,7 @@ describe('Ghost hub exclusion in retained offline nodes', () => {
           vendor: null,
           parent_id: 'sw:core',
           parent_label: 'Ether 16',
+          last_band: null,
           last_online_ts: 1000,
           offline_since_ts: 1000
         }
@@ -51,6 +52,7 @@ describe('Ghost hub exclusion in retained offline nodes', () => {
           vendor: 'Dell',
           parent_id: 'sw:core',
           parent_label: 'Ether 5',
+          last_band: null,
           last_online_ts: 1000,
           offline_since_ts: 1000
         }

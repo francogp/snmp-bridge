@@ -163,6 +163,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
   let lastNodes: readonly TopologyNode[] = [];
   let lastAlertsById: ReadonlyMap<string, readonly NodeAlert[]> | undefined;
   let lastThresholdsConfig: ThresholdsConfig | undefined;
+  let lastRenderSignature = '';
 
   const panel = hEl('aside', 'sb-alerts-panel');
   panel.setAttribute('aria-label', 'Alertas activas');
@@ -237,18 +238,57 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     );
   };
 
+  const buildRenderSignature = (
+    entries: readonly NodeAlertEntry[],
+    critNodes: number,
+    warnNodes: number,
+    categoryCounts: ReadonlyMap<AlertCategory, number>
+  ): string => {
+    const entrySig = entries.map((e) => {
+      const n = e.node;
+      const alertsSig = e.alerts.map((a) => `${a.category}:${a.level}:${a.label}`).join(',');
+      const cpu = 'cpu_pct' in n ? (n.cpu_pct ?? '') : '';
+      const mem = 'mem_used_pct' in n ? (n.mem_used_pct ?? '') : '';
+      const temp = 'temp_c' in n ? (n.temp_c ?? '') : '';
+      const band = 'band' in n ? (n.band ?? '') : '';
+      const rssi = 'rssi' in n ? (n.rssi ?? '') : '';
+      return `${n.id}|${e.title}|${n.ip ?? ''}|${n.mac ?? ''}|${n.status}|${n.source ?? ''}|${String(cpu)}|${String(mem)}|${String(temp)}|${String(band)}|${String(rssi)}|${n.icon_kind ?? ''}|${n.alert_mode ?? ''}|${n.is_intruder ? '1' : '0'}|${n.saved ? '1' : '0'}|${alertsSig}`;
+    });
+    const catSig = [...categoryCounts.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}:${String(v)}`)
+      .join(',');
+    return JSON.stringify({
+      collapsed: state.collapsed,
+      filtersCollapsed: state.filtersCollapsed,
+      showCrit: state.showCrit,
+      showWarn: state.showWarn,
+      hidden: [...state.hiddenCategories].sort(),
+      critNodes,
+      warnNodes,
+      catSig,
+      thresholds: lastThresholdsConfig ?? null,
+      entries: entrySig
+    });
+  };
+
   const render = (): void => {
+    const { entries, critNodes, warnNodes, categoryCounts } = collectEntries(
+      lastNodes,
+      lastAlertsById,
+      lastThresholdsConfig
+    );
+    const sig = buildRenderSignature(entries, critNodes, warnNodes, categoryCounts);
+    if (sig === lastRenderSignature) return;
+    lastRenderSignature = sig;
+
+    const prevScrollTop = listEl.scrollTop;
     const active = globalThis.document.activeElement;
     const focusedKey =
       active instanceof globalThis.HTMLInputElement && panel.contains(active)
         ? active.dataset.filterKey
         : undefined;
 
-    const { entries, critNodes, warnNodes, categoryCounts } = collectEntries(
-      lastNodes,
-      lastAlertsById,
-      lastThresholdsConfig
-    );
     const totalNodes = entries.length;
     const hiddenSet = new Set<AlertCategory>(state.hiddenCategories);
 
@@ -369,6 +409,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     filtersToggleMeta.textContent = hasHiddenByFilter
       ? `${String(visibleCount)}/${String(totalNodes)} visibles`
       : `${String(activeChipCount)}/${String(totalChipCount)}`;
+    listEl.scrollTop = prevScrollTop;
   };
 
   const onCollapse = (): void => persistAndRender({ ...state, collapsed: true });

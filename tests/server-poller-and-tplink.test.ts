@@ -542,6 +542,7 @@ describe('server/poller offline transition semantics', () => {
       vendor: null,
       parent_id: 'switch',
       parent_label: 'Port1',
+      last_band: null,
       last_online_ts: t1,
       offline_since_ts: t1 - 200 * 3600
     });
@@ -617,6 +618,7 @@ describe('server/poller offline transition semantics', () => {
       vendor: null,
       parent_id: null,
       parent_label: null,
+      last_band: null,
       last_online_ts: t1,
       offline_since_ts: t1
     });

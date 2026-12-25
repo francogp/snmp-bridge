@@ -67,6 +67,7 @@ export interface TopologyBuildInput {
   readonly dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>;
   readonly routerWifiClients?: ReadonlyMap<string, RouterWifiClient>;
   readonly hostSnmpStats?: ReadonlyMap<string, Record<string, unknown>>;
+  readonly winHostData?: ReadonlyMap<string, Record<string, unknown>>;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
   readonly lastKnownNodes?: ReadonlyMap<string, TopologyNode>;
   readonly lastKnownLinks?: ReadonlyMap<string, TopologyLink>;

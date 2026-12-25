@@ -526,7 +526,8 @@ export function renderNodeHistoryCharts(
   node: TopologyNode,
   data: HistoryPayload | null | undefined
 ): void {
-  container.querySelector('.sb-detail-charts')?.remove();
+  const host = container.querySelector<HTMLElement>('.sb-dp-charts-slot') ?? container;
+  host.querySelector('.sb-detail-charts')?.remove();
   if (!data) return;
   const specs = findNodeHistorySpecs(node, data);
   if (!specs.length) return;
@@ -535,7 +536,7 @@ export function renderNodeHistoryCharts(
   for (const spec of specs) {
     section.appendChild(renderChartCard(spec));
   }
-  container.appendChild(section);
+  host.appendChild(section);
 }
 
 export function renderNodeHistorySparklines(

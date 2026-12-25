@@ -1,7 +1,12 @@
 /**
  * Pure offline-node retention and anti-cascade transition helpers for BridgeState.
  */
-import { isRetainedState, type TopologyLink, type TopologyNode } from '../shared/types.ts';
+import {
+  isRetainedState,
+  type TopologyLink,
+  type TopologyNode,
+  type WifiBand
+} from '../shared/types.ts';
 import type { DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 
@@ -14,7 +19,10 @@ export interface OfflineTrackerState {
   readonly lastKnownNodes: Map<string, TopologyNode>;
   readonly lastKnownLinks: Map<string, TopologyLink>;
   readonly lastOnlineTs: Map<string, number>;
+  readonly lastKnownBand?: ReadonlyMap<string, WifiBand>;
 }
+
+const WIRED_ZERO_DBM_RE = /^wired\s+0dBm$/i;
 
 function isParentTracked(state: OfflineTrackerState, parentId: string): boolean {
   return (
@@ -56,6 +64,10 @@ export function syncOfflineTransitions(
       if (lastOnline === undefined) {
         throw new Error(`Missing lastOnlineTs invariant for node '${id}'`);
       }
+      const lastBand = state.lastKnownBand?.get(id) ?? null;
+      const rawLabel = prevLink?.label?.trim();
+      const parentLabel =
+        rawLabel && !WIRED_ZERO_DBM_RE.test(rawLabel) ? rawLabel : (lastBand ?? null);
       const entry: DbOfflineNode = {
         node_id: id,
         name: prev.real_name ?? prev.name,
@@ -64,7 +76,8 @@ export function syncOfflineTransitions(
         mac: prev.mac ?? null,
         vendor: prev.vendor ?? null,
         parent_id: parentId ?? null,
-        parent_label: prevLink?.label ?? null,
+        parent_label: parentLabel,
+        last_band: lastBand,
         last_online_ts: lastOnline,
         offline_since_ts: nowTs
       };

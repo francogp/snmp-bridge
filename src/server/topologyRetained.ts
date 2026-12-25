@@ -3,7 +3,12 @@
  */
 import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { normalizeMac } from '../shared/mac.ts';
-import { isRetainedState, type TopologyLink, type TopologyNode } from '../shared/types.ts';
+import {
+  isRetainedState,
+  isWifiBand,
+  type TopologyLink,
+  type TopologyNode
+} from '../shared/types.ts';
 import type { DbNodeOverride, DbOfflineNode } from './db.ts';
 
 const SECONDS_PER_HOUR = 3600;
@@ -71,11 +76,17 @@ function buildRetainedOfflineEntry(
     status: 'down' as const,
     source: alertMode === 'critical' ? 'critical_retained' : 'offline_retained'
   };
+  const band = isWifiBand(off.last_band) && off.last_band !== 'unknown' ? off.last_band : undefined;
   if (off.node_type === 'router') {
     return { ...base, type: 'router', detect_intruders: ov?.detect_intruders === true };
   }
+  if (off.node_type === 'host' || off.node_type === 'wifi_client') {
+    return { ...base, type: off.node_type, ...(band ? { band } : {}) };
+  }
   return base;
 }
+
+const WIRED_ZERO_DBM_RE = /^wired\s+0dBm$/i;
 
 function resolveRetainedOfflineNode(
   nodeId: string,
@@ -107,7 +118,11 @@ function appendRetainedOfflineLink(
   );
   const parentId = hasRealParent ? off.parent_id : fallbackParentId;
   if (!parentId || parentId === nodeId) return;
-  const linkLabel = hasRealParent ? (off.parent_label ?? undefined) : undefined;
+  const rawLabel = off.parent_label?.trim();
+  const validBand =
+    isWifiBand(off.last_band) && off.last_band !== 'unknown' ? off.last_band : undefined;
+  const resolvedLabel = rawLabel && !WIRED_ZERO_DBM_RE.test(rawLabel) ? rawLabel : validBand;
+  const linkLabel = hasRealParent ? resolvedLabel : undefined;
   links.push({
     source: parentId,
     target: nodeId,

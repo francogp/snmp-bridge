@@ -15,7 +15,7 @@ const SECONDS_PER_DAY = 86400;
 const SECONDS_PER_HOUR = 3600;
 const HISTORY_BUCKET_SECONDS = 300;
 const BUSY_TIMEOUT_MS = 5000;
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const DROP_ALL_TABLES_SQL = `
 DROP TABLE IF EXISTS router_samples;
@@ -64,6 +64,7 @@ export interface DbOfflineNode {
   readonly vendor: string | null;
   readonly parent_id: string | null;
   readonly parent_label: string | null;
+  readonly last_band: string | null;
   readonly last_online_ts: number;
   readonly offline_since_ts: number;
 }
@@ -218,6 +219,7 @@ CREATE TABLE IF NOT EXISTS offline_nodes (
   vendor TEXT,
   parent_id TEXT,
   parent_label TEXT,
+  last_band TEXT,
   last_online_ts INTEGER NOT NULL,
   offline_since_ts INTEGER NOT NULL
 );
@@ -319,7 +321,27 @@ export class MetricsDB {
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`
       ).run(String(SCHEMA_VERSION));
     };
-    if (hasExistingTables && (storedVersion === null || storedVersion < SCHEMA_VERSION)) {
+    if (hasExistingTables && storedVersion === 2) {
+      const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (hasOfflineNodes) {
+          const cols = db.prepare('PRAGMA table_info(offline_nodes)').all() as Array<{
+            name?: string;
+          }>;
+          if (!cols.some((c) => c.name === 'last_band')) {
+            db.exec('ALTER TABLE offline_nodes ADD COLUMN last_band TEXT;');
+          }
+        }
+        applySchema();
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return;
+    }
+    if (hasExistingTables && (storedVersion === null || storedVersion < 2)) {
       console.warn(
         `[db] Older schema detected (version=${storedVersion === null ? 'legacy/unknown' : String(storedVersion)} < ${String(SCHEMA_VERSION)}); dropping and recreating all tables.`
       );
@@ -874,7 +896,7 @@ export class MetricsDB {
     const db = this.requireConn();
     const rows = db
       .prepare(
-        `SELECT node_id, name, node_type, ip, mac, vendor, parent_id, parent_label,
+        `SELECT node_id, name, node_type, ip, mac, vendor, parent_id, parent_label, last_band,
                 last_online_ts, offline_since_ts
          FROM offline_nodes`
       )
@@ -891,6 +913,7 @@ export class MetricsDB {
         vendor: strOrNull(r.vendor),
         parent_id: strOrNull(r.parent_id),
         parent_label: strOrNull(r.parent_label),
+        last_band: strOrNull(r.last_band),
         last_online_ts: Number(r.last_online_ts ?? 0),
         offline_since_ts: Number(r.offline_since_ts ?? 0)
       });
@@ -904,8 +927,8 @@ export class MetricsDB {
     // INSERT OR IGNORE preserves the original offline_since_ts & last_online_ts on repeat calls.
     db.prepare(
       `INSERT OR IGNORE INTO offline_nodes
-       (node_id, name, node_type, ip, mac, vendor, parent_id, parent_label, last_online_ts, offline_since_ts)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (node_id, name, node_type, ip, mac, vendor, parent_id, parent_label, last_band, last_online_ts, offline_since_ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       validId,
       entry.name,
@@ -915,6 +938,7 @@ export class MetricsDB {
       entry.vendor,
       entry.parent_id,
       entry.parent_label,
+      entry.last_band,
       entry.last_online_ts,
       entry.offline_since_ts
     );

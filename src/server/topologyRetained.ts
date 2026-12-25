@@ -175,6 +175,12 @@ export function appendRetainedOfflineNodes(
     input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
   const cutoff = nowSec - retentionHours * SECONDS_PER_HOUR;
   const seenMacs = collectNormalizedMacs(nodes);
+  for (const d of input.devices?.values() ?? []) {
+    for (const m of d.macs) {
+      const nm = normalizeMac(m);
+      if (nm) seenMacs.add(nm);
+    }
+  }
 
   // Pass 1: filter eligible entries, synthesize nodes, and populate seen/seenMacs.
   const added: DbOfflineNode[] = [];

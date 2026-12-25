@@ -26,6 +26,7 @@ import {
   OID_IF_NAME,
   OID_IF_OPER_STATUS,
   OID_IF_PHYS_ADDR,
+  OID_IF_TYPE,
   OID_IP_FORWARDING,
   OID_LLDP_LOC_PORT_DESC,
   OID_LLDP_REM_CHASSIS_ID,
@@ -73,7 +74,14 @@ const RESPONSES = new Map<string, string>([
   [OID_IF_HIGH_SPEED, `${OID_IF_HIGH_SPEED}.1 1000\n${OID_IF_HIGH_SPEED}.2 100`],
   [OID_IF_HC_IN_OCTETS, `${OID_IF_HC_IN_OCTETS}.1 10000\n${OID_IF_HC_IN_OCTETS}.2 2000`],
   [OID_IF_HC_OUT_OCTETS, `${OID_IF_HC_OUT_OCTETS}.1 5000\n${OID_IF_HC_OUT_OCTETS}.2 1000`],
-  [OID_IF_PHYS_ADDR, `${OID_IF_PHYS_ADDR}.1 AA:BB:CC:DD:EE:01`],
+  [
+    OID_IF_PHYS_ADDR,
+    `${OID_IF_PHYS_ADDR}.1 AA:BB:CC:DD:EE:01\n${OID_IF_PHYS_ADDR}.8 4C:5E:0C:D8:70:35\n${OID_IF_PHYS_ADDR}.9 00:00:00:00:00:00\n${OID_IF_PHYS_ADDR}.10 01:00:5E:00:00:01`
+  ],
+  [
+    OID_IF_TYPE,
+    `${OID_IF_TYPE}.1 6\n${OID_IF_TYPE}.8 209\n${OID_IF_TYPE}.9 24\n${OID_IF_TYPE}.10 6`
+  ],
   [OID_ARP_PHYS_ADDR, `${OID_ARP_PHYS_ADDR}.1.192.168.88.10 AA:BB:CC:DD:EE:10`],
   [OID_ARP_TYPE, `${OID_ARP_TYPE}.1.192.168.88.10 3`],
   [OID_CIDR_ROUTE_IFINDEX, `${OID_CIDR_ROUTE_IFINDEX}.0.0.0.0.0.0.0.0.0.192.168.88.1 1`],
@@ -156,6 +164,9 @@ describe('server/snmpClient', () => {
 
       const rTopo = await client.collectRouterTopo('192.168.88.1');
       expect(rTopo.router_macs).toContain('AA:BB:CC:DD:EE:01');
+      expect(rTopo.router_macs).toContain('4C:5E:0C:D8:70:35');
+      expect(rTopo.router_macs).not.toContain('00:00:00:00:00:00');
+      expect(rTopo.router_macs).not.toContain('01:00:5E:00:00:01');
       expect(rTopo.arp).toHaveLength(1);
       expect(rTopo.default_wan_if_indices).toEqual([1]);
 

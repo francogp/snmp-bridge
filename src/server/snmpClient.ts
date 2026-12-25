@@ -121,6 +121,15 @@ const IF_TYPE_IEEE8023AD_LAG = 161;
 const PHYSICAL_IF_TYPES = new Set([IF_TYPE_ETHERNET, IF_TYPE_IEEE80211, IF_TYPE_IEEE8023AD_LAG]);
 const ENT_CLASS_CHASSIS = 3;
 
+function collectRouterOwnMacs(macRows: ReadonlyArray<readonly [string, string]>): string[] {
+  const macs = new Set<string>();
+  for (const [, raw] of macRows) {
+    const m = normalizeMac(raw);
+    if (m && isEligiblePhysicalMac(m)) macs.add(m);
+  }
+  return [...macs].sort();
+}
+
 function filterPhysicalMacs(
   macRows: ReadonlyArray<readonly [string, string]>,
   ifTypeRows: ReadonlyArray<readonly [string, string]>
@@ -813,16 +822,15 @@ export class SnmpClient {
     if (!this.v3Dir) throw new Error('SNMPv3 not configured');
     const h = host ?? this.s.routerHost;
     const d = this.v3Dir;
-    const [macRows, ifTypeRows, arpMacRows, arpTypeRows, routeRows, mtSerial] = await Promise.all([
+    const [macRows, arpMacRows, arpTypeRows, routeRows, mtSerial] = await Promise.all([
       this.walk('3', d, h, OID_IF_PHYS_ADDR, true, ['-Ox']),
-      this.safeWalkRows('3', d, h, OID_IF_TYPE),
       this.walk('3', d, h, OID_ARP_PHYS_ADDR, true, ['-Ox']),
       this.walk('3', d, h, OID_ARP_TYPE),
       this.walk('3', d, h, OID_CIDR_ROUTE_IFINDEX),
       this.safeGetOne('3', d, h, OID_MT_SERIAL_NUMBER)
     ]);
 
-    const routerMacs = filterPhysicalMacs(macRows, ifTypeRows);
+    const routerMacs = collectRouterOwnMacs(macRows);
     const serialNumber =
       sanitizeSerialNumber(mtSerial ? unquote(mtSerial) : null) ??
       (await this.probeChassisSerial('3', d, h));

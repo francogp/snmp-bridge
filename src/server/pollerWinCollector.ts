@@ -20,6 +20,14 @@ export interface WinHostCollectorState {
   readonly winBackoffUntil: Map<string, number>;
   readonly winPrevCpu: Map<string, readonly [number, number]>;
   readonly isInLanCidrs: (ipStr: string) => boolean;
+  readonly onSample?: (
+    nowTs: number,
+    ip: string,
+    cpuPct: number | null,
+    memUsedPct: number | null,
+    uptimeSec: number | null,
+    tempC: number | null
+  ) => void;
 }
 
 function collectWinCandidateIps(state: WinHostCollectorState): Set<string> {
@@ -86,6 +94,14 @@ async function collectSingleWinHost(
     ...(parsed.macs ? { macs: parsed.macs } : {}),
     ...(parsed.serial_number ? { serial_number: parsed.serial_number } : {})
   });
+  state.onSample?.(
+    Math.floor(nowTs),
+    ip,
+    cpuPct,
+    parsed.mem_used_pct,
+    parsed.uptime_sec,
+    parsed.temp_c
+  );
 }
 
 export async function collectAllWinHosts(state: WinHostCollectorState): Promise<void> {

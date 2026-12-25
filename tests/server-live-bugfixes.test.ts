@@ -10,11 +10,13 @@ import { MetricsDB, SCHEMA_VERSION } from '../src/server/db.ts';
 import { collapseLaaFdbDuplicates } from '../src/server/mloCorrelation.ts';
 import { shouldUpdateLastBand } from '../src/server/poller.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
+import { collectAllWinHosts } from '../src/server/pollerWinCollector.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 import { formatWifiClientLinkLabel } from '../src/server/topologyNodes.ts';
 import { appendRetainedOfflineNodes } from '../src/server/topologyRetained.ts';
+import * as winExporterClient from '../src/server/winExporterClient.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
 
 const tempDirs: string[] = [];
@@ -260,5 +262,147 @@ describe('live bugfixes regression suite', () => {
     const phone = nodes.find((n) => n.id === 'wifi:1');
     expect(phone?.type === 'wifi_client' ? phone.band : undefined).toBe('5G');
     expect(links.find((l) => l.target === 'wifi:1')?.label).toBe('5G');
+  });
+
+  it('never emits a router bridge MAC from local ARP or retained offline rows as an intruder', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'router-bridge-mac-'));
+    tempDirs.push(dir);
+    const db = new MetricsDB(join(dir, 'metrics.db'), 7);
+    db.open();
+    try {
+      const settings = loadSettings({
+        BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+        BRIDGE_DB_PATH: join(dir, 'metrics.db'),
+        LAN_CIDRS: '192.168.88.0/24',
+        ROUTER_ENABLED: 'false',
+        SWITCH_ENABLED: 'false',
+        TPLINK_ENABLED: 'false',
+        NVR_ENABLED: 'false'
+      });
+      const oui = new OuiResolver(db, '', 30, 5, false);
+      const router: ManagedDevice = {
+        id: 'router',
+        ip: '192.168.88.1',
+        name: 'MikroTik-Franco',
+        role: 'router',
+        version: '3',
+        sys_descr: 'RouterOS',
+        macs: new Set(['08:55:31:34:13:46']),
+        metrics: { cpu_pct: 1, mem_used_pct: 36, interfaces: [] },
+        topo: {
+          router_macs: ['08:55:31:34:13:46'],
+          arp: []
+        },
+        last_ok_ts: 1000,
+        miss_count: 0
+      };
+
+      const { payload } = buildTopologyPayload({
+        settings,
+        devices: new Map([['router', router]]),
+        lldpById: new Map(),
+        lastParents: new Map(),
+        oui,
+        nvrData: null,
+        nvrLastErr: null,
+        wifiData: { aps: [], clients: [], stale: false },
+        dhcpLeases: new Map(),
+        nodeOverrides: new Map([
+          [
+            'router',
+            {
+              node_id: 'router',
+              node_kind: 'router',
+              display_name: null,
+              saved: true,
+              alert_mode: 'critical',
+              detect_intruders: true,
+              wol_enabled: false,
+              icon_kind: null,
+              hypervisor_name: null,
+              notes: null,
+              updated_at: 1000
+            }
+          ]
+        ]),
+        localArpRows: [{ ip: '192.168.88.1', mac: '4C:5E:0C:D8:70:35' }],
+        offlineNodes: new Map([
+          [
+            'dev:4C:5E:0C:D8:70:35',
+            {
+              node_id: 'dev:4C:5E:0C:D8:70:35',
+              name: '192.168.88.1',
+              node_type: 'host',
+              ip: '192.168.88.1',
+              mac: '4C:5E:0C:D8:70:35',
+              vendor: 'Routerboard.com',
+              parent_id: 'router',
+              parent_label: 'Caché ARP',
+              last_band: null,
+              last_online_ts: 900,
+              offline_since_ts: 950
+            }
+          ]
+        ]),
+        nowTs: 1000
+      });
+
+      expect(payload.nodes.find((n) => n.id === 'dev:4C:5E:0C:D8:70:35')).toBeUndefined();
+      expect(payload.nodes.filter((n) => n.ip === '192.168.88.1' && n.is_intruder)).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('calls onSample when collectAllWinHosts collects metrics from a Windows exporter host', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'win-history-sample-'));
+    tempDirs.push(dir);
+    const settings = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: join(dir, 'metrics.db'),
+      LAN_CIDRS: '192.168.88.0/24',
+      WIN_EXPORTER_ENABLED: 'true',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false'
+    });
+    const probeSpy = vi
+      .spyOn(winExporterClient, 'probeWindowsEndpoint')
+      .mockResolvedValue(
+        [
+          'windows_memory_available_bytes 4000000000',
+          'windows_memory_physical_total_bytes 10000000000',
+          'windows_cpu_time_total{mode="idle"} 80',
+          'windows_cpu_time_total{mode="user"} 20',
+          'windows_system_boot_time_timestamp_seconds 1000'
+        ].join('\n')
+      );
+    const onSample = vi.fn();
+    try {
+      await collectAllWinHosts({
+        settings,
+        devices: new Map(),
+        dhcpLeases: new Map(),
+        wifiClients: [{ ip: '192.168.88.252' }],
+        winHostData: new Map(),
+        winBackoffUntil: new Map(),
+        winPrevCpu: new Map(),
+        isInLanCidrs: () => true,
+        onSample
+      });
+      expect(onSample).toHaveBeenCalledTimes(1);
+      const [ts, ip, , memPct] = onSample.mock.calls[0] as [
+        number,
+        string,
+        number | null,
+        number | null
+      ];
+      expect(Number.isInteger(ts)).toBe(true);
+      expect(ip).toBe('192.168.88.252');
+      expect(memPct).toBeCloseTo(60, 1);
+    } finally {
+      probeSpy.mockRestore();
+    }
   });
 });

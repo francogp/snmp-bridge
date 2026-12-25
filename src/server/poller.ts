@@ -914,6 +914,28 @@ export class BridgeState {
     }
     const task = (async (): Promise<void> => {
       this.wifiData = await this.tplink.poll();
+      if (!this.wifiData.stale) {
+        const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+        for (const ap of this.wifiData.aps) {
+          if (
+            (ap.cpu_pct === null || ap.cpu_pct === undefined) &&
+            (ap.mem_used_pct === null || ap.mem_used_pct === undefined)
+          ) {
+            continue;
+          }
+          const apMac = normalizeMac(ap.mac);
+          const apKey = apMac ? `ap:${apMac}` : ap.ip?.trim();
+          if (!apKey) continue;
+          this.db.writeDeviceSample(
+            nowTs,
+            apKey,
+            ap.cpu_pct ?? null,
+            ap.mem_used_pct ?? null,
+            null,
+            null
+          );
+        }
+      }
       if (!opts?.skipRebuild) this.rebuildTopology();
     })();
     this.wifiInFlight = task;
@@ -1024,7 +1046,9 @@ export class BridgeState {
       winHostData: this.winHostData,
       winBackoffUntil: this.winBackoffUntil,
       winPrevCpu: this.winPrevCpu,
-      isInLanCidrs: (ipStr) => this.isInLanCidrs(ipStr)
+      isInLanCidrs: (ipStr) => this.isInLanCidrs(ipStr),
+      onSample: (ts, ip, cpu, mem, up, temp) =>
+        this.db.writeDeviceSample(ts, ip, cpu, mem, up, temp)
     });
   }
 

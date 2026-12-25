@@ -263,7 +263,7 @@ export function getNodeAlerts(
     }
     return alerts;
   }
-  if (node.status === 'down') {
+  if (node.status === 'down' || (isCritical && node.status === 'arp')) {
     if (node.source === 'offline_retained' && !isCritical) {
       return alerts;
     }

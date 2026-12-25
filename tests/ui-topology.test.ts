@@ -1839,4 +1839,41 @@ describe('ui/plugin', () => {
     destroyDetailPanel(hostPanel);
     hostPanel.remove();
   });
+
+  it('emits critical offline alert and red card styling for critical hosts in arp status', () => {
+    const critArpNas: TopologyNode = {
+      id: 'dev:24:5E:BE:41:1C:DE',
+      name: 'NAS Franco',
+      type: 'host',
+      ip: '192.168.88.200',
+      mac: '24:5E:BE:41:1C:DE',
+      status: 'arp',
+      source: 'arp_fallback',
+      saved: true,
+      alert_mode: 'critical',
+      wol_enabled: true
+    };
+    const normalArpHost: TopologyNode = {
+      ...critArpNas,
+      id: 'dev:24:5E:BE:41:1C:DF',
+      alert_mode: 'normal'
+    };
+
+    expect(getNodeAlerts(critArpNas)).toEqual([
+      {
+        icon: 'offline',
+        level: 'crit',
+        label: 'Desconectado (Crítico)',
+        category: 'offline'
+      }
+    ]);
+    expect(getNodeAlerts(normalArpHost)).toEqual([]);
+
+    const svg = renderStandaloneNodeCardSvg(critArpNas);
+    expect(svg.querySelector('rect[fill="#2b1d20"]')).not.toBeNull();
+    const borderRect = svg.querySelector('rect[stroke="#ef4444"]');
+    expect(borderRect).not.toBeNull();
+    expect(borderRect?.getAttribute('stroke-dasharray')).toBeNull();
+    expect(svg.querySelector('.sb-crit-halo')).not.toBeNull();
+  });
 });

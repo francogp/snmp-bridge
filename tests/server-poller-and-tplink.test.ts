@@ -839,4 +839,84 @@ describe('server/poller offline transition semantics', () => {
     const vmLink = state2.topologyPayload.links.find((l) => l.target === `dev:${vmMac}`);
     expect(vmLink?.source).toBe(`dev:${hvMac}`);
   });
+
+  it('persists non-stale EasyMesh AP CPU/RAM samples into SQLite device_samples on collectWifiOnce', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ap-history-'));
+    tempDirs.push(dir);
+    const db = new MetricsDB(join(dir, 'metrics.db'), 7);
+    db.open();
+    const settings = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: join(dir, 'metrics.db'),
+      LAN_CIDRS: '192.168.88.0/24',
+      ROUTER_ENABLED: 'false',
+      SWITCH_ENABLED: 'false',
+      TPLINK_ENABLED: 'true',
+      TPLINK_HOST: '192.168.88.3',
+      TPLINK_PASSWORD: 'pw',
+      NVR_ENABLED: 'false'
+    });
+    const mockSnmp = {
+      setup: vi.fn(),
+      cleanup: vi.fn(),
+      probeDevice: vi.fn(async () => null),
+      collectRouterMetrics: vi.fn(),
+      collectRouterTopo: vi.fn(),
+      collectSwitchMetrics: vi.fn(),
+      collectSwitchTopo: vi.fn(),
+      collectLldpNeighbors: vi.fn(async () => []),
+      probeHostSnmpv3: vi.fn(async () => null)
+    } as unknown as SnmpClient;
+    const poll = vi.fn().mockResolvedValueOnce({
+      aps: [
+        {
+          name: 'Archer BE400',
+          mac: '68:7F:F0:6B:3E:0C',
+          ip: '192.168.88.3',
+          cpu_pct: 14,
+          mem_used_pct: 50
+        },
+        {
+          name: 'Empty AP',
+          mac: '68:7F:F0:00:00:01',
+          ip: '192.168.88.9',
+          cpu_pct: null,
+          mem_used_pct: null
+        }
+      ],
+      clients: [],
+      stale: false
+    });
+    poll.mockResolvedValueOnce({
+      aps: [
+        {
+          name: 'Archer BE400',
+          mac: '68:7F:F0:6B:3E:0C',
+          ip: '192.168.88.3',
+          cpu_pct: 99,
+          mem_used_pct: 99
+        }
+      ],
+      clients: [],
+      stale: true
+    });
+
+    const state = new BridgeState(settings, db, mockSnmp, {
+      poll,
+      shutdown: vi.fn(async () => {})
+    });
+    try {
+      await state.collectWifiOnce();
+      await state.collectWifiOnce();
+
+      const hist = db.getHistory(24, []);
+      const apSamples = hist.devices.get('ap:68:7F:F0:6B:3E:0C') ?? [];
+      expect(apSamples).toHaveLength(1);
+      expect(apSamples[0]?.cpu_pct_avg).toBe(14);
+      expect(apSamples[0]?.mem_used_pct_avg).toBe(50);
+      expect(hist.devices.has('ap:68:7F:F0:00:00:01')).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
 });

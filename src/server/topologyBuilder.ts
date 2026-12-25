@@ -190,10 +190,10 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     input.freshLocalArpRows
   );
 
-  // Enrich switch MAC sets from ARP for accurate parent/child tree inference
-  for (const sw of switches) {
-    const arpMac = lanArpByIp.get(sw.ip);
-    if (arpMac) sw.macs.add(arpMac);
+  // Enrich router and switch MAC sets from ARP (e.g. Linux host ARP seeing router bridge-local MAC)
+  for (const d of [...routers, ...switches]) {
+    const arpMac = lanArpByIp.get(d.ip);
+    if (arpMac) d.macs.add(arpMac);
   }
 
   const managedMacs = new Set<string>();

@@ -1308,6 +1308,49 @@ export function renderStandaloneNodeCardSvg(
   return svg;
 }
 
+function createSelectionAuraRect(
+  n: TopologyNode,
+  w: number,
+  h: number,
+  showStatusEar: boolean
+): SVGRectElement {
+  const selEarW = trustEarWidth(n, showStatusEar);
+  return svgEl('rect', {
+    class: 'sb-selection-aura',
+    x: -w / DOUBLE - AURA_PAD,
+    y: -h / DOUBLE - AURA_PAD,
+    width: w + selEarW + AURA_PAD * DOUBLE,
+    height: h + AURA_PAD * DOUBLE,
+    rx: AURA_RX,
+    fill: 'none',
+    stroke: '#60a5fa',
+    'stroke-width': 2,
+    'stroke-dasharray': '8 6'
+  });
+}
+
+export function syncSelectionAura(
+  svg: SVGSVGElement,
+  selectedNodeId: string | null,
+  nodeById: ReadonlyMap<string, TopologyNode>,
+  showStatusEar = true
+): void {
+  for (const aura of svg.querySelectorAll('.sb-selection-aura')) aura.remove();
+  for (const el of svg.querySelectorAll('.sb-node-selected')) {
+    el.classList.remove('sb-node-selected');
+  }
+  if (!selectedNodeId) return;
+  const node = nodeById.get(selectedNodeId);
+  if (!node) return;
+  for (const el of svg.querySelectorAll<SVGGElement>('.sb-layer-nodes > g[data-node-id]')) {
+    if (el.getAttribute('data-node-id') !== selectedNodeId) continue;
+    el.classList.add('sb-node-selected');
+    const { w, h } = nodeSize(node);
+    el.insertBefore(createSelectionAuraRect(node, w, h, showStatusEar), el.firstChild);
+    break;
+  }
+}
+
 export function renderTopologyNode(
   nodeLayer: SVGGElement,
   n: TopologyNode,
@@ -1323,20 +1366,7 @@ export function renderTopologyNode(
   g.style.cursor = 'pointer';
   if (cb.selectedNodeId === n.id) {
     g.classList.add('sb-node-selected');
-    const selEarW = trustEarWidth(n, cb.showStatusEar !== false);
-    const aura = svgEl('rect', {
-      class: 'sb-selection-aura',
-      x: -w / DOUBLE - AURA_PAD,
-      y: -h / DOUBLE - AURA_PAD,
-      width: w + selEarW + AURA_PAD * DOUBLE,
-      height: h + AURA_PAD * DOUBLE,
-      rx: AURA_RX,
-      fill: 'none',
-      stroke: '#60a5fa',
-      'stroke-width': 2,
-      'stroke-dasharray': '8 6'
-    });
-    g.insertBefore(aura, g.firstChild);
+    g.insertBefore(createSelectionAuraRect(n, w, h, cb.showStatusEar !== false), g.firstChild);
   }
 
   if (

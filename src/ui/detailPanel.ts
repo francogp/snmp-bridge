@@ -121,6 +121,7 @@ function appendAliasEditor(
   const row = hEl('div', 'sb-dp-alias-row');
   const input = globalThis.document.createElement('input');
   input.type = 'text';
+  input.name = 'sb-dp-alias';
   input.className = 'sb-dp-alias-input';
   input.maxLength = MAX_ALIAS_LEN;
   const initialVal = node.custom_name?.trim() ?? '';
@@ -211,6 +212,7 @@ function createRouterPolicySection(opts: {
   const policyLabel = hEl('label', 'sb-dp-trust-check sb-dp-trust-check-danger');
   const detectChk = globalThis.document.createElement('input');
   detectChk.type = 'checkbox';
+  detectChk.name = 'sb-dp-detect-intruders';
   detectChk.checked = opts.detectIntruders;
   if (!opts.saved) {
     policyLabel.title = DETECT_LOCKED_HINT;
@@ -288,6 +290,7 @@ function appendAlertModeSelector(
   const savedLabel = hEl('label', 'sb-dp-trust-check sb-dp-trust-check-saved');
   const savedChk = globalThis.document.createElement('input');
   savedChk.type = 'checkbox';
+  savedChk.name = 'sb-dp-saved';
   savedChk.checked = currentSaved;
   savedChk.disabled = isHub || !onSaveNodeState;
   savedLabel.append(
@@ -591,6 +594,7 @@ function appendIconKindSelector(
   const menu = hEl('div', 'sb-dp-icon-menu sb-hidden');
   const searchInput = hEl('input', 'sb-dp-icon-search');
   searchInput.type = 'search';
+  searchInput.name = 'sb-dp-icon-search';
   searchInput.placeholder = 'Buscar clasificación...';
   searchInput.setAttribute('aria-label', 'Filtrar clasificaciones del equipo');
   searchInput.autocomplete = 'off';

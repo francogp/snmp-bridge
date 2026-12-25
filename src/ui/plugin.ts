@@ -37,6 +37,7 @@ import {
   renderTopologySvg,
   showTooltip
 } from './renderer.ts';
+import { syncSelectionAura } from './rendererCards.ts';
 import { createSearchPanel } from './searchPanel.ts';
 import { createSettingsPanel } from './settingsPanel.ts';
 import { attachSvgCamera } from './svgCamera.ts';
@@ -226,10 +227,15 @@ export function mountTopologyWidget(
   detailPanel.setAttribute('aria-label', 'Detalle del nodo');
 
   let layoutReady = false;
+  let cachedTopoSize: { w: number; h: number } | null = null;
+  const invalidateTopoSize = (): void => {
+    cachedTopoSize = null;
+  };
   let alertsLayoutRafId: number | null = null;
   const syncAlertsLayout = (collapsed: boolean): void => {
     main.classList.toggle('sb-alerts-open', !collapsed);
     main.classList.toggle('sb-alerts-collapsed', collapsed);
+    invalidateTopoSize();
     if (
       layoutReady &&
       !userMoved &&
@@ -386,7 +392,7 @@ export function mountTopologyWidget(
     lastDetailHistoryKey = null;
     detailPanel.style.display = 'none';
     main.classList.remove('sb-detail-open');
-    if (hadSelection && lastData) renderGraph(lastData);
+    if (hadSelection) syncSelectionAura(svg, null, lastNodeById, showStatusEar);
   };
 
   let detailMutationInFlight = false;
@@ -534,25 +540,26 @@ export function mountTopologyWidget(
   const openDetailPanel = (node: TopologyNode, inc: TopologyLink | undefined): void => {
     selectedNodeId = node.id;
     main.classList.add('sb-detail-open');
-    if (lastData) {
-      renderGraph(lastData, true);
-    } else {
-      renderDetailPanel(
-        detailPanel,
-        node,
-        inc,
-        closeDetailPanel,
-        saveNodeState,
-        saveNodeAlias,
-        saveRouterIntruderPolicy,
-        saveNodeIconKind,
-        deleteNode,
-        saveNodeHypervisor,
-        0,
-        currentThresholdsConfig
-      );
-      syncDetailHistoryCharts(node, true);
-    }
+    syncSelectionAura(svg, selectedNodeId, lastNodeById, showStatusEar);
+    const unsavedCount =
+      lastData && node.type === 'router'
+        ? countUnsavedDescendantsForRouter(lastData.nodes ?? [], lastData.links ?? [], node.id)
+        : 0;
+    renderDetailPanel(
+      detailPanel,
+      node,
+      inc,
+      closeDetailPanel,
+      saveNodeState,
+      saveNodeAlias,
+      saveRouterIntruderPolicy,
+      saveNodeIconKind,
+      deleteNode,
+      saveNodeHypervisor,
+      unsavedCount,
+      currentThresholdsConfig
+    );
+    syncDetailHistoryCharts(node, true);
     if (!lastHistory) void fetchHistory();
   };
 
@@ -750,12 +757,29 @@ export function mountTopologyWidget(
   };
   applyVbNow();
 
+  const readTopoSize = (): { w: number; h: number } => {
+    if (cachedTopoSize && cachedTopoSize.w > 0 && cachedTopoSize.h > 0) {
+      return cachedTopoSize;
+    }
+    const rect = topoView.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      cachedTopoSize = { w: rect.width, h: rect.height };
+      return cachedTopoSize;
+    }
+    return { w: DEFAULT_VB_W, h: DEFAULT_VB_H };
+  };
+
+  let topoResizeObserver: ResizeObserver | null = null;
+  if (typeof globalThis.ResizeObserver === 'function') {
+    topoResizeObserver = new globalThis.ResizeObserver(invalidateTopoSize);
+    topoResizeObserver.observe(topoView);
+  }
+  globalThis.window?.addEventListener('resize', invalidateTopoSize, { passive: true });
+
   const applyBounds = (b: { minX: number; minY: number; maxX: number; maxY: number }): void => {
     const bw = Math.max(1, b.maxX - b.minX);
     const bh = Math.max(1, b.maxY - b.minY);
-    const rect = topoView.getBoundingClientRect();
-    const viewW = rect.width > 0 ? rect.width : DEFAULT_VB_W;
-    const viewH = rect.height > 0 ? rect.height : DEFAULT_VB_H;
+    const { w: viewW, h: viewH } = readTopoSize();
     const viewAspect = viewW / viewH;
     const boundsAspect = bw / bh;
     const cx = b.minX + bw / 2;
@@ -772,6 +796,7 @@ export function mountTopologyWidget(
   layoutReady = true;
 
   const renderGraph = (data: TopologyPayload, forceDetailRefresh = false): void => {
+    if (!userMoved) readTopoSize();
     tooltip.style.display = 'none';
     lastData = data;
     syncCollapsedArpFromStorage(data);
@@ -1110,9 +1135,7 @@ export function mountTopologyWidget(
     globalThis.document?.removeEventListener('visibilitychange', onVisibilityChange);
   });
 
-  void Promise.allSettled([fetchPrefs(), fetchSettings(), fetchTopology()]).then(() => {
-    void fetchHistory();
-  });
+  void Promise.allSettled([fetchPrefs(), fetchSettings(), fetchTopology(), fetchHistory()]);
 
   return {
     refresh: fetchTopology,
@@ -1138,6 +1161,8 @@ export function mountTopologyWidget(
         globalThis.cancelAnimationFrame(alertsLayoutRafId);
         alertsLayoutRafId = null;
       }
+      topoResizeObserver?.disconnect();
+      globalThis.window?.removeEventListener('resize', invalidateTopoSize);
       destroyTooltipCache(tooltip);
       destroyDetailPanel(detailPanel);
       searchPanel.destroy();

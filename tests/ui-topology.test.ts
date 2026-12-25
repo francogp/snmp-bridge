@@ -17,6 +17,7 @@ import {
 import { nodeGauges, toggleQueuesCollapsed } from '../src/ui/gauges.ts';
 import { computeLayout, TRUNK_OFFSET_Y } from '../src/ui/layout.ts';
 import { getNodeAlerts } from '../src/ui/nodeAlerts.ts';
+import { nodeColor } from '../src/ui/nodeColors.ts';
 import { nodeSize } from '../src/ui/nodeGeometry.ts';
 import { mountTopologyWidget } from '../src/ui/plugin.ts';
 import { renderTopologySvg } from '../src/ui/renderer.ts';
@@ -1283,5 +1284,191 @@ describe('ui/plugin', () => {
     expect(listEl?.scrollTop).toBe(45);
 
     panel.destroy();
+  });
+
+  it('colors offline and ARP wifi_client nodes slate gray and uses neutral link pill text when down', () => {
+    const baseWifi: Extract<TopologyNode, { type: 'wifi_client' }> = {
+      id: 'wifi-color-1',
+      name: 'Redmi-Note-14-Pro-5G',
+      type: 'wifi_client',
+      ip: '192.168.88.35',
+      mac: '46:F2:86:7D:1F:41',
+      status: 'up',
+      band: '5G'
+    };
+
+    // Online wifi_client keeps band colors
+    expect(nodeColor({ ...baseWifi, status: 'up', band: '5G' })).toBe('#3b82f6');
+    expect(nodeColor({ ...baseWifi, status: 'up', band: '2.4G' })).toBe('#f59e0b');
+    expect(nodeColor({ ...baseWifi, status: 'up', band: undefined })).toBe('#16a34a');
+
+    // Retained offline wifi_client uses slate gray matching ARP/disconnected hosts
+    expect(
+      nodeColor({
+        ...baseWifi,
+        status: 'down',
+        source: 'offline_retained',
+        band: '5G',
+        alert_mode: 'normal'
+      })
+    ).toBe('#64748b');
+    expect(
+      nodeColor({
+        ...baseWifi,
+        status: 'down',
+        source: 'offline_retained',
+        band: '2.4G',
+        alert_mode: 'ignored'
+      })
+    ).toBe('#64748b');
+
+    // ARP / arp_fallback wifi_client uses slate gray
+    expect(nodeColor({ ...baseWifi, status: 'arp', band: '5G' })).toBe('#64748b');
+    expect(nodeColor({ ...baseWifi, status: 'up', source: 'arp_fallback', band: '5G' })).toBe(
+      '#64748b'
+    );
+
+    // Critical retained down wifi_client falls through to down color (critical red border applied in rendererCards)
+    expect(
+      nodeColor({
+        ...baseWifi,
+        status: 'down',
+        source: 'critical_retained',
+        alert_mode: 'critical',
+        band: '5G'
+      })
+    ).toBe('#52525b');
+
+    // Rendered topology SVG uses neutral gray stripe and pill text for down offline_retained wifi_client
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const apNode: TopologyNode = {
+      id: 'ap1',
+      name: 'Archer BE400',
+      type: 'ap',
+      ip: '192.168.88.3',
+      status: 'up'
+    };
+    const offlineWifi: TopologyNode = {
+      ...baseWifi,
+      id: 'w1',
+      status: 'down',
+      source: 'offline_retained',
+      band: '5G',
+      alert_mode: 'normal'
+    };
+    renderTopologySvg(
+      svg,
+      {
+        nodes: [apNode, offlineWifi],
+        links: [{ source: 'ap1', target: 'w1', label: '5G', status: 'down' }],
+        generated_at: 1000
+      },
+      {
+        expandedParents: new Set(),
+        expandAllHosts: true,
+        isDragging: () => false,
+        shouldSelect: () => true,
+        onSelectNode: vi.fn(),
+        onToggleExpand: vi.fn(),
+        onHoverNode: vi.fn(),
+        onLeaveNode: vi.fn(),
+        onFitBounds: vi.fn()
+      }
+    );
+
+    const stripe = svg.querySelector('g[data-node-id="w1"] path.sb-card-stripe');
+    expect(stripe?.getAttribute('fill')).toBe('#64748b');
+
+    const pillTexts = [...svg.querySelectorAll('text')].filter((el) => el.textContent === '5G');
+    expect(pillTexts).toHaveLength(1);
+    expect(pillTexts[0]?.getAttribute('fill')).toBe('#cbd5e1');
+
+    // Connector line for offline_retained wifi_client must be dotted slate gray like ARP
+    const retainedLinkPaths = svg.querySelectorAll(
+      '.sb-layer-links path:not(.sb-arp-section-link)'
+    );
+    expect(retainedLinkPaths).toHaveLength(1);
+    expect(retainedLinkPaths[0]?.getAttribute('stroke')).toBe('#64748b');
+    expect(retainedLinkPaths[0]?.getAttribute('stroke-dasharray')).toBe('2,3');
+    expect(retainedLinkPaths[0]?.getAttribute('stroke-width')).toBe('1.2');
+    expect(retainedLinkPaths[0]?.getAttribute('stroke-opacity')).toBe('0.55');
+  });
+
+  it('unifies dotted/dashed connector lines for offline_retained, arp, down, and online wifi links', () => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const ap: TopologyNode = { id: 'ap1', name: 'AP', type: 'ap', status: 'up' };
+    const retainedWifi: TopologyNode = {
+      id: 'w-ret',
+      name: 'RetainedWiFi',
+      type: 'wifi_client',
+      status: 'down',
+      source: 'offline_retained',
+      band: '5G',
+      alert_mode: 'normal'
+    };
+    const arpWifi: TopologyNode = {
+      id: 'w-arp',
+      name: 'ArpWiFi',
+      type: 'wifi_client',
+      status: 'arp',
+      band: '5G'
+    };
+    const downCam: TopologyNode = {
+      id: 'cam-down',
+      name: 'CamDown',
+      type: 'camera',
+      status: 'down'
+    };
+    const onlineWifi: TopologyNode = {
+      id: 'w-up',
+      name: 'OnlineWiFi',
+      type: 'wifi_client',
+      status: 'up',
+      band: '5G'
+    };
+
+    renderTopologySvg(
+      svg,
+      {
+        nodes: [ap, retainedWifi, arpWifi, downCam, onlineWifi],
+        links: [
+          { source: 'ap1', target: 'w-ret', label: '5G', status: 'down', band: '5G' },
+          { source: 'ap1', target: 'w-arp', status: 'arp', band: '5G' },
+          { source: 'ap1', target: 'cam-down', status: 'down' },
+          { source: 'ap1', target: 'w-up', status: 'up', band: '5G' }
+        ],
+        generated_at: 1000
+      },
+      {
+        expandedParents: new Set(),
+        expandAllHosts: true,
+        isDragging: () => false,
+        shouldSelect: () => true,
+        onSelectNode: vi.fn(),
+        onToggleExpand: vi.fn(),
+        onHoverNode: vi.fn(),
+        onLeaveNode: vi.fn(),
+        onFitBounds: vi.fn()
+      }
+    );
+
+    const paths = [...svg.querySelectorAll('.sb-layer-links path:not(.sb-arp-section-link)')];
+    expect(paths).toHaveLength(4);
+    // 0: offline_retained wifi_client (even when link.band is set) -> dotted slate gray
+    expect(paths[0]?.getAttribute('stroke')).toBe('#64748b');
+    expect(paths[0]?.getAttribute('stroke-dasharray')).toBe('2,3');
+    expect(paths[0]?.getAttribute('stroke-width')).toBe('1.2');
+    expect(paths[0]?.getAttribute('stroke-opacity')).toBe('0.55');
+    // 1: arp wifi_client -> dotted slate gray (not blue)
+    expect(paths[1]?.getAttribute('stroke')).toBe('#64748b');
+    expect(paths[1]?.getAttribute('stroke-dasharray')).toBe('2,3');
+    expect(paths[1]?.getAttribute('stroke-width')).toBe('1.2');
+    expect(paths[1]?.getAttribute('stroke-opacity')).toBe('0.55');
+    // 2: non-retained down camera -> dashed gray
+    expect(paths[2]?.getAttribute('stroke')).toBe('#52525b');
+    expect(paths[2]?.getAttribute('stroke-dasharray')).toBe('5,4');
+    // 3: online 5G wifi_client -> dashed blue
+    expect(paths[3]?.getAttribute('stroke')).toBe('#3b82f6');
+    expect(paths[3]?.getAttribute('stroke-dasharray')).toBe('6,4');
   });
 });

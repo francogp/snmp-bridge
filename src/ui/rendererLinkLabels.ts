@@ -47,7 +47,14 @@ function drawWifiClientLabel(
     parts.push(`${Math.round(tgtNode.tx_rate_mbps)}M`);
   }
   const rssi = link.rssi ?? tgtNode.rssi;
-  const textColor = stroke === '#3b82f6' ? '#bfdbfe' : stroke === '#f59e0b' ? '#fef3c7' : '#dcfce7';
+  const textColor =
+    stroke === '#3b82f6'
+      ? '#bfdbfe'
+      : stroke === '#f59e0b'
+        ? '#fef3c7'
+        : stroke === '#52525b'
+          ? '#cbd5e1'
+          : '#dcfce7';
   if (band !== 'wired' && rssi !== null && rssi !== undefined && Number(rssi) !== 0) {
     drawSignalPill(
       labelLayer,

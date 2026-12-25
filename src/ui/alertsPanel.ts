@@ -149,6 +149,7 @@ function makeCheckboxChip(
   const label = hEl('label', className);
   const input = globalThis.document.createElement('input');
   input.type = 'checkbox';
+  input.name = `sb-alert-filter-${filterKey}`;
   input.dataset.filterKey = filterKey;
   input.checked = checked;
   input.addEventListener('change', () => onChange(input.checked));
@@ -282,7 +283,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     if (sig === lastRenderSignature) return;
     lastRenderSignature = sig;
 
-    const prevScrollTop = listEl.scrollTop;
+    const prevScrollTop = listEl.childElementCount > 0 ? listEl.scrollTop : 0;
     const active = globalThis.document.activeElement;
     const focusedKey =
       active instanceof globalThis.HTMLInputElement && panel.contains(active)
@@ -409,7 +410,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     filtersToggleMeta.textContent = hasHiddenByFilter
       ? `${String(visibleCount)}/${String(totalNodes)} visibles`
       : `${String(activeChipCount)}/${String(totalChipCount)}`;
-    listEl.scrollTop = prevScrollTop;
+    if (prevScrollTop > 0) listEl.scrollTop = prevScrollTop;
   };
 
   const onCollapse = (): void => persistAndRender({ ...state, collapsed: true });

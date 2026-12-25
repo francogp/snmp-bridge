@@ -16,11 +16,6 @@ export function nodeColor(node: TopologyNode): string {
     if (node.status === 'up') return '#16a34a';
     return node.dropped ? '#f59e0b' : '#52525b';
   }
-  if (node.type === 'wifi_client') {
-    if (node.band === '5G') return '#3b82f6';
-    if (node.band === '2.4G') return '#f59e0b';
-    return '#16a34a';
-  }
   if (
     node.status === 'arp' ||
     node.source === 'arp_fallback' ||
@@ -29,5 +24,10 @@ export function nodeColor(node: TopologyNode): string {
     return '#64748b';
   }
   if (node.status === 'down') return '#52525b';
+  if (node.type === 'wifi_client') {
+    if (node.band === '5G') return '#3b82f6';
+    if (node.band === '2.4G') return '#f59e0b';
+    return '#16a34a';
+  }
   return '#16a34a';
 }

@@ -17,6 +17,7 @@ const ARP_OPACITY = 0.55;
 const STD_OPACITY = 0.85;
 
 function resolveLinkStroke(link: TopologyLink): string {
+  if (link.status === 'down') return '#52525b';
   if (link.band === '5G') return '#3b82f6';
   if (link.band === '2.4G') return '#f59e0b';
   if (link.band === 'backhaul') return '#a855f7';
@@ -38,7 +39,10 @@ export function renderTopologyLink(
   const stroke = resolveLinkStroke(link);
   const isWireless = isWirelessBand(link.band) || link.band === 'backhaul';
   const isPublicLink = tgtNode?.zone === 'public';
-  const isArpFallback = link.status === 'arp' && !isPublicLink;
+  const isOfflineRetainedQuiet =
+    tgtNode?.source === 'offline_retained' && tgtNode.alert_mode !== 'critical';
+  const isArpOrRetained = (link.status === 'arp' || isOfflineRetainedQuiet) && !isPublicLink;
+  const isDownLink = link.status === 'down' && !isPublicLink;
   const { pathD, srcH, tgtH } = buildLinkPath(
     a,
     b,
@@ -51,13 +55,18 @@ export function renderTopologyLink(
   const attrs: Record<SvgAttrKey, string | number> = {
     d: pathD,
     fill: 'none',
-    stroke: isPublicLink ? PUB_COLOR : isArpFallback ? '#64748b' : stroke,
+    stroke: isPublicLink ? PUB_COLOR : isArpOrRetained ? '#64748b' : stroke,
     'stroke-width':
-      link.band === 'backhaul' ? BACKHAUL_STROKE_W : isArpFallback ? ARP_STROKE_W : STD_STROKE_W,
-    'stroke-opacity': isArpFallback ? ARP_OPACITY : STD_OPACITY
+      link.band === 'backhaul' && !isArpOrRetained && !isDownLink
+        ? BACKHAUL_STROKE_W
+        : isArpOrRetained
+          ? ARP_STROKE_W
+          : STD_STROKE_W,
+    'stroke-opacity': isArpOrRetained ? ARP_OPACITY : STD_OPACITY
   };
-  if (isWireless || isPublicLink) attrs['stroke-dasharray'] = '6,4';
-  else if (isArpFallback) attrs['stroke-dasharray'] = '2,3';
+  if (isArpOrRetained) attrs['stroke-dasharray'] = '2,3';
+  else if (isDownLink) attrs['stroke-dasharray'] = '5,4';
+  else if (isWireless || isPublicLink) attrs['stroke-dasharray'] = '6,4';
   linkLayer.appendChild(svgEl('path', attrs));
 
   drawLinkLabel(labelLayer, a, b, srcH, tgtH, link, srcNode, tgtNode, stroke, isPublicLink);

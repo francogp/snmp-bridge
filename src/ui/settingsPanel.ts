@@ -191,10 +191,12 @@ function sourceBadgeLabel(source: SettingSource): string {
 function makeNumberInput(
   value: number,
   ariaLabel: string,
+  name: string,
   cls = 'sb-settings-input'
 ): HTMLInputElement {
   const input = globalThis.document.createElement('input');
   input.type = 'number';
+  input.name = name;
   input.step = 'any';
   input.className = cls;
   input.value = String(value);
@@ -494,14 +496,27 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     currentVal: MetricThresholds[MetricKey],
     disabled: boolean,
     labelPrefix: string,
+    namePrefix: string,
     onChange: (nextVal: MetricThresholds[MetricKey]) => void
   ): HTMLElement => {
     const cell = hEl('div', 'sb-settings-inputs');
     if (meta.key === 'fan') {
       const fan = currentVal as FanThresholds;
-      const lowIn = makeNumberInput(fan.low_warn, `${labelPrefix} ${meta.label} bajo`);
-      const hiWIn = makeNumberInput(fan.high_warn, `${labelPrefix} ${meta.label} alto warn`);
-      const hiCIn = makeNumberInput(fan.high_crit, `${labelPrefix} ${meta.label} crítico`);
+      const lowIn = makeNumberInput(
+        fan.low_warn,
+        `${labelPrefix} ${meta.label} bajo`,
+        `${namePrefix}-${meta.key}-low`
+      );
+      const hiWIn = makeNumberInput(
+        fan.high_warn,
+        `${labelPrefix} ${meta.label} alto warn`,
+        `${namePrefix}-${meta.key}-high-warn`
+      );
+      const hiCIn = makeNumberInput(
+        fan.high_crit,
+        `${labelPrefix} ${meta.label} crítico`,
+        `${namePrefix}-${meta.key}-high-crit`
+      );
       lowIn.disabled = disabled;
       hiWIn.disabled = disabled;
       hiCIn.disabled = disabled;
@@ -543,7 +558,11 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
 
     if (meta.key === 'wifi_weak_rssi') {
       const rssi = currentVal as number;
-      const rssiIn = makeNumberInput(rssi, `${labelPrefix} ${meta.label}`);
+      const rssiIn = makeNumberInput(
+        rssi,
+        `${labelPrefix} ${meta.label}`,
+        `${namePrefix}-${meta.key}-rssi`
+      );
       rssiIn.disabled = disabled;
       rssiIn.addEventListener('input', () => {
         const val = parseFinite(rssiIn);
@@ -561,8 +580,16 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     }
 
     const pair = currentVal as ThresholdPair;
-    const warnIn = makeNumberInput(pair.warn, `${labelPrefix} ${meta.label} alerta`);
-    const critIn = makeNumberInput(pair.crit, `${labelPrefix} ${meta.label} crítico`);
+    const warnIn = makeNumberInput(
+      pair.warn,
+      `${labelPrefix} ${meta.label} alerta`,
+      `${namePrefix}-${meta.key}-warn`
+    );
+    const critIn = makeNumberInput(
+      pair.crit,
+      `${labelPrefix} ${meta.label} crítico`,
+      `${namePrefix}-${meta.key}-crit`
+    );
     warnIn.disabled = disabled;
     critIn.disabled = disabled;
     const emit = (): void => {
@@ -603,6 +630,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         draftGlobal[meta.key],
         false,
         'Global',
+        'sb-settings-global',
         (nextVal) => {
           if (!draftGlobal) return;
           draftGlobal[meta.key] = nextVal;
@@ -661,6 +689,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         effectiveVal,
         !hasOverride,
         DEVICE_KIND_LABELS_ES[selectedKind],
+        `sb-settings-kind-${selectedKind}`,
         (nextVal) => {
           let map = draftByKind.get(selectedKind);
           if (!map) {

@@ -31,6 +31,7 @@ export function appendHypervisorEditor(
   const label = hEl('label', 'sb-dp-k', 'Hipervisor / Notas VM');
   const hvInput = globalThis.document.createElement('input');
   hvInput.type = 'text';
+  hvInput.name = 'sb-dp-hv-name';
   hvInput.className = 'sb-dp-alias-input sb-dp-hv-input';
   hvInput.placeholder = 'Host físico (ej. ESXi-DC-01)';
   hvInput.maxLength = MAX_HV_LEN;
@@ -39,6 +40,7 @@ export function appendHypervisorEditor(
 
   const notesInput = globalThis.document.createElement('input');
   notesInput.type = 'text';
+  notesInput.name = 'sb-dp-hv-notes';
   notesInput.className = 'sb-dp-alias-input sb-dp-hv-input';
   notesInput.placeholder = 'Notas VM (ej. vDS / vmnic1)';
   notesInput.maxLength = MAX_HV_LEN;

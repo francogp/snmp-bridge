@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vite-plus/test';
 
+import { DEFAULT_THRESHOLDS, type SettingsApiPayload } from '../src/shared/thresholds.ts';
 import type { TopologyPayload } from '../src/shared/types.ts';
 import { mountTopologyWidget } from '../src/ui/plugin.ts';
+import { createSettingsPanel } from '../src/ui/settingsPanel.ts';
 
 describe('ui/plugin interactions', () => {
   it('handles pan, zoom, tab switching, fit, expand toggle, refresh cooldown, and 304 responses', async () => {
@@ -161,6 +163,125 @@ describe('ui/plugin interactions', () => {
     expect(detailPanel?.querySelector('.sb-detail-charts')).toBe(charts);
     expect(detailPanel?.scrollTop).toBe(80);
 
+    handle.destroy();
+    container.remove();
+  });
+
+  it('moves selection aura in place without rebuilding SVG layer on select, switch, or close', async () => {
+    const payload: TopologyPayload = {
+      nodes: [
+        { id: 'r1', name: 'Router', type: 'router', ip: '192.168.88.1', status: 'up', cpu_pct: 10 },
+        { id: 'h1', name: 'Host1', type: 'host', ip: '192.168.88.10', status: 'up' }
+      ],
+      links: [{ source: 'r1', target: 'h1', status: 'up' }]
+    };
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/topology/prefs')) {
+        return new Response('{"expand_all_hosts":true}', { status: 200 });
+      }
+      if (url.includes('/topology/history')) {
+        return new Response('{}', { status: 200 });
+      }
+      if (url.includes('/topology/settings')) {
+        return new Response('{}', { status: 404 });
+      }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const handle = mountTopologyWidget(container, {
+      siteName: 'TestSite',
+      refreshIntervalMs: 60_000,
+      theme: 'dark',
+      embed: true,
+      fetcher: mockFetch
+    });
+    await handle.refresh();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const nodeLayer = container.querySelector('.sb-layer-nodes');
+    const card1 = container.querySelector<SVGGElement>('g[data-node-id="r1"]');
+    const card2 = container.querySelector<SVGGElement>('g[data-node-id="h1"]');
+    expect(nodeLayer).not.toBeNull();
+    expect(card1).not.toBeNull();
+    expect(card2).not.toBeNull();
+
+    const clickCard = (el: SVGGElement | null): void => {
+      el?.dispatchEvent(
+        new MouseEvent('pointerdown', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+      );
+      el?.dispatchEvent(
+        new MouseEvent('pointerup', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+      );
+      el?.dispatchEvent(
+        new MouseEvent('click', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+      );
+    };
+
+    // Select card 1
+    clickCard(card1);
+    expect(container.querySelector('.sb-layer-nodes')).toBe(nodeLayer);
+    expect(container.querySelector('g[data-node-id="r1"]')).toBe(card1);
+    expect(card1?.classList.contains('sb-node-selected')).toBe(true);
+    expect(card1?.querySelector('.sb-selection-aura')).not.toBeNull();
+
+    // Switch to card 2
+    clickCard(card2);
+    expect(container.querySelector('.sb-layer-nodes')).toBe(nodeLayer);
+    expect(container.querySelector('g[data-node-id="h1"]')).toBe(card2);
+    expect(card1?.classList.contains('sb-node-selected')).toBe(false);
+    expect(card1?.querySelector('.sb-selection-aura')).toBeNull();
+    expect(card2?.classList.contains('sb-node-selected')).toBe(true);
+    expect(card2?.querySelector('.sb-selection-aura')).not.toBeNull();
+
+    // Close detail panel
+    const closeBtn = container.querySelector<HTMLButtonElement>('.sb-dp-close');
+    closeBtn?.click();
+    expect(container.querySelector('.sb-layer-nodes')).toBe(nodeLayer);
+    expect(container.querySelector('.sb-selection-aura')).toBeNull();
+    expect(card2?.classList.contains('sb-node-selected')).toBe(false);
+
+    // Every input/select inside alertsPanel & detailPanel has id or name
+    const missingNames = [...container.querySelectorAll('input, select')].filter(
+      (el) => !el.getAttribute('id')?.trim() && !el.getAttribute('name')?.trim()
+    );
+    expect(missingNames).toHaveLength(0);
+
+    // Every input/select inside settingsPanel has id or name
+    const settingsPanel = createSettingsPanel({ onSave: vi.fn(async () => null) });
+    const sampleRuntime: SettingsApiPayload['runtime'] = {
+      site_name: 'Homelab',
+      topology_ui_refresh_seconds: 30,
+      offline_retention_hours: 72,
+      db_cleanup_hour: 3,
+      retention_days: 30
+    };
+    const settingsPayload: SettingsApiPayload = {
+      thresholds: DEFAULT_THRESHOLDS,
+      defaults: { thresholds: DEFAULT_THRESHOLDS, runtime: sampleRuntime },
+      runtime: sampleRuntime,
+      runtime_sources: {
+        site_name: 'env',
+        topology_ui_refresh_seconds: 'env',
+        offline_retention_hours: 'env',
+        db_cleanup_hour: 'env',
+        retention_days: 'env'
+      }
+    };
+    settingsPanel.update(settingsPayload, true);
+    const missingSettingsNames = [
+      ...settingsPanel.element.querySelectorAll('input, select')
+    ].filter((el) => !el.getAttribute('id')?.trim() && !el.getAttribute('name')?.trim());
+    expect(missingSettingsNames).toHaveLength(0);
+
+    settingsPanel.destroy();
     handle.destroy();
     container.remove();
   });

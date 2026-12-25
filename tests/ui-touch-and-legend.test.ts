@@ -256,4 +256,34 @@ describe('attachSvgCamera', () => {
       vi.useRealTimers();
     }
   });
+
+  it('clears residual text selection once when crossing drag threshold and not on short taps', () => {
+    const removeAllRanges = vi.fn();
+    vi.stubGlobal('getSelection', () => ({ removeAllRanges }));
+    try {
+      const { svg, cam } = setupSvg();
+      svg.dispatchEvent(
+        makePointerEvent('pointerdown', { pointerId: 1, clientX: 100, clientY: 100 })
+      );
+      svg.dispatchEvent(
+        makePointerEvent('pointermove', { pointerId: 1, clientX: 102, clientY: 101 })
+      );
+      expect(removeAllRanges).toHaveBeenCalledTimes(0);
+
+      svg.dispatchEvent(
+        makePointerEvent('pointermove', { pointerId: 1, clientX: 120, clientY: 110 })
+      );
+      svg.dispatchEvent(
+        makePointerEvent('pointermove', { pointerId: 1, clientX: 140, clientY: 120 })
+      );
+      expect(removeAllRanges).toHaveBeenCalledTimes(1);
+
+      svg.dispatchEvent(
+        makePointerEvent('pointerup', { pointerId: 1, clientX: 140, clientY: 120 })
+      );
+      cam.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

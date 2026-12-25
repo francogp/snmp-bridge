@@ -74,6 +74,11 @@ describe('server/security', () => {
 
       const prefsGet1 = await fetch(`${base}/topology/prefs`);
       expect(prefsGet1.status).toBe(200);
+      expect(prefsGet1.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(prefsGet1.headers.get('permissions-policy')).toContain('camera=()');
+      expect(prefsGet1.headers.get('content-security-policy')).toContain(
+        "require-trusted-types-for 'script'"
+      );
       expect(prefsGet1.headers.get('content-security-policy')).toContain(
         "frame-ancestors 'self' http://127.0.0.1:8080"
       );

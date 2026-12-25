@@ -5,6 +5,6 @@ export default defineConfig({
     outDir: 'dist/ui',
     emptyOutDir: true,
     target: 'es2025',
-    sourcemap: true
+    sourcemap: 'hidden'
   }
 });

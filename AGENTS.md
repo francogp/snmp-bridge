@@ -35,6 +35,8 @@ Architecture governance and directives for AI agents in this repository.
 - Keep `src/shared/`, `src/server/`, and `src/ui/` decoupled with strict domain typing and zero silent fallbacks.
 - Follow RED-GREEN TDD (`/tdd`) for every bug fix and new feature/design before editing production code.
 - Always run local integration/test servers via Docker (follow `.agents/skills/snmp-bridge-dev-env/SKILL.md`): `net-snmp-tools` is bundled only in `Dockerfile`; on Windows Docker Desktop publish `127.0.0.1:8010:8010` with bridge `ALLOWED_CIDRS` instead of host networking.
+- Keep `build.sourcemap: 'hidden'` in `vite.ui.config.ts` because `Dockerfile` strips `*.map` files from the runtime image (emitting `//# sourceMappingURL` causes DevTools/Lighthouse 404s on `valid-source-maps`).
+- Run UI tests, browser audits, and `/debug-optimize-loop` against local dev (`http://127.0.0.1:8010/topology`), never against production (`minisforum`) except to verify a specific live bug.
 - Never commit skills shipped by `@francogp/auditor` (listed in `.agents/skills/.gitignore`); keep local git EOL set to `core.autocrlf=input` and `core.eol=lf`.
 
 ## Verification

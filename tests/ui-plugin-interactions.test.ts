@@ -87,6 +87,83 @@ describe('ui/plugin interactions', () => {
     container.remove();
     expect(mockFetch).toHaveBeenCalled();
   });
+
+  it('keeps detail panel fieldset and history charts intact across unchanged poll refreshes', async () => {
+    const payload: TopologyPayload = {
+      nodes: [
+        { id: 'r1', name: 'Router', type: 'router', ip: '192.168.88.1', status: 'up', cpu_pct: 10 }
+      ],
+      links: []
+    };
+    const historyPayload = {
+      router: [
+        { ts: 1700000000, cpu_pct_avg: 10, cpu_pct_max: 15 },
+        { ts: 1700000300, cpu_pct_avg: 12, cpu_pct_max: 18 }
+      ]
+    };
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/topology/prefs')) {
+        return new Response('{"expand_all_hosts":false}', { status: 200 });
+      }
+      if (url.includes('/topology/history')) {
+        return new Response(JSON.stringify(historyPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+      if (url.includes('/topology/settings')) {
+        return new Response('{}', { status: 404 });
+      }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const handle = mountTopologyWidget(container, {
+      siteName: 'TestSite',
+      refreshIntervalMs: 60_000,
+      theme: 'dark',
+      embed: true,
+      fetcher: mockFetch
+    });
+    await handle.refresh();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const routerNodeEl = container.querySelector<SVGGElement>('g[data-node-id="r1"]');
+    expect(routerNodeEl).not.toBeNull();
+    routerNodeEl?.dispatchEvent(
+      new MouseEvent('pointerdown', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+    routerNodeEl?.dispatchEvent(
+      new MouseEvent('pointerup', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+    routerNodeEl?.dispatchEvent(
+      new MouseEvent('click', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const detailPanel = container.querySelector<HTMLElement>('.sb-detail-panel');
+    expect(detailPanel).not.toBeNull();
+    const fs = detailPanel?.querySelector('fieldset');
+    const charts = detailPanel?.querySelector('.sb-detail-charts');
+    expect(fs).not.toBeNull();
+    expect(charts).not.toBeNull();
+    if (detailPanel) detailPanel.scrollTop = 80;
+
+    await handle.refresh();
+    expect(detailPanel?.querySelector('fieldset')).toBe(fs);
+    expect(detailPanel?.querySelector('.sb-detail-charts')).toBe(charts);
+    expect(detailPanel?.scrollTop).toBe(80);
+
+    handle.destroy();
+    container.remove();
+  });
 });
 
 describe('ui/index bootstrap', () => {

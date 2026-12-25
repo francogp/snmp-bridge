@@ -5,7 +5,7 @@ import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, isDeviceKind } from '../src/shared
 import { fullestDisk } from '../src/shared/diskFormat.ts';
 import type { TopologyLink, TopologyNode, TopologyPayload } from '../src/shared/types.ts';
 import { createAlertsPanel } from '../src/ui/alertsPanel.ts';
-import { renderDetailPanel } from '../src/ui/detailPanel.ts';
+import { destroyDetailPanel, renderDetailPanel } from '../src/ui/detailPanel.ts';
 import { appendDetailSections } from '../src/ui/detailTables.ts';
 import {
   createFaIconSvg,
@@ -1189,5 +1189,99 @@ describe('ui/plugin', () => {
     expect(hdr?.textContent).toContain('Ocultar');
     hdr?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(toggled).toEqual(['router']);
+  });
+
+  it('preserves detail panel fieldset, scrollTop, and updates slices in place for same node', () => {
+    const panel = document.createElement('div');
+    const routerNode: TopologyNode = {
+      ...ROUTER,
+      saved: true,
+      alert_mode: 'normal',
+      detect_intruders: false
+    };
+    const onSaveNodeState = vi.fn(async () => true);
+    const onSaveRouterIntruderPolicy = vi.fn(async () => true);
+    const onClose = vi.fn();
+
+    renderDetailPanel(
+      panel,
+      routerNode,
+      undefined,
+      onClose,
+      onSaveNodeState,
+      undefined,
+      onSaveRouterIntruderPolicy,
+      undefined,
+      undefined,
+      undefined,
+      2
+    );
+    const firstFieldset = panel.querySelector('fieldset');
+    expect(firstFieldset).not.toBeNull();
+    panel.scrollTop = 120;
+
+    renderDetailPanel(
+      panel,
+      routerNode,
+      undefined,
+      onClose,
+      onSaveNodeState,
+      undefined,
+      onSaveRouterIntruderPolicy,
+      undefined,
+      undefined,
+      undefined,
+      2
+    );
+    expect(panel.querySelector('fieldset')).toBe(firstFieldset);
+    expect(panel.scrollTop).toBe(120);
+
+    renderDetailPanel(
+      panel,
+      { ...routerNode, cpu_pct: 55 },
+      undefined,
+      onClose,
+      onSaveNodeState,
+      undefined,
+      onSaveRouterIntruderPolicy,
+      undefined,
+      undefined,
+      undefined,
+      5
+    );
+    expect(panel.querySelector('fieldset')).toBe(firstFieldset);
+    expect(panel.scrollTop).toBe(120);
+    expect(panel.querySelector('.sb-dp-policy-count')?.textContent).toContain('5');
+    expect(panel.querySelector('.sb-dp-kv')?.textContent).toContain('55%');
+    destroyDetailPanel(panel);
+  });
+
+  it('preserves alertsPanel scrollTop and skips DOM rebuild on identical updates', () => {
+    const critNode: TopologyNode = {
+      id: 'crit-sig-1',
+      name: 'CritBox',
+      type: 'host',
+      status: 'up',
+      cpu_pct: 95
+    };
+    const panel = createAlertsPanel('test-sig', { onSelectNode: vi.fn() });
+    document.body.appendChild(panel.element);
+
+    panel.update([critNode]);
+    const firstItem = panel.element.querySelector('.sb-alert-item');
+    const listEl = panel.element.querySelector<HTMLElement>('.sb-alerts-list');
+    expect(firstItem).not.toBeNull();
+    expect(listEl).not.toBeNull();
+    if (listEl) listEl.scrollTop = 45;
+
+    panel.update([critNode]);
+    expect(panel.element.querySelector('.sb-alert-item')).toBe(firstItem);
+    expect(listEl?.scrollTop).toBe(45);
+
+    panel.update([{ ...critNode, cpu_pct: 99 }]);
+    expect(panel.element.querySelector('.sb-alerts-list')?.textContent).toContain('99%');
+    expect(listEl?.scrollTop).toBe(45);
+
+    panel.destroy();
   });
 });

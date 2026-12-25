@@ -736,6 +736,8 @@ async function dispatchRequest(
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
   if (pathname.startsWith('/topology')) {
     const ancestors = sanitizeFrameAncestors(settings.frameAncestors);
     const frameDirective = ancestors
@@ -743,7 +745,7 @@ async function dispatchRequest(
       : "frame-ancestors 'self'";
     res.setHeader(
       'Content-Security-Policy',
-      `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; ${frameDirective}`
+      `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; require-trusted-types-for 'script'; ${frameDirective}`
     );
     if (
       (method === 'POST' || method === 'PUT' || method === 'DELETE') &&

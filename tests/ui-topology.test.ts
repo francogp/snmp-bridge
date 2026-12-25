@@ -5,6 +5,7 @@ import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, isDeviceKind } from '../src/shared
 import { fullestDisk } from '../src/shared/diskFormat.ts';
 import type { TopologyLink, TopologyNode, TopologyPayload } from '../src/shared/types.ts';
 import { createAlertsPanel } from '../src/ui/alertsPanel.ts';
+import { appendHypervisorEditor } from '../src/ui/detailHypervisorEditor.ts';
 import { destroyDetailPanel, renderDetailPanel } from '../src/ui/detailPanel.ts';
 import { appendDetailSections } from '../src/ui/detailTables.ts';
 import {
@@ -21,7 +22,7 @@ import { nodeColor } from '../src/ui/nodeColors.ts';
 import { nodeSize } from '../src/ui/nodeGeometry.ts';
 import { mountTopologyWidget } from '../src/ui/plugin.ts';
 import { renderTopologySvg } from '../src/ui/renderer.ts';
-import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
+import { renderStandaloneNodeCardSvg, renderTopologyNode } from '../src/ui/rendererCards.ts';
 
 const ROUTER: TopologyNode = {
   id: 'r1',
@@ -116,10 +117,10 @@ describe('ui/gauges', () => {
 
     const nvrAlerts = getNodeAlerts(NVR);
     expect(nvrAlerts.some((a) => a.label.includes('sectores reasignados'))).toBe(true);
-    expect(nvrAlerts.some((a) => a.label.includes('camara'))).toBe(true);
+    expect(nvrAlerts.some((a) => a.label.includes('cámara'))).toBe(true);
 
     const wifiAlerts = getNodeAlerts(WIFI_CLIENT);
-    expect(wifiAlerts.some((a) => a.label.includes('Senal debil'))).toBe(true);
+    expect(wifiAlerts.some((a) => a.label.includes('Señal débil'))).toBe(true);
 
     const critNode: TopologyNode = {
       id: 'crit1',
@@ -139,9 +140,9 @@ describe('ui/gauges', () => {
       }
     };
     const critAlerts = getNodeAlerts(critNode);
-    expect(critAlerts.some((a) => a.label === 'Offline')).toBe(true);
-    expect(critAlerts.some((a) => a.label.includes('HDD degraded'))).toBe(true);
-    expect(critAlerts.some((a) => a.label.includes('SMART failing'))).toBe(true);
+    expect(critAlerts.some((a) => a.label === 'Desconectado')).toBe(true);
+    expect(critAlerts.some((a) => a.label.includes('HDD Degradado'))).toBe(true);
+    expect(critAlerts.some((a) => a.label.includes('SMART Failing'))).toBe(true);
     expect(critAlerts.some((a) => a.label.includes('CPU 95%'))).toBe(true);
     expect(critAlerts.some((a) => a.label.includes('RAM 97%'))).toBe(true);
     expect(critAlerts.some((a) => a.label.includes('Temp 80'))).toBe(true);
@@ -167,7 +168,7 @@ describe('ui/gauges', () => {
     expect(warnAlerts.some((a) => a.label.includes('Disco 82%'))).toBe(true);
 
     const droppedCam: TopologyNode = { id: 'cam1', name: 'Cam1', type: 'camera', dropped: true };
-    expect(getNodeAlerts(droppedCam).some((a) => a.label === 'Camara caida')).toBe(true);
+    expect(getNodeAlerts(droppedCam).some((a) => a.label === 'Cámara caída')).toBe(true);
   });
 });
 
@@ -218,7 +219,7 @@ describe('ui/detailPanel', () => {
       { source: 'r1', target: 'sw1', label: 'Port1' },
       () => {}
     );
-    expect(hostEl.textContent).toContain('8/10 UP');
+    expect(hostEl.textContent).toContain('8/10 activos');
     expect(hostEl.textContent).toContain('RouterOS 7.16');
     expect(hostEl.textContent).toContain('200 / 500 MB');
 
@@ -230,7 +231,7 @@ describe('ui/detailPanel', () => {
       details: { mlo: { mlo_2g: true, mlo_5g: false } }
     };
     renderDetailPanel(hostEl, richAp, undefined, () => {});
-    expect(hostEl.textContent).toContain('2.4G ON · 5G OFF');
+    expect(hostEl.textContent).toContain('2,4 GHz Activo · 5 GHz Inactivo');
 
     const richNvr: TopologyNode = {
       ...NVR,
@@ -250,7 +251,7 @@ describe('ui/detailPanel', () => {
       }
     };
     renderDetailPanel(hostEl, richNvr, undefined, () => {});
-    expect(hostEl.textContent).toContain('3/4 online');
+    expect(hostEl.textContent).toContain('3/4 en línea');
     expect(hostEl.textContent).toContain('100d');
     expect(hostEl.textContent).toContain('2400h');
 
@@ -596,7 +597,7 @@ describe('ui/plugin', () => {
     const panel = createAlertsPanel('http://all-cats.local', { onSelectNode: vi.fn() });
     panel.update([base]);
     const catLabels = [...panel.element.querySelectorAll('.sb-alert-chk-cat')];
-    expect(catLabels).toHaveLength(9);
+    expect(catLabels).toHaveLength(10);
     expect(catLabels.every((el) => el.classList.contains('sb-alert-chk-empty'))).toBe(true);
     panel.destroy();
   });
@@ -614,7 +615,7 @@ describe('ui/plugin', () => {
     expect(hostAlerts[0]).toMatchObject({
       level: 'crit',
       category: 'offline',
-      label: 'Offline (Crítico)'
+      label: 'Desconectado (Crítico)'
     });
 
     const critCam: TopologyNode = {
@@ -630,7 +631,7 @@ describe('ui/plugin', () => {
     expect(camAlerts[0]).toMatchObject({
       level: 'crit',
       category: 'offline',
-      label: 'Offline (Crítico)'
+      label: 'Desconectado (Crítico)'
     });
 
     const panel = document.createElement('div');
@@ -1096,7 +1097,7 @@ describe('ui/plugin', () => {
 
     expect(getNodeAlerts(quietRetained)).toEqual([]);
     expect(getNodeAlerts(arpNode)).toEqual([]);
-    expect(getNodeAlerts(critRetained).map((a) => a.label)).toEqual(['Offline (Crítico)']);
+    expect(getNodeAlerts(critRetained).map((a) => a.label)).toEqual(['Desconectado (Crítico)']);
 
     const retainedSvg = renderStandaloneNodeCardSvg(quietRetained);
     expect(retainedSvg.querySelector('.sb-ghost-badge')).not.toBeNull();
@@ -1132,7 +1133,7 @@ describe('ui/plugin', () => {
     };
     const panel = document.createElement('div');
     appendDetailSections(panel, router);
-    expect(panel.textContent).toContain('Queues');
+    expect(panel.textContent).toContain('Colas');
     expect(panel.textContent).toContain('Balance-ISP1-Franco');
     expect(panel.textContent).toContain('1.5/0.4');
     expect(panel.textContent).toContain('100/80');
@@ -1141,13 +1142,13 @@ describe('ui/plugin', () => {
     const gauges = nodeGauges(router);
     expect(gauges).toEqual([]);
     const expandedSvg = renderStandaloneNodeCardSvg(router);
-    expect(expandedSvg.querySelector('.sb-queues-toggle')?.textContent).toContain('QUEUES (1)');
+    expect(expandedSvg.querySelector('.sb-queues-toggle')?.textContent).toContain('COLAS (1)');
     expect(expandedSvg.textContent).toContain('Balance-ISP1-Franco');
     expect(expandedSvg.textContent).toContain('1.5/0.4M');
 
     expect(toggleQueuesCollapsed(router.id)).toBe(true);
     const collapsedSvg = renderStandaloneNodeCardSvg(router);
-    expect(collapsedSvg.querySelector('.sb-queues-toggle')?.textContent).toContain('QUEUES (1)');
+    expect(collapsedSvg.querySelector('.sb-queues-toggle')?.textContent).toContain('COLAS (1)');
     expect(collapsedSvg.textContent).not.toContain('Balance-ISP1-Franco');
     expect(toggleQueuesCollapsed(router.id)).toBe(false);
   });
@@ -1273,7 +1274,10 @@ describe('ui/plugin', () => {
     const listEl = panel.element.querySelector<HTMLElement>('.sb-alerts-list');
     expect(firstItem).not.toBeNull();
     expect(listEl).not.toBeNull();
-    if (listEl) listEl.scrollTop = 45;
+    if (listEl) {
+      listEl.scrollTop = 45;
+      listEl.dispatchEvent(new Event('scroll'));
+    }
 
     panel.update([critNode]);
     expect(panel.element.querySelector('.sb-alert-item')).toBe(firstItem);
@@ -1299,7 +1303,7 @@ describe('ui/plugin', () => {
 
     // Online wifi_client keeps band colors
     expect(nodeColor({ ...baseWifi, status: 'up', band: '5G' })).toBe('#3b82f6');
-    expect(nodeColor({ ...baseWifi, status: 'up', band: '2.4G' })).toBe('#f59e0b');
+    expect(nodeColor({ ...baseWifi, status: 'up', band: '2.4G' })).toBe('#14b8a6');
     expect(nodeColor({ ...baseWifi, status: 'up', band: undefined })).toBe('#16a34a');
 
     // Retained offline wifi_client uses slate gray matching ARP/disconnected hosts
@@ -1470,5 +1474,369 @@ describe('ui/plugin', () => {
     // 3: online 5G wifi_client -> dashed blue
     expect(paths[3]?.getAttribute('stroke')).toBe('#3b82f6');
     expect(paths[3]?.getAttribute('stroke-dasharray')).toBe('6,4');
+  });
+
+  it('implements Option C visual separation for 2.4G teal, hub slate, warning, critical, and intruder cards', () => {
+    expect(nodeColor({ id: 'hub:1', name: 'Dumb Hub', type: 'hub', status: 'up' })).toBe('#94a3b8');
+    expect(
+      nodeColor({
+        id: 'cam:drop',
+        name: 'Cam 1',
+        type: 'camera',
+        status: 'down',
+        dropped: true
+      })
+    ).toBe('#f59e0b');
+    expect(stripeGlyphColor('#14b8a6')).toBe('#18181b');
+    expect(stripeGlyphColor('#94a3b8')).toBe('#18181b');
+
+    const apNode: TopologyNode = {
+      id: 'ap:1',
+      name: 'Archer BE400',
+      type: 'ap',
+      ip: '192.168.88.3',
+      status: 'up'
+    };
+    const wifi24: TopologyNode = {
+      id: 'w:24',
+      name: 'Luz WiZ',
+      type: 'wifi_client',
+      ip: '192.168.88.7',
+      status: 'up',
+      band: '2.4G',
+      rssi: -58
+    };
+    const warn5g: TopologyNode = {
+      id: 'w:warn',
+      name: 'Notebook Franco A15',
+      type: 'wifi_client',
+      ip: '192.168.88.252',
+      status: 'up',
+      band: '5G',
+      rssi: -55,
+      temp_c: 76
+    };
+    const critWired: TopologyNode = {
+      id: 'h:crit',
+      name: 'NAS Franco',
+      type: 'host',
+      ip: '192.168.88.200',
+      status: 'up',
+      cpu_pct: 95
+    };
+    const intruder: TopologyNode = {
+      id: 'h:intr',
+      name: 'Unknown',
+      type: 'host',
+      ip: '192.168.88.99',
+      status: 'up',
+      saved: false,
+      is_intruder: true
+    };
+    const downInactive: TopologyNode = {
+      id: 'h:downinactive',
+      name: 'Down Inactive',
+      type: 'host',
+      status: 'down',
+      alert_mode: 'ignored'
+    };
+    const arpFallbackWarn: TopologyNode = {
+      id: 'h:arpwarn',
+      name: 'ARP Warn',
+      type: 'host',
+      status: 'up',
+      source: 'arp_fallback',
+      temp_c: 75
+    };
+    const offlineIntruder: TopologyNode = {
+      id: 'h:offintr',
+      name: 'Offline Intruder',
+      type: 'host',
+      status: 'down',
+      source: 'offline_retained',
+      saved: false,
+      is_intruder: true
+    };
+
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    renderTopologySvg(
+      svg,
+      {
+        nodes: [
+          apNode,
+          wifi24,
+          warn5g,
+          critWired,
+          intruder,
+          downInactive,
+          arpFallbackWarn,
+          offlineIntruder
+        ],
+        links: [
+          { source: 'ap:1', target: 'w:24', band: '2.4G', rssi: -58, status: 'up' },
+          { source: 'ap:1', target: 'w:warn', band: '2.4G', rssi: -55, status: 'stale' }
+        ]
+      },
+      {
+        expandedParents: new Set<string>(['ap:1']),
+        expandAllHosts: true,
+        isDragging: () => false,
+        shouldSelect: () => true,
+        onSelectNode: vi.fn(),
+        onToggleExpand: vi.fn(),
+        onHoverNode: vi.fn(),
+        onLeaveNode: vi.fn(),
+        onFitBounds: vi.fn()
+      }
+    );
+
+    const links = [...svg.querySelectorAll('.sb-layer-links path:not(.sb-arp-section-link)')];
+    expect(links[0]?.getAttribute('stroke')).toBe('#14b8a6');
+    expect(links[1]?.getAttribute('stroke')).toBe('#f59e0b');
+    const pillTexts = [...svg.querySelectorAll('text[fill="#ccfbf1"]')];
+    expect(pillTexts.length).toBeGreaterThan(0);
+
+    // Warning 5G card preserves blue stripe, amber border/fill, warn halo, no hazard stripes
+    const warnSvg = renderStandaloneNodeCardSvg(warn5g);
+    expect(warnSvg.querySelector('path.sb-card-stripe')?.getAttribute('fill')).toBe('#3b82f6');
+    expect(warnSvg.querySelector('rect[fill="#2a2216"]')).not.toBeNull();
+    expect(warnSvg.querySelector('rect[stroke="#f59e0b"]')).not.toBeNull();
+    expect(warnSvg.querySelector('.sb-warn-halo')).not.toBeNull();
+    expect(warnSvg.querySelector('.sb-intruder-hazard')).toBeNull();
+
+    // Critical non-intruder wired card preserves green stripe, red border/fill, crit halo, no hazard
+    const critSvg = renderStandaloneNodeCardSvg(critWired);
+    expect(critSvg.querySelector('path.sb-card-stripe')?.getAttribute('fill')).toBe('#16a34a');
+    expect(critSvg.querySelector('rect[fill="#2b1d20"]')).not.toBeNull();
+    expect(critSvg.querySelector('rect[stroke="#ef4444"]')).not.toBeNull();
+    expect(critSvg.querySelector('.sb-crit-halo')).not.toBeNull();
+    expect(critSvg.querySelector('.sb-intruder-hazard')).toBeNull();
+
+    // Intruder card keeps red stripe, hazard stripes, and crit halo
+    const intrSvg = renderStandaloneNodeCardSvg(intruder);
+    expect(intrSvg.querySelector('path.sb-card-stripe')?.getAttribute('fill')).toBe('#ef4444');
+    expect(intrSvg.querySelector('.sb-intruder-hazard')).not.toBeNull();
+    expect(intrSvg.querySelector('.sb-crit-halo')).not.toBeNull();
+
+    // Edge cases via injected alertsById: down+hasWarn keeps opacity 0.62, offline_retained+hasWarn keeps solid amber border, offline intruder keeps 2,3
+    const edgeLayer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    const warnOnlyAlert = [
+      {
+        icon: 'temp' as const,
+        level: 'warn' as const,
+        label: 'Temp 75°C',
+        category: 'temp' as const
+      }
+    ];
+    const downWarnNode: TopologyNode = {
+      id: 'h:downwarn',
+      name: 'Down Warn',
+      type: 'host',
+      status: 'down'
+    };
+    const retainedWarnNode: TopologyNode = {
+      id: 'h:retwarn',
+      name: 'Retained Warn',
+      type: 'host',
+      status: 'down',
+      source: 'offline_retained',
+      alert_mode: 'normal'
+    };
+    const edgeCb = {
+      expandedParents: new Set<string>(),
+      expandAllHosts: true,
+      alertsById: new Map([
+        [downWarnNode.id, warnOnlyAlert],
+        [retainedWarnNode.id, warnOnlyAlert]
+      ]),
+      isDragging: () => false,
+      shouldSelect: () => false,
+      onSelectNode: vi.fn(),
+      onToggleExpand: vi.fn(),
+      onHoverNode: vi.fn(),
+      onLeaveNode: vi.fn()
+    };
+    renderTopologyNode(edgeLayer, downWarnNode, { x: 0, y: 0 }, undefined, 0, 0, edgeCb);
+    renderTopologyNode(edgeLayer, retainedWarnNode, { x: 0, y: 0 }, undefined, 0, 0, edgeCb);
+    const downWarnG = edgeLayer.querySelector('[data-node-id="h:downwarn"]');
+    expect(downWarnG?.getAttribute('opacity')).toBe('0.62');
+    expect(downWarnG?.querySelector('rect[fill="#2a2216"]')).not.toBeNull();
+    expect(downWarnG?.querySelector('rect[stroke="#f59e0b"]')).not.toBeNull();
+    expect(downWarnG?.querySelector('.sb-warn-halo')).not.toBeNull();
+    const retainedWarnG = edgeLayer.querySelector('[data-node-id="h:retwarn"]');
+    expect(
+      retainedWarnG?.querySelector('rect[stroke="#f59e0b"]')?.getAttribute('stroke-dasharray')
+    ).toBeNull();
+    expect(retainedWarnG?.querySelector('.sb-warn-halo')).not.toBeNull();
+
+    const downInactiveSvg = renderStandaloneNodeCardSvg(downInactive);
+    expect(downInactiveSvg.querySelector('g')?.getAttribute('opacity')).toBe('0.62');
+    const arpFallbackWarnSvg = renderStandaloneNodeCardSvg(arpFallbackWarn);
+    expect(
+      arpFallbackWarnSvg.querySelector('rect[stroke="#f59e0b"]')?.getAttribute('stroke-dasharray')
+    ).toBeNull();
+    const offlineIntruderSvg = renderStandaloneNodeCardSvg(offlineIntruder);
+    expect(
+      offlineIntruderSvg.querySelector('rect[stroke="#ef4444"]')?.getAttribute('stroke-dasharray')
+    ).toBe('2,3');
+  });
+
+  it('tracks alertsPanel scrollTop passively without reading scrollTop during render()', () => {
+    const critNode: TopologyNode = {
+      id: 'crit-scroll-1',
+      name: 'ScrollBox',
+      type: 'host',
+      status: 'up',
+      cpu_pct: 95
+    };
+    const panel = createAlertsPanel('test-scroll-passive', { onSelectNode: vi.fn() });
+    document.body.appendChild(panel.element);
+
+    const listEl = panel.element.querySelector<HTMLElement>('.sb-alerts-list');
+    expect(listEl).not.toBeNull();
+    if (!listEl) return;
+
+    let storedScrollTop = 0;
+    let getterReads = 0;
+    Object.defineProperty(listEl, 'scrollTop', {
+      configurable: true,
+      get: () => {
+        getterReads += 1;
+        return storedScrollTop;
+      },
+      set: (value: number) => {
+        storedScrollTop = value;
+      }
+    });
+
+    panel.update([critNode]);
+    expect(getterReads).toBe(0);
+
+    // Simulate a real user scroll event updating the cached position
+    storedScrollTop = 120;
+    listEl.dispatchEvent(new Event('scroll'));
+    const readsAfterScrollEvent = getterReads;
+
+    // Subsequent update restores 120 without reading scrollTop inside render()
+    panel.update([{ ...critNode, cpu_pct: 99 }]);
+    expect(getterReads).toBe(readsAfterScrollEvent);
+    expect(storedScrollTop).toBe(120);
+
+    panel.destroy();
+    expect(() => listEl.dispatchEvent(new Event('scroll'))).not.toThrow();
+  });
+
+  it('includes visible anchor tab label in aria-label for WCAG 2.5.3 compliance', () => {
+    const makeWolNode = (
+      id: string,
+      name: string,
+      portSpeedMbps: number | null = null
+    ): TopologyNode => ({
+      id,
+      name,
+      type: 'host',
+      ip: '192.168.88.250',
+      mac: 'A0:36:BC:AC:E5:1A',
+      status: 'down',
+      source: 'anchored_wol',
+      saved: true,
+      wol_enabled: true,
+      wol_standby: true,
+      anchored_port: {
+        switch_id: 'sw1',
+        if_index: 5,
+        port_label: 'Ether 5',
+        last_fdb_ts: 1000,
+        last_speed_mbps: 1000,
+        port_status: 'up',
+        port_speed_mbps: portSpeedMbps
+      }
+    });
+
+    const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    const cb = {
+      expandedParents: new Set<string>(),
+      expandAllHosts: true,
+      isDragging: () => false,
+      shouldSelect: () => true,
+      onSelectNode: vi.fn(),
+      onToggleExpand: vi.fn(),
+      onHoverNode: vi.fn(),
+      onLeaveNode: vi.fn(),
+      onWakeNode: vi.fn()
+    };
+
+    renderTopologyNode(
+      layer,
+      makeWolNode('wol-100', 'Franco-PC', 100),
+      { x: 0, y: 0 },
+      undefined,
+      0,
+      0,
+      cb
+    );
+    renderTopologyNode(
+      layer,
+      makeWolNode('wol-plain', 'NAS Franco'),
+      { x: 0, y: 200 },
+      undefined,
+      0,
+      0,
+      cb
+    );
+
+    const tabs = [...layer.querySelectorAll('.sb-anchor-tab-interactive')];
+    expect(tabs).toHaveLength(2);
+    for (const tab of tabs) {
+      const visibleText = tab.querySelector('text')?.textContent?.trim() ?? '';
+      const ariaLabel = tab.getAttribute('aria-label') ?? '';
+      expect(visibleText.length).toBeGreaterThan(0);
+      expect(ariaLabel.startsWith(visibleText)).toBe(true);
+    }
+  });
+
+  it('associates alias label with input via htmlFor/id and avoids orphaned labels in hypervisor editor', () => {
+    const hostPanel = document.createElement('div');
+    document.body.appendChild(hostPanel);
+
+    const vmNode: TopologyNode = {
+      id: 'vm:test',
+      name: 'VM-App-01',
+      type: 'host',
+      ip: '192.168.88.50',
+      status: 'up',
+      saved: true
+    };
+    renderDetailPanel(
+      hostPanel,
+      vmNode,
+      undefined,
+      () => {},
+      undefined,
+      async () => true
+    );
+
+    const aliasLabel = hostPanel.querySelector<HTMLLabelElement>('label.sb-dp-alias-label');
+    const aliasInput = hostPanel.querySelector<HTMLInputElement>('input.sb-dp-alias-input');
+    expect(aliasLabel).not.toBeNull();
+    expect(aliasInput).not.toBeNull();
+    expect(aliasLabel?.htmlFor.length).toBeGreaterThan(0);
+    expect(aliasLabel?.htmlFor).toBe(aliasInput?.id);
+    expect(aliasLabel?.control).toBe(aliasInput);
+    expect(hostPanel.querySelector('.sb-dp-alias-row input.sb-dp-alias-input')).toBe(aliasInput);
+
+    const hvHost = document.createElement('div');
+    const cleanupHv = appendHypervisorEditor(hvHost, vmNode, async () => true);
+    expect(hvHost.querySelectorAll('label')).toHaveLength(0);
+    expect(hvHost.querySelector('.sb-dp-k')?.textContent).toBe('Hipervisor / Notas VM');
+    const hvInputs = hvHost.querySelectorAll<HTMLInputElement>('input.sb-dp-hv-input');
+    expect(hvInputs).toHaveLength(2);
+    for (const input of hvInputs) {
+      expect(input.getAttribute('aria-label')?.length).toBeGreaterThan(0);
+    }
+
+    cleanupHv();
+    destroyDetailPanel(hostPanel);
+    hostPanel.remove();
   });
 });

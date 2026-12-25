@@ -5,9 +5,12 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Database } from 'node:sqlite';
+import type { SQLInputValue } from 'node:sqlite';
 
+import { canonicalEndpointId } from '../shared/deviceIdentity.ts';
 import { type DeviceKind, isDeviceKind } from '../shared/deviceKinds.ts';
 import { numOrNull } from '../shared/format.ts';
+import { normalizeMac } from '../shared/mac.ts';
 import { asText } from '../shared/normalize.ts';
 import { type AlertMode, isAlertMode } from '../shared/types.ts';
 
@@ -15,7 +18,29 @@ const SECONDS_PER_DAY = 86400;
 const SECONDS_PER_HOUR = 3600;
 const HISTORY_BUCKET_SECONDS = 300;
 const BUSY_TIMEOUT_MS = 5000;
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 5;
+export const MAX_AUTO_ANCHOR_AGE_SEC = 7 * SECONDS_PER_DAY;
+
+export interface DbPortAnchor {
+  readonly mac: string;
+  readonly switch_id: string;
+  readonly if_index: number;
+  readonly port_label: string | null;
+  readonly last_fdb_ts: number;
+  readonly last_speed_mbps: number | null;
+  readonly updated_at: number;
+}
+
+export type IdentityType = 'mac' | 'serial';
+export type IdentitySource = 'auto' | 'manual';
+
+export interface DbNodeIdentity {
+  readonly id_type: IdentityType;
+  readonly id_value: string;
+  readonly node_id: string;
+  readonly source: IdentitySource;
+  readonly updated_at: number;
+}
 
 const DROP_ALL_TABLES_SQL = `
 DROP TABLE IF EXISTS router_samples;
@@ -23,10 +48,99 @@ DROP TABLE IF EXISTS interface_samples;
 DROP TABLE IF EXISTS nvr_camera_state;
 DROP TABLE IF EXISTS device_samples;
 DROP TABLE IF EXISTS node_overrides;
+DROP TABLE IF EXISTS node_identities;
+DROP TABLE IF EXISTS port_anchors;
 DROP TABLE IF EXISTS oui_cache;
 DROP TABLE IF EXISTS meta;
 DROP TABLE IF EXISTS offline_nodes;
 `;
+
+const LEGACY_ENDPOINT_PREFIXES = ['host:', 'arp:', 'wifi:'] as const;
+
+function legacyPrefixRank(nodeId: string): number {
+  if (nodeId.startsWith('dev:')) return 0;
+  if (nodeId.startsWith('host:')) return 1;
+  if (nodeId.startsWith('arp:')) return 2;
+  if (nodeId.startsWith('wifi:')) return 3;
+  return 4;
+}
+
+function canonicalizeLegacyEndpointId(nodeId: string): string | null {
+  for (const prefix of LEGACY_ENDPOINT_PREFIXES) {
+    if (nodeId.startsWith(prefix)) {
+      const mac = normalizeMac(nodeId.slice(prefix.length));
+      return mac ? `dev:${mac}` : null;
+    }
+  }
+  return null;
+}
+
+function alertModeRank(mode: AlertMode): number {
+  if (mode === 'critical') return 2;
+  if (mode === 'ignored') return 1;
+  return 0;
+}
+
+function pickFirstNonEmpty(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  col: string
+): string | null {
+  for (const r of rows) {
+    const raw = r[col];
+    if (typeof raw === 'string' && raw.trim() !== '') return raw;
+  }
+  return null;
+}
+
+function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
+  display_name: string | null;
+  node_kind: string | null;
+  icon_kind: string | null;
+  hypervisor_name: string | null;
+  notes: string | null;
+  saved: 0 | 1;
+  alert_mode: AlertMode;
+  detect_intruders: 0 | 1;
+  wol_enabled: 0 | 1;
+  updated_at: number;
+} {
+  const sorted = [...rows].sort((a, b) => {
+    const ua = Number(a.updated_at ?? 0);
+    const ub = Number(b.updated_at ?? 0);
+    if (ub !== ua) return ub - ua;
+    return legacyPrefixRank(asText(a.node_id)) - legacyPrefixRank(asText(b.node_id));
+  });
+  let saved: 0 | 1 = 0;
+  let detectIntruders: 0 | 1 = 0;
+  let wolEnabled: 0 | 1 = 0;
+  let bestMode: AlertMode = 'normal';
+  let maxUpdated = 0;
+  for (const r of sorted) {
+    if (Number(r.saved ?? 0) === 1) saved = 1;
+    if (Number(r.detect_intruders ?? 0) === 1) detectIntruders = 1;
+    if (Number(r.wol_enabled ?? 0) === 1) wolEnabled = 1;
+    const mode = parseAlertMode(r.alert_mode);
+    if (alertModeRank(mode) > alertModeRank(bestMode)) bestMode = mode;
+    const upd = Number(r.updated_at ?? 0);
+    if (upd > maxUpdated) maxUpdated = upd;
+  }
+  if (saved === 0) {
+    detectIntruders = 0;
+    if (bestMode === 'ignored') bestMode = 'normal';
+  }
+  return {
+    display_name: pickFirstNonEmpty(sorted, 'display_name'),
+    node_kind: pickFirstNonEmpty(sorted, 'node_kind'),
+    icon_kind: pickFirstNonEmpty(sorted, 'icon_kind'),
+    hypervisor_name: pickFirstNonEmpty(sorted, 'hypervisor_name'),
+    notes: pickFirstNonEmpty(sorted, 'notes'),
+    saved,
+    alert_mode: bestMode,
+    detect_intruders: detectIntruders,
+    wol_enabled: wolEnabled,
+    updated_at: maxUpdated
+  };
+}
 
 function parseAlertMode(raw: unknown): AlertMode {
   if (isAlertMode(raw)) return raw;
@@ -79,6 +193,7 @@ export interface DbNodeOverride {
   readonly saved: boolean;
   readonly alert_mode: AlertMode;
   readonly detect_intruders: boolean;
+  readonly wol_enabled: boolean;
   readonly updated_at: number;
 }
 
@@ -198,10 +313,30 @@ CREATE TABLE IF NOT EXISTS node_overrides (
   saved INTEGER NOT NULL DEFAULT 0 CHECK (saved IN (0, 1)),
   alert_mode TEXT NOT NULL DEFAULT 'normal' CHECK (alert_mode IN ('normal', 'critical', 'ignored')),
   detect_intruders INTEGER NOT NULL DEFAULT 0 CHECK (detect_intruders IN (0, 1)),
+  wol_enabled INTEGER NOT NULL DEFAULT 0 CHECK (wol_enabled IN (0, 1)),
   updated_at INTEGER NOT NULL,
   CHECK (NOT (alert_mode = 'ignored' AND saved = 0)),
   CHECK (NOT (detect_intruders = 1 AND saved = 0))
 );
+CREATE TABLE IF NOT EXISTS node_identities (
+  id_type TEXT NOT NULL CHECK (id_type IN ('mac', 'serial')),
+  id_value TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('auto', 'manual')),
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (id_type, id_value)
+);
+CREATE INDEX IF NOT EXISTS idx_node_identities_node ON node_identities(node_id);
+CREATE TABLE IF NOT EXISTS port_anchors (
+  mac TEXT PRIMARY KEY,
+  switch_id TEXT NOT NULL,
+  if_index INTEGER NOT NULL,
+  port_label TEXT,
+  last_fdb_ts INTEGER NOT NULL,
+  last_speed_mbps REAL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_port_anchors_port ON port_anchors(switch_id, if_index);
 CREATE TABLE IF NOT EXISTS oui_cache (
   prefix TEXT PRIMARY KEY,
   vendor TEXT NOT NULL
@@ -250,11 +385,12 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
     saved: Boolean(r.saved),
     alert_mode: parseAlertMode(r.alert_mode),
     detect_intruders: Boolean(r.detect_intruders),
+    wol_enabled: Boolean(r.wol_enabled),
     updated_at: Number(r.updated_at ?? 0)
   };
 }
 
-const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, saved, alert_mode, detect_intruders, updated_at
+const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, saved, alert_mode, detect_intruders, wol_enabled, updated_at
   FROM node_overrides`;
 
 function strOrNull(v: unknown): string | null {
@@ -321,24 +457,8 @@ export class MetricsDB {
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`
       ).run(String(SCHEMA_VERSION));
     };
-    if (hasExistingTables && storedVersion === 2) {
-      const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        if (hasOfflineNodes) {
-          const cols = db.prepare('PRAGMA table_info(offline_nodes)').all() as Array<{
-            name?: string;
-          }>;
-          if (!cols.some((c) => c.name === 'last_band')) {
-            db.exec('ALTER TABLE offline_nodes ADD COLUMN last_band TEXT;');
-          }
-        }
-        applySchema();
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      }
+    if (hasExistingTables && (storedVersion === 2 || storedVersion === 3 || storedVersion === 4)) {
+      this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
     }
     if (hasExistingTables && (storedVersion === null || storedVersion < 2)) {
@@ -357,6 +477,35 @@ export class MetricsDB {
       return;
     }
     applySchema();
+  }
+
+  private runAdditiveMigration(
+    db: Database,
+    tables: ReadonlyArray<{ name?: string }>,
+    storedVersion: 2 | 3 | 4,
+    applySchema: () => void
+  ): void {
+    const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (storedVersion === 2 && hasOfflineNodes) {
+        const cols = db.prepare('PRAGMA table_info(offline_nodes)').all() as Array<{
+          name?: string;
+        }>;
+        if (!cols.some((c) => c.name === 'last_band')) {
+          db.exec('ALTER TABLE offline_nodes ADD COLUMN last_band TEXT;');
+        }
+      }
+      applySchema();
+      if (storedVersion === 2 || storedVersion === 3) {
+        this.migrateV3ToV4(db, tables);
+      }
+      this.migrateV4ToV5(db, tables);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   private sanitizeTempC(raw: number | null | undefined): number | null {
@@ -842,10 +991,364 @@ export class MetricsDB {
     return this.getNodeOverride(validId);
   }
 
+  private groupLegacyEndpointRows(
+    rows: ReadonlyArray<Record<string, unknown>>
+  ): Map<string, Array<Record<string, unknown>>> {
+    const groups = new Map<string, Array<Record<string, unknown>>>();
+    for (const row of rows) {
+      const nid = asText(row.node_id);
+      const canon = canonicalizeLegacyEndpointId(nid);
+      const targetId = canon ?? nid;
+      if (!canon && !nid.startsWith('dev:')) continue;
+      const list = groups.get(targetId);
+      if (list) list.push(row);
+      else groups.set(targetId, [row]);
+    }
+    return groups;
+  }
+
+  private migrateOverridesToV4(db: Database): void {
+    const allOv = db
+      .prepare(
+        `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes,
+                saved, alert_mode, detect_intruders, updated_at
+         FROM node_overrides`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const delOv = db.prepare('DELETE FROM node_overrides WHERE node_id = ?');
+    const upsertOv = db.prepare(
+      `INSERT OR REPLACE INTO node_overrides
+       (node_id, display_name, node_kind, icon_kind, hypervisor_name, notes,
+        saved, alert_mode, detect_intruders, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const [targetId, rows] of this.groupLegacyEndpointRows(allOv)) {
+      if (!rows.some((r) => asText(r.node_id) !== targetId)) continue;
+      const merged = mergeOverrideRows(rows);
+      for (const r of rows) {
+        const oldId = asText(r.node_id);
+        if (oldId !== targetId) delOv.run(oldId);
+      }
+      upsertOv.run(
+        targetId,
+        merged.display_name,
+        merged.node_kind,
+        merged.icon_kind,
+        merged.hypervisor_name,
+        merged.notes,
+        merged.saved,
+        merged.alert_mode,
+        merged.detect_intruders,
+        merged.updated_at
+      );
+    }
+  }
+
+  private migrateOfflineNodesToV4(db: Database): void {
+    const allOff = db
+      .prepare(
+        `SELECT node_id, name, node_type, ip, mac, vendor, parent_id, parent_label,
+                last_band, last_online_ts, offline_since_ts
+         FROM offline_nodes`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const delOff = db.prepare('DELETE FROM offline_nodes WHERE node_id = ?');
+    const upsertOff = db.prepare(
+      `INSERT OR REPLACE INTO offline_nodes
+       (node_id, name, node_type, ip, mac, vendor, parent_id, parent_label,
+        last_band, last_online_ts, offline_since_ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const [targetId, rows] of this.groupLegacyEndpointRows(allOff)) {
+      if (!rows.some((r) => asText(r.node_id) !== targetId)) continue;
+      const sorted = [...rows].sort((a, b) => {
+        const la = Number(a.last_online_ts ?? 0);
+        const lb = Number(b.last_online_ts ?? 0);
+        if (lb !== la) return lb - la;
+        return legacyPrefixRank(asText(a.node_id)) - legacyPrefixRank(asText(b.node_id));
+      });
+      const winner = sorted[0];
+      if (!winner) continue;
+      const maxLastOnline = Math.max(...rows.map((r) => Number(r.last_online_ts ?? 0)));
+      const minOfflineSince = Math.min(...rows.map((r) => Number(r.offline_since_ts ?? 0)));
+      for (const r of rows) {
+        const oldId = asText(r.node_id);
+        if (oldId !== targetId) delOff.run(oldId);
+      }
+      upsertOff.run(
+        targetId,
+        asText(winner.name),
+        asText(winner.node_type),
+        (winner.ip ?? null) as SQLInputValue,
+        (winner.mac ?? null) as SQLInputValue,
+        (winner.vendor ?? null) as SQLInputValue,
+        (winner.parent_id ?? null) as SQLInputValue,
+        (winner.parent_label ?? null) as SQLInputValue,
+        (winner.last_band ?? null) as SQLInputValue,
+        maxLastOnline,
+        minOfflineSince
+      );
+    }
+  }
+
+  private migrateV3ToV4(db: Database, tables: ReadonlyArray<{ name?: string }>): void {
+    if (tables.some((t) => t.name === 'node_overrides')) {
+      this.migrateOverridesToV4(db);
+    }
+    if (tables.some((t) => t.name === 'offline_nodes')) {
+      this.migrateOfflineNodesToV4(db);
+    }
+    db.prepare(`DELETE FROM meta WHERE key = 'runtime_snapshot_v1'`).run();
+    db.prepare(
+      `INSERT INTO meta (key, value) VALUES ('schema_version', '4')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).run();
+  }
+
+  private migrateV4ToV5(db: Database, tables: ReadonlyArray<{ name?: string }>): void {
+    if (tables.some((t) => t.name === 'node_overrides')) {
+      const cols = db.prepare('PRAGMA table_info(node_overrides)').all() as Array<{
+        name?: string;
+      }>;
+      if (!cols.some((c) => c.name === 'wol_enabled')) {
+        db.exec(
+          'ALTER TABLE node_overrides ADD COLUMN wol_enabled INTEGER NOT NULL DEFAULT 0 CHECK (wol_enabled IN (0, 1));'
+        );
+      }
+    }
+    db.prepare(
+      `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).run(String(SCHEMA_VERSION));
+  }
+
+  public setNodeWolEnabled(
+    nodeId: string,
+    wolEnabled: boolean,
+    updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): DbNodeOverride {
+    const validId = assertValidNodeId(nodeId);
+    const db = this.requireConn();
+    db.prepare(
+      `INSERT INTO node_overrides (node_id, saved, alert_mode, detect_intruders, wol_enabled, updated_at)
+       VALUES (?, 0, 'normal', 0, ?, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         wol_enabled = excluded.wol_enabled,
+         updated_at = excluded.updated_at`
+    ).run(validId, wolEnabled ? 1 : 0, updatedAt);
+    return this.getNodeOverride(validId);
+  }
+
+  public getPortAnchors(): DbPortAnchor[] {
+    const db = this.requireConn();
+    const rows = db
+      .prepare(
+        `SELECT mac, switch_id, if_index, port_label, last_fdb_ts, last_speed_mbps, updated_at
+         FROM port_anchors
+         ORDER BY mac`
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      mac: asText(r.mac),
+      switch_id: asText(r.switch_id),
+      if_index: Number(r.if_index ?? 0),
+      port_label: strOrNull(r.port_label),
+      last_fdb_ts: Number(r.last_fdb_ts ?? 0),
+      last_speed_mbps: numOrNull(r.last_speed_mbps),
+      updated_at: Number(r.updated_at ?? 0)
+    }));
+  }
+
+  public upsertPortAnchors(rows: readonly DbPortAnchor[]): void {
+    if (rows.length === 0) return;
+    const db = this.requireConn();
+    const stmt = db.prepare(
+      `INSERT INTO port_anchors (mac, switch_id, if_index, port_label, last_fdb_ts, last_speed_mbps, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(mac) DO UPDATE SET
+         switch_id = excluded.switch_id,
+         if_index = excluded.if_index,
+         port_label = excluded.port_label,
+         last_fdb_ts = excluded.last_fdb_ts,
+         last_speed_mbps = excluded.last_speed_mbps,
+         updated_at = excluded.updated_at`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const r of rows) {
+        stmt.run(
+          r.mac,
+          r.switch_id,
+          r.if_index,
+          r.port_label,
+          r.last_fdb_ts,
+          r.last_speed_mbps,
+          r.updated_at
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public deletePortAnchor(mac: string): boolean {
+    const db = this.requireConn();
+    const res = db.prepare('DELETE FROM port_anchors WHERE mac = ?').run(mac);
+    return Number(res.changes) > 0;
+  }
+
+  public pruneStalePortAnchors(cutoffTs: number, protectedMacs: ReadonlySet<string>): number {
+    const db = this.requireConn();
+    const candidates = db
+      .prepare('SELECT mac FROM port_anchors WHERE last_fdb_ts < ?')
+      .all(cutoffTs) as Array<{ mac?: unknown }>;
+    const toDelete = candidates
+      .map((r) => asText(r.mac))
+      .filter((mac) => mac.length > 0 && !protectedMacs.has(mac));
+    if (toDelete.length === 0) return 0;
+    const del = db.prepare('DELETE FROM port_anchors WHERE mac = ?');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const mac of toDelete) del.run(mac);
+      db.exec('COMMIT');
+      return toDelete.length;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   public deleteNodeOverride(nodeId: string): boolean {
     const db = this.requireConn();
     const res = db.prepare('DELETE FROM node_overrides WHERE node_id = ?').run(nodeId);
     return Number(res.changes) > 0;
+  }
+
+  public getNodeIdentities(): DbNodeIdentity[] {
+    const db = this.requireConn();
+    const rows = db
+      .prepare(
+        `SELECT id_type, id_value, node_id, source, updated_at
+         FROM node_identities
+         ORDER BY id_type, id_value`
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      const idTypeRaw = asText(r.id_type);
+      if (idTypeRaw !== 'mac' && idTypeRaw !== 'serial') {
+        throw new Error(`Invalid node_identities.id_type in SQLite: ${idTypeRaw}`);
+      }
+      const sourceRaw = asText(r.source);
+      if (sourceRaw !== 'auto' && sourceRaw !== 'manual') {
+        throw new Error(`Invalid node_identities.source in SQLite: ${sourceRaw}`);
+      }
+      return {
+        id_type: idTypeRaw,
+        id_value: asText(r.id_value),
+        node_id: asText(r.node_id),
+        source: sourceRaw,
+        updated_at: Number(r.updated_at ?? 0)
+      };
+    });
+  }
+
+  public upsertNodeIdentities(rows: readonly DbNodeIdentity[]): void {
+    if (rows.length === 0) return;
+    const db = this.requireConn();
+    const stmt = db.prepare(
+      `INSERT INTO node_identities (id_type, id_value, node_id, source, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id_type, id_value) DO UPDATE SET
+         node_id = excluded.node_id,
+         source = excluded.source,
+         updated_at = excluded.updated_at
+       WHERE node_identities.source = 'auto' OR excluded.source = 'manual'`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const r of rows) {
+        stmt.run(r.id_type, r.id_value, r.node_id, r.source, r.updated_at);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public deleteNodeIdentity(idType: IdentityType, idValue: string): boolean {
+    const db = this.requireConn();
+    const res = db
+      .prepare('DELETE FROM node_identities WHERE id_type = ? AND id_value = ?')
+      .run(idType, idValue);
+    return Number(res.changes) > 0;
+  }
+
+  public deleteNodeIdentitiesForNode(nodeId: string): number {
+    const db = this.requireConn();
+    const res = db.prepare('DELETE FROM node_identities WHERE node_id = ?').run(nodeId);
+    return Number(res.changes);
+  }
+
+  public linkNodeIdentityWithMerge(
+    targetNodeId: string,
+    secondaryMac: string,
+    nowTs: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): void {
+    const validTargetId = assertValidNodeId(targetNodeId);
+    const secondaryId = canonicalEndpointId(secondaryMac);
+    const normMac = secondaryId.slice('dev:'.length);
+    const db = this.requireConn();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `INSERT INTO node_identities (id_type, id_value, node_id, source, updated_at)
+         VALUES ('mac', ?, ?, 'manual', ?)
+         ON CONFLICT(id_type, id_value) DO UPDATE SET
+           node_id = excluded.node_id,
+           source = excluded.source,
+           updated_at = excluded.updated_at`
+      ).run(normMac, validTargetId, nowTs);
+
+      const targetRow = db
+        .prepare(`${NODE_OVERRIDE_SELECT} WHERE node_id = ?`)
+        .get(validTargetId) as Record<string, unknown> | undefined;
+      const secondaryRow = db
+        .prepare(`${NODE_OVERRIDE_SELECT} WHERE node_id = ?`)
+        .get(secondaryId) as Record<string, unknown> | undefined;
+
+      if (secondaryRow) {
+        const rowsToMerge = targetRow ? [targetRow, secondaryRow] : [secondaryRow];
+        const merged = mergeOverrideRows(rowsToMerge);
+        db.prepare(
+          `INSERT OR REPLACE INTO node_overrides
+           (node_id, display_name, node_kind, icon_kind, hypervisor_name, notes,
+            saved, alert_mode, detect_intruders, wol_enabled, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          validTargetId,
+          merged.display_name,
+          merged.node_kind,
+          merged.icon_kind,
+          merged.hypervisor_name,
+          merged.notes,
+          merged.saved,
+          merged.alert_mode,
+          merged.detect_intruders,
+          merged.wol_enabled,
+          Math.max(merged.updated_at, nowTs)
+        );
+        db.prepare('DELETE FROM node_overrides WHERE node_id = ?').run(secondaryId);
+      }
+
+      db.prepare('DELETE FROM offline_nodes WHERE node_id = ?').run(secondaryId);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   public getOuiCache(): { entries: Map<string, string>; updatedAt: number | null } {

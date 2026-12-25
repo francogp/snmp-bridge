@@ -1,6 +1,7 @@
 /**
  * Side detail panel DOM renderer (XSS-safe via textContent).
  */
+import { isEligiblePhysicalMac } from '../shared/deviceIdentity.ts';
 import {
   DEVICE_KIND_LABELS_ES,
   DEVICE_KINDS,
@@ -12,14 +13,23 @@ import {
   type AlertMode,
   isAlertMode,
   type TopologyLink,
-  type TopologyNode
+  type TopologyNode,
+  type WolUiState
 } from '../shared/types.ts';
+import { isManagedInfraId, isNodeWolOnline } from '../shared/wol.ts';
 import { buildNodeFields } from './detailFields.ts';
 import {
   appendHypervisorEditor,
   isHypervisorEditing,
   type SaveHypervisorHandler
 } from './detailHypervisorEditor.ts';
+import { formatWolUiState } from './detailLabels.ts';
+import {
+  appendMacLinkEditor,
+  isMacLinkEditing,
+  type LinkNodeMacHandler,
+  type UnlinkNodeMacHandler
+} from './detailMacLinkEditor.ts';
 import { appendDetailSections } from './detailTables.ts';
 import {
   createFaIconSvg,
@@ -41,6 +51,94 @@ export type SaveRouterIntruderPolicyHandler = (
 ) => Promise<boolean>;
 export type SaveAliasHandler = (nodeId: string, alias: string | null) => Promise<boolean>;
 export type SaveIconKindHandler = (nodeId: string, iconKind: DeviceKind | null) => Promise<boolean>;
+export type SaveWolEnabledHandler = (nodeId: string, wolEnabled: boolean) => Promise<boolean>;
+export type WakeNodeHandler = (node: TopologyNode) => void;
+
+function isWolEligibleNode(node: TopologyNode): boolean {
+  if (isManagedInfraId(node.id)) return false;
+  return Boolean(node.mac && isEligiblePhysicalMac(node.mac));
+}
+
+function appendWolSection(
+  host: HTMLElement,
+  node: TopologyNode,
+  wolState: WolUiState | undefined,
+  onSaveWolEnabled?: SaveWolEnabledHandler,
+  onWakeNode?: WakeNodeHandler
+): () => void {
+  const box = hEl('div', 'sb-dp-wol');
+  const label = hEl('label', 'sb-dp-trust-check sb-dp-trust-check-wol');
+  const chk = globalThis.document.createElement('input');
+  chk.type = 'checkbox';
+  chk.name = 'sb-dp-wol';
+  chk.className = 'sb-dp-wol-checkbox';
+  chk.checked = node.wol_enabled === true;
+  chk.disabled = !onSaveWolEnabled;
+  chk.setAttribute('aria-label', 'Habilitar Wake-on-LAN');
+  const powerIcon = createFaIconSvg(FA_ALERT_ICONS.fanStopped, {
+    size: PIN_RADIO_ICON_SIZE,
+    ariaHidden: true
+  });
+  powerIcon.classList.add('sb-dp-wol-icon');
+  const { body } = createOptionBody('Wake-on-LAN', 'Permite encender el equipo por red (UDP :9)');
+  label.append(chk, powerIcon, body);
+
+  const errEl = hEl('div', 'sb-dp-error');
+  errEl.setAttribute('role', 'alert');
+  errEl.setAttribute('aria-live', 'polite');
+
+  const onToggle = (): void => {
+    if (!onSaveWolEnabled) return;
+    const next = chk.checked;
+    chk.disabled = true;
+    errEl.textContent = '';
+    void onSaveWolEnabled(node.id, next)
+      .then((ok) => {
+        if (!ok) {
+          chk.checked = !next;
+          errEl.textContent = 'No se pudo actualizar Wake-on-LAN.';
+        }
+      })
+      .catch(() => {
+        chk.checked = !next;
+        errEl.textContent = 'Error de conexión al actualizar Wake-on-LAN.';
+      })
+      .finally(() => {
+        chk.disabled = false;
+      });
+  };
+  chk.addEventListener('change', onToggle);
+
+  box.appendChild(label);
+
+  let wakeBtn: HTMLButtonElement | null = null;
+  let onWakeClick: (() => void) | null = null;
+  if (node.wol_enabled === true && !isNodeWolOnline(node) && onWakeNode) {
+    wakeBtn = hEl(
+      'button',
+      'sb-btn sb-dp-wol-btn',
+      wolState === 'sending' || wolState === 'waking' ? 'Despertando…' : 'Despertar (WoL)'
+    );
+    wakeBtn.type = 'button';
+    wakeBtn.title = formatWolUiState(wolState ?? 'idle');
+    wakeBtn.disabled = wolState === 'sending' || wolState === 'waking';
+    wakeBtn.prepend(
+      createFaIconSvg(FA_ALERT_ICONS.fanStopped, { size: PIN_RADIO_ICON_SIZE, ariaHidden: true })
+    );
+    onWakeClick = (): void => {
+      onWakeNode(node);
+    };
+    wakeBtn.addEventListener('click', onWakeClick);
+    box.appendChild(wakeBtn);
+  }
+
+  box.appendChild(errEl);
+  host.appendChild(box);
+  return () => {
+    chk.removeEventListener('change', onToggle);
+    if (wakeBtn && onWakeClick) wakeBtn.removeEventListener('click', onWakeClick);
+  };
+}
 
 interface AlertModeHandle {
   readonly cleanup: () => void;
@@ -52,7 +150,9 @@ interface DetailPanelSession {
   globalSig: string;
   aliasSig: string;
   hypervisorSig: string;
+  macLinkSig: string;
   iconSig: string;
+  wolSig: string;
   kvSig: string;
   sectionsSig: string;
   deleteSig: string;
@@ -61,7 +161,9 @@ interface DetailPanelSession {
   alertControlsHost: HTMLElement;
   aliasHost: HTMLElement;
   hypervisorHost: HTMLElement;
+  macLinkHost: HTMLElement;
   iconHost: HTMLElement;
+  wolHost: HTMLElement;
   kvHost: HTMLElement;
   sectionsHost: HTMLElement;
   deleteHost: HTMLElement;
@@ -69,13 +171,16 @@ interface DetailPanelSession {
   alertHandle: AlertModeHandle | null;
   aliasCleanup: (() => void) | null;
   hypervisorCleanup: (() => void) | null;
+  macLinkCleanup: (() => void) | null;
   iconCleanup: (() => void) | null;
+  wolCleanup: (() => void) | null;
   deleteCleanup: (() => void) | null;
 }
 
 const panelCleanups = new WeakMap<HTMLElement, () => void>();
 const panelSessions = new WeakMap<HTMLElement, DetailPanelSession>();
 const MAX_ALIAS_LEN = 128;
+let aliasInputSeq = 0;
 const PIN_RADIO_ICON_SIZE = 12;
 
 export function destroyDetailPanel(panel: HTMLElement): void {
@@ -91,7 +196,7 @@ export function isDetailAliasEditing(panel: HTMLElement): boolean {
   }
   const iconMenu = panel.querySelector<HTMLElement>('.sb-dp-icon-menu');
   if (iconMenu && !iconMenu.classList.contains('sb-hidden')) return true;
-  return isHypervisorEditing(panel);
+  return isHypervisorEditing(panel) || isMacLinkEditing(panel);
 }
 
 function updateIdentityChips(chipsHost: HTMLElement, node: TopologyNode): void {
@@ -117,17 +222,20 @@ function appendAliasEditor(
 ): () => void {
   const form = globalThis.document.createElement('form');
   form.className = 'sb-dp-alias';
+  aliasInputSeq += 1;
+  const aliasInputId = `sb-dp-alias-input-${String(aliasInputSeq)}`;
   const label = hEl('label', 'sb-dp-alias-label', 'Nombre personalizado');
+  label.htmlFor = aliasInputId;
   const row = hEl('div', 'sb-dp-alias-row');
   const input = globalThis.document.createElement('input');
   input.type = 'text';
+  input.id = aliasInputId;
   input.name = 'sb-dp-alias';
   input.className = 'sb-dp-alias-input';
   input.maxLength = MAX_ALIAS_LEN;
   const initialVal = node.custom_name?.trim() ?? '';
   input.value = initialVal;
   input.placeholder = node.real_name?.trim() || node.alias?.trim() || node.name;
-  label.appendChild(input);
 
   const saveBtn = hEl('button', 'sb-dp-alias-btn sb-dp-alias-save', 'Guardar');
   saveBtn.type = 'submit';
@@ -305,7 +413,7 @@ function appendAlertModeSelector(
   const list = hEl('div', 'sb-dp-alert-mode-list');
   const options: Array<{ value: AlertMode; title: string; desc: string }> = [
     { value: 'normal', title: 'Normal', desc: 'Alertas estándar según umbrales' },
-    { value: 'critical', title: 'Crítico', desc: 'Alerta roja si queda offline' },
+    { value: 'critical', title: 'Crítico', desc: 'Alerta roja si queda desconectado' },
     {
       value: 'ignored',
       title: 'Ignorar alarmas',
@@ -407,7 +515,7 @@ function appendAlertModeSelector(
         'sb-dp-alert-mode-hint',
         node.type === 'hub'
           ? 'Nota: los hubs posicionales desaparecen si queda ≤ 1 MAC en el puerto.'
-          : 'Nota: las interfaces WAN backup en reposo reportan estado down.'
+          : 'Nota: las interfaces WAN de respaldo en reposo reportan estado caído.'
       )
     );
   }
@@ -633,7 +741,7 @@ function appendIconKindSelector(
     const activeKind: DeviceKind = isDeviceKind(currentValue) ? currentValue : autoKind;
     const text = isDeviceKind(currentValue)
       ? `${DEVICE_KIND_LABELS_ES[currentValue]} (Manual)`
-      : `Auto (${DEVICE_KIND_LABELS_ES[autoKind]})`;
+      : `Automático (${DEVICE_KIND_LABELS_ES[autoKind]})`;
     trigger.textContent = '';
     const left = hEl('span', 'sb-dp-icon-trigger-left');
     left.append(
@@ -673,7 +781,7 @@ function appendIconKindSelector(
     return btn;
   };
 
-  makeOption('', autoKind, `Auto (${DEVICE_KIND_LABELS_ES[autoKind]})`);
+  makeOption('', autoKind, `Automático (${DEVICE_KIND_LABELS_ES[autoKind]})`);
   for (const kind of DEVICE_KINDS) {
     makeOption(kind, kind, DEVICE_KIND_LABELS_ES[kind]);
   }
@@ -874,7 +982,9 @@ function renderKvFields(
   for (const f of buildNodeFields(node, linkInfo, thresholdsConfig)) {
     if (f.k === 'Nombre') continue;
     kvHost.appendChild(hEl('div', 'sb-dp-k', f.k));
-    kvHost.appendChild(hEl('div', 'sb-dp-v', f.v));
+    const valEl = hEl('div', 'sb-dp-v', f.v);
+    if (f.rawHint) valEl.title = f.rawHint;
+    kvHost.appendChild(valEl);
   }
 }
 
@@ -883,7 +993,9 @@ interface DetailSignatures {
   readonly globalSig: string;
   readonly aliasSig: string;
   readonly hypervisorSig: string;
+  readonly macLinkSig: string;
   readonly iconSig: string;
+  readonly wolSig: string;
   readonly kvSig: string;
   readonly sectionsSig: string;
   readonly deleteSig: string;
@@ -897,13 +1009,18 @@ interface DetailCallbacks {
   readonly onSaveIconKind?: SaveIconKindHandler;
   readonly onDeleteNode?: DeleteNodeHandler;
   readonly onSaveHypervisor?: SaveHypervisorHandler;
+  readonly onLinkNodeMac?: LinkNodeMacHandler;
+  readonly onUnlinkNodeMac?: UnlinkNodeMacHandler;
+  readonly onSaveWolEnabled?: SaveWolEnabledHandler;
+  readonly onWakeNode?: WakeNodeHandler;
 }
 
 function computeDetailSignatures(
   node: TopologyNode,
   linkInfo: TopologyLink | undefined,
   unsavedDescendantCount: number,
-  thresholdsConfig?: ThresholdsConfig
+  thresholdsConfig?: ThresholdsConfig,
+  wolState?: WolUiState
 ): DetailSignatures {
   const titleText = node.name.trim().length > 0 ? node.name : node.id;
   if (titleText.trim().length === 0) {
@@ -918,7 +1035,13 @@ function computeDetailSignatures(
   ]);
   const hypervisorSig =
     node.type === 'host' ? JSON.stringify([node.hypervisor_name ?? '', node.vm_notes ?? '']) : '';
+  const macLinkSig = (node.manual_linked_macs ?? []).join(',');
   const iconSig = JSON.stringify([node.icon_kind ?? '', node.type, node.name]);
+  const wolSig = JSON.stringify([
+    node.wol_enabled === true,
+    isNodeWolOnline(node),
+    wolState ?? 'idle'
+  ]);
   const kvSig = JSON.stringify(fields);
   const sectionsSig = JSON.stringify([
     node.type,
@@ -940,7 +1063,9 @@ function computeDetailSignatures(
     unsavedDescendantCount,
     aliasSig,
     hypervisorSig,
+    macLinkSig,
     iconSig,
+    wolSig,
     kvSig,
     sectionsSig,
     deleteSig
@@ -950,7 +1075,9 @@ function computeDetailSignatures(
     globalSig,
     aliasSig,
     hypervisorSig,
+    macLinkSig,
     iconSig,
+    wolSig,
     kvSig,
     sectionsSig,
     deleteSig
@@ -975,7 +1102,8 @@ function updateDetailSession(
   sigs: DetailSignatures,
   cbs: DetailCallbacks,
   unsavedDescendantCount: number,
-  thresholdsConfig?: ThresholdsConfig
+  thresholdsConfig?: ThresholdsConfig,
+  wolState?: WolUiState
 ): void {
   if (existing.globalSig === sigs.globalSig) {
     panel.style.display = 'block';
@@ -1007,12 +1135,32 @@ function updateDetailSession(
     );
     existing.hypervisorSig = sigs.hypervisorSig;
   }
+  if (
+    (cbs.onLinkNodeMac || cbs.onUnlinkNodeMac) &&
+    node.id.startsWith('dev:') &&
+    existing.macLinkSig !== sigs.macLinkSig
+  ) {
+    existing.macLinkCleanup = replaceSlot(existing.macLinkHost, existing.macLinkCleanup, () =>
+      appendMacLinkEditor(existing.macLinkHost, node, cbs.onLinkNodeMac, cbs.onUnlinkNodeMac)
+    );
+    existing.macLinkSig = sigs.macLinkSig;
+  }
   if (cbs.onSaveIconKind && existing.iconSig !== sigs.iconSig) {
     const fn = cbs.onSaveIconKind;
     existing.iconCleanup = replaceSlot(existing.iconHost, existing.iconCleanup, () =>
       appendIconKindSelector(existing.iconHost, node, fn)
     );
     existing.iconSig = sigs.iconSig;
+  }
+  if (
+    (cbs.onSaveWolEnabled || cbs.onWakeNode) &&
+    isWolEligibleNode(node) &&
+    existing.wolSig !== sigs.wolSig
+  ) {
+    existing.wolCleanup = replaceSlot(existing.wolHost, existing.wolCleanup, () =>
+      appendWolSection(existing.wolHost, node, wolState, cbs.onSaveWolEnabled, cbs.onWakeNode)
+    );
+    existing.wolSig = sigs.wolSig;
   }
   if (existing.kvSig !== sigs.kvSig) {
     renderKvFields(existing.kvHost, node, linkInfo, thresholdsConfig);
@@ -1046,9 +1194,22 @@ export function renderDetailPanel(
   onDeleteNode?: DeleteNodeHandler,
   onSaveHypervisor?: SaveHypervisorHandler,
   unsavedDescendantCount = 0,
-  thresholdsConfig?: ThresholdsConfig
+  thresholdsConfig?: ThresholdsConfig,
+  onLinkNodeMac?: LinkNodeMacHandler,
+  onUnlinkNodeMac?: UnlinkNodeMacHandler,
+  wolOptions?: {
+    readonly wolState?: WolUiState;
+    readonly onSaveWolEnabled?: SaveWolEnabledHandler;
+    readonly onWakeNode?: WakeNodeHandler;
+  }
 ): void {
-  const sigs = computeDetailSignatures(node, linkInfo, unsavedDescendantCount, thresholdsConfig);
+  const sigs = computeDetailSignatures(
+    node,
+    linkInfo,
+    unsavedDescendantCount,
+    thresholdsConfig,
+    wolOptions?.wolState
+  );
   const existing = panelSessions.get(panel);
   if (existing && existing.nodeId === node.id) {
     updateDetailSession(
@@ -1064,10 +1225,15 @@ export function renderDetailPanel(
         onSaveRouterIntruderPolicy,
         onSaveIconKind,
         onDeleteNode,
-        onSaveHypervisor
+        onSaveHypervisor,
+        onLinkNodeMac,
+        onUnlinkNodeMac,
+        onSaveWolEnabled: wolOptions?.onSaveWolEnabled,
+        onWakeNode: wolOptions?.onWakeNode
       },
       unsavedDescendantCount,
-      thresholdsConfig
+      thresholdsConfig,
+      wolOptions?.wolState
     );
     return;
   }
@@ -1091,7 +1257,9 @@ export function renderDetailPanel(
   const alertControlsHost = hEl('div', 'sb-dp-alerts-slot');
   const aliasHost = hEl('div', 'sb-dp-alias-slot');
   const hypervisorHost = hEl('div', 'sb-dp-hypervisor-slot');
+  const macLinkHost = hEl('div', 'sb-dp-maclink-slot');
   const iconHost = hEl('div', 'sb-dp-icon-slot');
+  const wolHost = hEl('div', 'sb-dp-wol-slot');
   const kvHost = hEl('div', 'sb-dp-kv');
   const sectionsHost = hEl('div', 'sb-dp-sections-slot');
   const deleteHost = hEl('div', 'sb-dp-delete-slot');
@@ -1099,9 +1267,11 @@ export function renderDetailPanel(
 
   panel.append(
     head,
+    wolHost,
     alertControlsHost,
     aliasHost,
     hypervisorHost,
+    macLinkHost,
     iconHost,
     kvHost,
     sectionsHost,
@@ -1124,9 +1294,23 @@ export function renderDetailPanel(
     onSaveHypervisor && node.type === 'host'
       ? appendHypervisorEditor(hypervisorHost, node, onSaveHypervisor)
       : null;
+  const macLinkCleanup =
+    (onLinkNodeMac || onUnlinkNodeMac) && node.id.startsWith('dev:')
+      ? appendMacLinkEditor(macLinkHost, node, onLinkNodeMac, onUnlinkNodeMac)
+      : null;
   const iconCleanup = onSaveIconKind
     ? appendIconKindSelector(iconHost, node, onSaveIconKind)
     : null;
+  const wolCleanup =
+    (wolOptions?.onSaveWolEnabled || wolOptions?.onWakeNode) && isWolEligibleNode(node)
+      ? appendWolSection(
+          wolHost,
+          node,
+          wolOptions?.wolState,
+          wolOptions?.onSaveWolEnabled,
+          wolOptions?.onWakeNode
+        )
+      : null;
   renderKvFields(kvHost, node, linkInfo, thresholdsConfig);
   appendDetailSections(sectionsHost, node);
   const deleteCleanup = onDeleteNode
@@ -1138,7 +1322,9 @@ export function renderDetailPanel(
     globalSig: sigs.globalSig,
     aliasSig: sigs.aliasSig,
     hypervisorSig: sigs.hypervisorSig,
+    macLinkSig: sigs.macLinkSig,
     iconSig: sigs.iconSig,
+    wolSig: sigs.wolSig,
     kvSig: sigs.kvSig,
     sectionsSig: sigs.sectionsSig,
     deleteSig: sigs.deleteSig,
@@ -1147,7 +1333,9 @@ export function renderDetailPanel(
     alertControlsHost,
     aliasHost,
     hypervisorHost,
+    macLinkHost,
     iconHost,
+    wolHost,
     kvHost,
     sectionsHost,
     deleteHost,
@@ -1155,7 +1343,9 @@ export function renderDetailPanel(
     alertHandle,
     aliasCleanup,
     hypervisorCleanup,
+    macLinkCleanup,
     iconCleanup,
+    wolCleanup,
     deleteCleanup
   };
   panelSessions.set(panel, session);
@@ -1163,7 +1353,9 @@ export function renderDetailPanel(
     session.alertHandle?.cleanup();
     session.aliasCleanup?.();
     session.hypervisorCleanup?.();
+    session.macLinkCleanup?.();
     session.iconCleanup?.();
+    session.wolCleanup?.();
     session.deleteCleanup?.();
   });
 

@@ -285,6 +285,85 @@ describe('ui/plugin interactions', () => {
     handle.destroy();
     container.remove();
   });
+
+  it('closes detail panel when switching to settings or history tabs', async () => {
+    const payload: TopologyPayload = {
+      nodes: [
+        { id: 'r1', name: 'Router', type: 'router', ip: '192.168.88.1', status: 'up', cpu_pct: 10 }
+      ],
+      links: []
+    };
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/topology/prefs')) {
+        return new Response('{"expand_all_hosts":false}', { status: 200 });
+      }
+      if (url.includes('/topology/history')) {
+        return new Response('{"router":[]}', { status: 200 });
+      }
+      if (url.includes('/topology/settings')) {
+        return new Response('{}', { status: 404 });
+      }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const handle = mountTopologyWidget(container, {
+      siteName: 'TestSite',
+      refreshIntervalMs: 60_000,
+      theme: 'dark',
+      embed: true,
+      fetcher: mockFetch
+    });
+    await handle.refresh();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const openRouterDetail = (): void => {
+      const nodeEl = container.querySelector<SVGGElement>('g[data-node-id="r1"]');
+      expect(nodeEl).not.toBeNull();
+      nodeEl?.dispatchEvent(
+        new MouseEvent('pointerdown', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+      );
+      nodeEl?.dispatchEvent(
+        new MouseEvent('pointerup', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+      );
+      nodeEl?.dispatchEvent(
+        new MouseEvent('click', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+      );
+    };
+
+    const main = container.querySelector('.sb-main') as HTMLElement;
+    const detailPanel = container.querySelector('.sb-detail-panel') as HTMLElement;
+    const buttons = [...container.querySelectorAll('button')];
+    const topoBtn = buttons.find((b) => b.textContent?.includes('Topología'));
+    const histBtn = buttons.find((b) => b.textContent?.includes('Histórico'));
+    const settingsBtn = container.querySelector<HTMLButtonElement>('#sb-tab-settings');
+
+    openRouterDetail();
+    expect(detailPanel.style.display).not.toBe('none');
+    expect(main.classList.contains('sb-detail-open')).toBe(true);
+
+    settingsBtn?.click();
+    expect(detailPanel.style.display).toBe('none');
+    expect(main.classList.contains('sb-detail-open')).toBe(false);
+
+    topoBtn?.click();
+    openRouterDetail();
+    expect(detailPanel.style.display).not.toBe('none');
+    expect(main.classList.contains('sb-detail-open')).toBe(true);
+
+    histBtn?.click();
+    expect(detailPanel.style.display).toBe('none');
+    expect(main.classList.contains('sb-detail-open')).toBe(false);
+
+    handle.destroy();
+    container.remove();
+  });
 });
 
 describe('ui/index bootstrap', () => {

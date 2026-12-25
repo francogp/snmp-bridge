@@ -149,9 +149,9 @@ describe('topology synthetic 1:1 parity with Python (192.168.88.210)', () => {
       dhcpLeases: new Map(),
       offlineNodes: new Map([
         [
-          'arp:70:1A:B8:79:2B:6F',
+          'dev:70:1A:B8:79:2B:6F',
           {
-            node_id: 'arp:70:1A:B8:79:2B:6F',
+            node_id: 'dev:70:1A:B8:79:2B:6F',
             node_type: 'host',
             name: 'Celia-PC',
             ip: '192.168.88.240',
@@ -182,7 +182,9 @@ describe('topology synthetic 1:1 parity with Python (192.168.88.210)', () => {
       status: 'up'
     });
 
-    const wifiLinks = payload.links.filter((l) => l.target.startsWith('wifi:'));
+    const wifiLinks = payload.links.filter(
+      (l) => payload.nodes.find((n) => n.id === l.target)?.type === 'wifi_client'
+    );
     expect(wifiLinks).toHaveLength(2);
     for (const l of wifiLinks) {
       expect(l.status).toBe('up');
@@ -194,7 +196,7 @@ describe('topology synthetic 1:1 parity with Python (192.168.88.210)', () => {
       expect(routerNode.queues?.[0]?.name).toBe('Balance-ISP1-Franco');
     }
 
-    const celia = payload.nodes.find((n) => n.id === 'arp:70:1A:B8:79:2B:6F');
+    const celia = payload.nodes.find((n) => n.id === 'dev:70:1A:B8:79:2B:6F');
     expect(celia).toMatchObject({
       status: 'down',
       source: 'offline_retained'

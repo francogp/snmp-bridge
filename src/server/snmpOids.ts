@@ -21,6 +21,7 @@ export const OID_HR_STORAGE_RAM = '.1.3.6.1.2.1.25.2.1.2';
 export const OID_HR_STORAGE_FIXED_DISK = '.1.3.6.1.2.1.25.2.1.4';
 
 export const OID_IF_DESCR = '.1.3.6.1.2.1.2.2.1.2';
+export const OID_IF_TYPE = '.1.3.6.1.2.1.2.2.1.3';
 export const OID_IF_PHYS_ADDR = '.1.3.6.1.2.1.2.2.1.6';
 export const OID_IF_OPER_STATUS = '.1.3.6.1.2.1.2.2.1.8';
 export const OID_IF_IN_OCTETS_LEGACY = '.1.3.6.1.2.1.2.2.1.10';
@@ -29,6 +30,9 @@ export const OID_IF_NAME = '.1.3.6.1.2.1.31.1.1.1.1';
 export const OID_IF_HIGH_SPEED = '.1.3.6.1.2.1.31.1.1.1.15';
 export const OID_IF_HC_IN_OCTETS = '.1.3.6.1.2.1.31.1.1.1.6';
 export const OID_IF_HC_OUT_OCTETS = '.1.3.6.1.2.1.31.1.1.1.10';
+export const OID_ENT_PHYSICAL_CLASS = '.1.3.6.1.2.1.47.1.1.1.1.5';
+export const OID_ENT_PHYSICAL_SERIAL = '.1.3.6.1.2.1.47.1.1.1.1.11';
+export const OID_MT_SERIAL_NUMBER = '.1.3.6.1.4.1.14988.1.1.7.3.0';
 
 export const OID_ARP_PHYS_ADDR = '.1.3.6.1.2.1.4.22.1.2';
 export const OID_ARP_TYPE = '.1.3.6.1.2.1.4.22.1.4';

@@ -7,7 +7,7 @@ import { attachSvgCamera, type ViewBox } from '../src/ui/svgCamera.ts';
 const SAMPLE_ITEMS: readonly LegendItem[] = [
   { label: 'WAN / ISP', border: '#0ea5e9' },
   { label: 'Router', border: '#2563eb' },
-  { label: 'Switch no administrable', border: '#f59e0b', style: 'sb-dashed' }
+  { label: 'Switch no administrable', border: '#94a3b8', style: 'sb-dashed' }
 ];
 
 function mockMatchMedia(matches: boolean): void {

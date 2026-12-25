@@ -1,6 +1,8 @@
 /**
- * Windows Prometheus exporter (windows_exporter :9182 & optional hardware exporter :9888) parser.
+ * Windows Prometheus exporter (windows_exporter :9182) parser.
  */
+import { isEligiblePhysicalMac, sanitizeSerialNumber } from '../shared/deviceIdentity.ts';
+import { normalizeMac } from '../shared/mac.ts';
 import type { StorageVolume } from '../shared/types.ts';
 import { httpGetText } from './httpClient.ts';
 
@@ -16,7 +18,6 @@ const BYTES_PER_GIB = 1024 ** 3;
 const KELVIN_OFFSET = 273.15;
 const MIN_VALID_TEMP = 1;
 const MAX_VALID_TEMP = 115;
-const MAX_VALID_RPM = 20_000;
 const HTTP_OK = 200;
 const TENTHS_PER_UNIT = 10;
 const HUNDREDTHS_PER_UNIT = 100;
@@ -42,14 +43,8 @@ interface WindowsAccumulator {
   readonly tzKTemps: number[];
   readonly diskSize: Map<string, number>;
   readonly diskFree: Map<string, number>;
-}
-
-interface HardwareAccumulator {
-  readonly cpuPkgTemps: number[];
-  readonly cpuCoreTemps: number[];
-  readonly otherTemps: number[];
-  readonly hddTemps: number[];
-  readonly fanRpms: number[];
+  readonly macs: Set<string>;
+  serialNumber: string | null;
 }
 
 function parseLabels(raw: string | undefined): Map<string, string> {
@@ -89,10 +84,9 @@ function roundTwoDecimals(val: number): number {
   return Math.round(val * HUNDREDTHS_PER_UNIT) / HUNDREDTHS_PER_UNIT;
 }
 
-function maxOrNull(values: readonly number[], roundOne = false): number | null {
+function maxOrNull(values: readonly number[]): number | null {
   if (values.length === 0) return null;
-  const maxVal = Math.max(...values);
-  return roundOne ? roundOneDecimal(maxVal) : maxVal;
+  return Math.max(...values);
 }
 
 function applyWindowsSample(acc: WindowsAccumulator, sample: PromSample): void {
@@ -141,6 +135,19 @@ function applyWindowsSample(acc: WindowsAccumulator, sample: PromSample): void {
     if (!VOLUME_RE.test(vol) || value < 0) return;
     if (name === 'windows_logical_disk_size_bytes') acc.diskSize.set(vol, value);
     else acc.diskFree.set(vol, value);
+    return;
+  }
+  if (name === 'windows_net_nic_info') {
+    const mac = normalizeMac(parseLabels(labelRaw).get('mac'));
+    if (mac && isEligiblePhysicalMac(mac)) acc.macs.add(mac);
+    return;
+  }
+  if (name === 'windows_dmi_info' && !acc.serialNumber) {
+    const labels = parseLabels(labelRaw);
+    acc.serialNumber =
+      sanitizeSerialNumber(labels.get('product_serial')) ??
+      sanitizeSerialNumber(labels.get('board_serial')) ??
+      sanitizeSerialNumber(labels.get('product_uuid'));
   }
 }
 
@@ -163,35 +170,6 @@ function buildWindowsStorage(
     });
   }
   return storage;
-}
-
-function isIgnoredTempName(nl: string): boolean {
-  return (
-    nl.includes('tjmax') ||
-    nl.includes('warning_temp') ||
-    nl.includes('critical_temp') ||
-    nl.includes('temp_time')
-  );
-}
-
-function applyHardwareSample(acc: HardwareAccumulator, sample: PromSample): void {
-  const nl = sample.name.toLowerCase();
-  const val = sample.value;
-  if (nl.includes('temp')) {
-    if (isIgnoredTempName(nl) || !isValidTemp(val)) return;
-    if (nl.includes('cpu_package')) acc.cpuPkgTemps.push(val);
-    else if (nl.includes('core_max') || nl.includes('cpu_core')) acc.cpuCoreTemps.push(val);
-    else if (nl.includes('smart_temperature') || nl.includes('storage_temperature_composite')) {
-      acc.hddTemps.push(val);
-    } else if (nl.includes('gpu_core')) {
-      acc.otherTemps.push(val);
-    }
-    return;
-  }
-  const isFan = (nl.includes('fan') && !nl.includes('control')) || nl.endsWith('_rpm');
-  if (isFan && val > 0 && val <= MAX_VALID_RPM) {
-    acc.fanRpms.push(Math.round(val));
-  }
 }
 
 export async function probeWindowsEndpoint(ip: string, port: number): Promise<string | null> {
@@ -217,6 +195,8 @@ export interface ParsedWindowsMetrics {
   readonly temp_c: number | null;
   readonly storage: StorageVolume[] | null;
   readonly storage_used_pct: number | null;
+  readonly macs?: readonly string[];
+  readonly serial_number?: string | null;
 }
 
 export function parseWindowsExporterMetrics(
@@ -234,7 +214,9 @@ export function parseWindowsExporterMetrics(
     tzHpTemps: [],
     tzKTemps: [],
     diskSize: new Map<string, number>(),
-    diskFree: new Map<string, number>()
+    diskFree: new Map<string, number>(),
+    macs: new Set<string>(),
+    serialNumber: null
   };
 
   for (const sample of parsePromSamples(text)) {
@@ -264,7 +246,9 @@ export function parseWindowsExporterMetrics(
     sys_descr: acc.sysDescr,
     temp_c: tempC,
     storage: storage.length > 0 ? storage : null,
-    storage_used_pct: storageUsedPct
+    storage_used_pct: storageUsedPct,
+    ...(acc.macs.size > 0 ? { macs: [...acc.macs].sort() } : {}),
+    ...(acc.serialNumber ? { serial_number: acc.serialNumber } : {})
   };
 }
 
@@ -279,35 +263,4 @@ export function computeCpuDeltaPct(
   if (dTotal <= 0 || dIdle < 0) return null;
   const pct = (1 - dIdle / dTotal) * PERCENT_SCALE;
   return roundOneDecimal(Math.max(0, Math.min(PERCENT_SCALE, pct)));
-}
-
-export interface ParsedHardwareMetrics {
-  readonly temp_c: number | null;
-  readonly hdd_temp_c: number | null;
-  readonly fan_rpm: number | null;
-}
-
-export function parseHardwareExporterMetrics(text: string): ParsedHardwareMetrics {
-  const acc: HardwareAccumulator = {
-    cpuPkgTemps: [],
-    cpuCoreTemps: [],
-    otherTemps: [],
-    hddTemps: [],
-    fanRpms: []
-  };
-
-  for (const sample of parsePromSamples(text)) {
-    applyHardwareSample(acc, sample);
-  }
-
-  const tempC =
-    maxOrNull(acc.cpuPkgTemps, true) ??
-    maxOrNull(acc.cpuCoreTemps, true) ??
-    maxOrNull(acc.otherTemps, true);
-
-  return {
-    temp_c: tempC,
-    hdd_temp_c: maxOrNull(acc.hddTemps, true),
-    fan_rpm: maxOrNull(acc.fanRpms)
-  };
 }

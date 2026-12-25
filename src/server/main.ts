@@ -18,7 +18,7 @@ import { validateSettingsUpdatePatch } from '../shared/thresholds.ts';
 import { isAlertMode } from '../shared/types.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
 import { assertValidNodeId, MetricsDB, normalizeNodeAlias } from './db.ts';
-import { BridgeState, NodeMutationError } from './poller.ts';
+import { BridgeState, NodeMutationError, WolMutationError } from './poller.ts';
 import { SnmpClient } from './snmpClient.ts';
 import { TplinkClient } from './tplinkClient.ts';
 
@@ -31,6 +31,7 @@ const HTTP_UNAUTHORIZED = 401;
 const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
+const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
 const HTTP_INTERNAL_ERROR = 500;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 const DEFAULT_HISTORY_HOURS = 24;
@@ -474,6 +475,56 @@ async function handleTopologySettings(
   }
 }
 
+async function dispatchTopologyNodeMutation(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  method: string,
+  state: BridgeState
+): Promise<boolean> {
+  if (pathname === '/topology/node-state' && method === 'PUT') {
+    await handleSetNodeState(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/node-alias' && method === 'PUT') {
+    await handleSetNodeAlias(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/node-hypervisor' && method === 'PUT') {
+    await handleSetNodeHypervisor(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/node-identity' && method === 'PUT') {
+    await handleSetNodeIdentity(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/node-identity' && method === 'DELETE') {
+    await handleDeleteNodeIdentity(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/router-intruder-policy' && method === 'PUT') {
+    await handleSetRouterIntruderPolicy(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/icon-kind' && method === 'PUT') {
+    await handleSetNodeIconKind(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/node-wol' && method === 'PUT') {
+    await handleSetNodeWolEnabled(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/node-wol' && method === 'POST') {
+    await handleSendNodeWol(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/node' && method === 'DELETE') {
+    await handleDeleteNode(req, res, state);
+    return true;
+  }
+  return false;
+}
+
 async function handleTopologyRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -520,28 +571,7 @@ async function handleTopologyRequest(
     await handleTopologySettings(req, res, method, state);
     return;
   }
-  if (pathname === '/topology/node-state' && method === 'PUT') {
-    await handleSetNodeState(req, res, state);
-    return;
-  }
-  if (pathname === '/topology/node-alias' && method === 'PUT') {
-    await handleSetNodeAlias(req, res, state);
-    return;
-  }
-  if (pathname === '/topology/node-hypervisor' && method === 'PUT') {
-    await handleSetNodeHypervisor(req, res, state);
-    return;
-  }
-  if (pathname === '/topology/router-intruder-policy' && method === 'PUT') {
-    await handleSetRouterIntruderPolicy(req, res, state);
-    return;
-  }
-  if (pathname === '/topology/icon-kind' && method === 'PUT') {
-    await handleSetNodeIconKind(req, res, state);
-    return;
-  }
-  if (pathname === '/topology/node' && method === 'DELETE') {
-    await handleDeleteNode(req, res, state);
+  if (await dispatchTopologyNodeMutation(req, res, pathname, method, state)) {
     return;
   }
   if (pathname === '/topology/history' && method === 'GET') {
@@ -714,6 +744,74 @@ async function handleSetNodeHypervisor(
   sendNodeMutationResult(res, () => state.setNodeHypervisor(parsed.validId, hv, notes));
 }
 
+function passesWolCsrfGates(req: IncomingMessage, res: ServerResponse): boolean {
+  const secFetchSite = req.headers['sec-fetch-site'];
+  const rawSite = Array.isArray(secFetchSite) ? secFetchSite[0] : secFetchSite;
+  if (rawSite?.toLowerCase() === 'cross-site') {
+    sendJson(res, HTTP_FORBIDDEN, { detail: 'Cross-site request forbidden' });
+    return false;
+  }
+  const ct = req.headers['content-type'];
+  const rawCt = Array.isArray(ct) ? ct[0] : ct;
+  const mediaType = rawCt?.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (mediaType !== 'application/json') {
+    sendJson(res, HTTP_UNSUPPORTED_MEDIA_TYPE, {
+      detail: 'Expected Content-Type: application/json'
+    });
+    return false;
+  }
+  return true;
+}
+
+function sendWolError(res: ServerResponse, err: unknown): void {
+  if (err instanceof WolMutationError) {
+    const headers: OutgoingHttpHeaders | undefined =
+      err.retryAfterSec !== undefined ? { 'Retry-After': String(err.retryAfterSec) } : undefined;
+    sendJson(res, err.status, { detail: err.message }, headers);
+    return;
+  }
+  throw err;
+}
+
+async function handleSetNodeWolEnabled(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  if (!passesWolCsrfGates(req, res)) return;
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  if (typeof parsed.body.wol_enabled !== 'boolean') {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected { id: string, wol_enabled: boolean }'
+    });
+    return;
+  }
+  const wolEnabled = parsed.body.wol_enabled;
+  try {
+    const result = state.setNodeWolEnabled(parsed.validId, wolEnabled);
+    sendJson(res, HTTP_OK, result, { ETag: result.etag });
+  } catch (err) {
+    sendWolError(res, err);
+  }
+}
+
+async function handleSendNodeWol(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  if (!passesWolCsrfGates(req, res)) return;
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  try {
+    const result = await state.sendNodeWol(parsed.validId);
+    sendJson(res, HTTP_OK, result);
+  } catch (err) {
+    sendWolError(res, err);
+  }
+}
+
 async function handleDeleteNode(
   req: IncomingMessage,
   res: ServerResponse,
@@ -722,6 +820,42 @@ async function handleDeleteNode(
   const parsed = await readValidatedNodeBody(req, res);
   if (!parsed) return;
   sendNodeMutationResult(res, () => state.deleteNode(parsed.validId));
+}
+
+async function handleNodeIdentityMutation(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState,
+  action: 'link' | 'unlink'
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  if (typeof parsed.body.mac !== 'string') {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Expected { id: string, mac: string }' });
+    return;
+  }
+  const mac = parsed.body.mac;
+  sendNodeMutationResult(res, () =>
+    action === 'link'
+      ? state.linkNodeIdentity(parsed.validId, mac)
+      : state.unlinkNodeIdentity(parsed.validId, mac)
+  );
+}
+
+async function handleSetNodeIdentity(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  await handleNodeIdentityMutation(req, res, state, 'link');
+}
+
+async function handleDeleteNodeIdentity(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  await handleNodeIdentityMutation(req, res, state, 'unlink');
 }
 
 async function dispatchRequest(

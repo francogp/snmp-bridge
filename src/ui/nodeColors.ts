@@ -9,13 +9,15 @@ export function nodeColor(node: TopologyNode): string {
   if (node.type === 'wan') return '#0ea5e9';
   if (node.type === 'router') return '#2563eb';
   if (node.type === 'switch') return '#7c3aed';
-  if (node.type === 'hub') return '#f59e0b';
+  if (node.type === 'hub') return '#94a3b8';
   if (node.type === 'nvr') return '#06b6d4';
   if (node.type === 'ap') return '#ec4899';
   if (node.type === 'camera') {
     if (node.status === 'up') return '#16a34a';
     return node.dropped ? '#f59e0b' : '#52525b';
   }
+  if (node.source?.startsWith('anchored+') && node.status === 'up') return '#16a34a';
+  if (node.wol_standby === true && node.wol_enabled === true) return '#06b6d4';
   if (
     node.status === 'arp' ||
     node.source === 'arp_fallback' ||
@@ -26,7 +28,7 @@ export function nodeColor(node: TopologyNode): string {
   if (node.status === 'down') return '#52525b';
   if (node.type === 'wifi_client') {
     if (node.band === '5G') return '#3b82f6';
-    if (node.band === '2.4G') return '#f59e0b';
+    if (node.band === '2.4G') return '#14b8a6';
     return '#16a34a';
   }
   return '#16a34a';

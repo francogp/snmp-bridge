@@ -15,8 +15,11 @@ import type {
   TopologyLink,
   TopologyNode,
   TopologyPayload,
-  TopologyPrefs
+  TopologyPrefs,
+  WolResult,
+  WolUiState
 } from '../shared/types.ts';
+import { isNodeWolOnline } from '../shared/wol.ts';
 import { createAlertsPanel } from './alertsPanel.ts';
 import { destroyDetailPanel, isDetailAliasEditing, renderDetailPanel } from './detailPanel.ts';
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
@@ -42,6 +45,7 @@ import { createSearchPanel } from './searchPanel.ts';
 import { createSettingsPanel } from './settingsPanel.ts';
 import { attachSvgCamera } from './svgCamera.ts';
 import { hEl, svgEl } from './svgDom.ts';
+import { openWolConfirmModal, WolHttpError } from './wolModal.ts';
 
 export type { TopologyNode, TopologyPayload, TopologyPrefs, HistoryPayload };
 
@@ -69,7 +73,7 @@ const LEGEND_ITEMS: readonly LegendItem[] = [
   {
     group: 'Equipos',
     label: 'Switch no administrable / Multi-MAC',
-    border: '#f59e0b',
+    border: '#94a3b8',
     style: 'sb-dashed'
   },
   { group: 'Equipos', label: 'NVR', border: '#06b6d4' },
@@ -88,7 +92,8 @@ const LEGEND_ITEMS: readonly LegendItem[] = [
     style: 'sb-dashed'
   },
   { group: 'Inalámbrico', label: 'Wi-Fi 5 GHz', border: '#3b82f6' },
-  { group: 'Inalámbrico', label: 'Wi-Fi 2.4 GHz', border: '#f59e0b' },
+  { group: 'Inalámbrico', label: 'Wi-Fi 2.4 GHz', border: '#14b8a6' },
+  { group: 'Alertas', label: 'Advertencia', border: '#f59e0b' },
   { group: 'Alertas', label: 'Alerta crítica', border: '#ef4444' }
 ];
 
@@ -102,6 +107,9 @@ function resolveTheme(container: HTMLElement, mode: 'dark' | 'light' | 'auto'): 
 }
 
 const DEFAULT_REFRESH_MS = 30_000;
+
+const WOL_POLL_INTERVAL_MS = 5_000;
+const WOL_TIMEOUT_MS = 60_000;
 
 export function mountTopologyWidget(
   container: HTMLElement,
@@ -147,11 +155,11 @@ export function mountTopologyWidget(
   );
 
   const tabs = hEl('div', 'sb-tabs');
-  const tabTopo = hEl('button', 'sb-btn sb-active', 'Topologia');
+  const tabTopo = hEl('button', 'sb-btn sb-active', 'Topología');
   tabTopo.id = 'sb-tab-topo';
   tabTopo.type = 'button';
   tabTopo.setAttribute('aria-pressed', 'true');
-  const tabHist = hEl('button', 'sb-btn', 'Historico 24h');
+  const tabHist = hEl('button', 'sb-btn', 'Histórico 24h');
   tabHist.id = 'sb-tab-hist';
   tabHist.type = 'button';
   tabHist.setAttribute('aria-pressed', 'false');
@@ -318,6 +326,29 @@ export function mountTopologyWidget(
     focusSearchMatch(searchIndex + delta);
   };
 
+  let lastDetailHistoryKey: { nodeId: string; historyRef: HistoryPayload } | null = null;
+  const syncDetailHistoryCharts = (node: TopologyNode, force = false): void => {
+    if (!lastHistory) return;
+    if (
+      !force &&
+      lastDetailHistoryKey?.nodeId === node.id &&
+      lastDetailHistoryKey.historyRef === lastHistory
+    ) {
+      return;
+    }
+    renderNodeHistoryCharts(detailPanel, node, lastHistory);
+    lastDetailHistoryKey = { nodeId: node.id, historyRef: lastHistory };
+  };
+
+  const closeDetailPanel = (): void => {
+    const hadSelection = selectedNodeId !== null;
+    selectedNodeId = null;
+    lastDetailHistoryKey = null;
+    detailPanel.style.display = 'none';
+    main.classList.remove('sb-detail-open');
+    if (hadSelection) syncSelectionAura(svg, null, lastNodeById, showStatusEar);
+  };
+
   const showTopoTab = (): void => {
     tabTopo.classList.add('sb-active');
     tabHist.classList.remove('sb-active');
@@ -332,6 +363,8 @@ export function mountTopologyWidget(
   };
 
   const showHistTab = (): void => {
+    closeDetailPanel();
+    tooltip.style.display = 'none';
     tabHist.classList.add('sb-active');
     tabTopo.classList.remove('sb-active');
     tabSettings.classList.remove('sb-active');
@@ -346,6 +379,8 @@ export function mountTopologyWidget(
   };
 
   const showSettingsTab = (): void => {
+    closeDetailPanel();
+    tooltip.style.display = 'none';
     tabSettings.classList.add('sb-active');
     tabTopo.classList.remove('sb-active');
     tabHist.classList.remove('sb-active');
@@ -372,29 +407,6 @@ export function mountTopologyWidget(
     }
   };
 
-  let lastDetailHistoryKey: { nodeId: string; historyRef: HistoryPayload } | null = null;
-  const syncDetailHistoryCharts = (node: TopologyNode, force = false): void => {
-    if (!lastHistory) return;
-    if (
-      !force &&
-      lastDetailHistoryKey?.nodeId === node.id &&
-      lastDetailHistoryKey.historyRef === lastHistory
-    ) {
-      return;
-    }
-    renderNodeHistoryCharts(detailPanel, node, lastHistory);
-    lastDetailHistoryKey = { nodeId: node.id, historyRef: lastHistory };
-  };
-
-  const closeDetailPanel = (): void => {
-    const hadSelection = selectedNodeId !== null;
-    selectedNodeId = null;
-    lastDetailHistoryKey = null;
-    detailPanel.style.display = 'none';
-    main.classList.remove('sb-detail-open');
-    if (hadSelection) syncSelectionAura(svg, null, lastNodeById, showStatusEar);
-  };
-
   let detailMutationInFlight = false;
   let fastScanTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -418,12 +430,13 @@ export function mountTopologyWidget(
     path: string,
     payload: Record<string, unknown>,
     errorLabel: string,
-    removeIfMissing: boolean
+    removeIfMissing: boolean,
+    method: 'PUT' | 'DELETE' = 'PUT'
   ): Promise<boolean> => {
     detailMutationInFlight = true;
     try {
       const res = await fetchFn(`${baseUrl}${path}`, {
-        method: 'PUT',
+        method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
@@ -488,6 +501,25 @@ export function mountTopologyWidget(
       false
     );
 
+  const linkNodeMac = async (nodeId: string, mac: string): Promise<boolean> =>
+    runNodeMutation(
+      nodeId,
+      '/topology/node-identity',
+      { id: nodeId, mac },
+      'linking secondary MAC',
+      false
+    );
+
+  const unlinkNodeMac = async (nodeId: string, mac: string): Promise<boolean> =>
+    runNodeMutation(
+      nodeId,
+      '/topology/node-identity',
+      { id: nodeId, mac },
+      'unlinking secondary MAC',
+      false,
+      'DELETE'
+    );
+
   const saveRouterIntruderPolicy = async (
     nodeId: string,
     detectIntruders: boolean
@@ -508,6 +540,113 @@ export function mountTopologyWidget(
       'updating node icon_kind',
       false
     );
+
+  const wolStates = new Map<string, WolUiState>();
+  const wolDeadlines = new Map<string, number>();
+  let wolPollTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearWolPollTimer = (): void => {
+    if (wolPollTimer !== null) {
+      clearTimeout(wolPollTimer);
+      wolPollTimer = null;
+    }
+  };
+
+  const scheduleWolPoll = (): void => {
+    if (destroyed || wolDeadlines.size === 0 || wolPollTimer !== null) return;
+    wolPollTimer = setTimeout(() => {
+      wolPollTimer = null;
+      if (destroyed) return;
+      const nowMs = Temporal.Now.instant().epochMilliseconds;
+      let timedOut = false;
+      for (const [id, deadline] of wolDeadlines) {
+        if (nowMs >= deadline) {
+          wolDeadlines.delete(id);
+          wolStates.set(id, 'timeout');
+          timedOut = true;
+        }
+      }
+      if (timedOut && lastData) renderGraph(lastData);
+      if (wolDeadlines.size > 0) {
+        void fetchTopology().finally(() => {
+          scheduleWolPoll();
+        });
+      }
+    }, WOL_POLL_INTERVAL_MS);
+  };
+
+  const syncWolStatesFromTopology = (data: TopologyPayload): void => {
+    const byId = new Map((data.nodes ?? []).map((n) => [n.id, n]));
+    for (const [id, state] of wolStates.entries()) {
+      const node = byId.get(id);
+      if (node && isNodeWolOnline(node)) {
+        wolDeadlines.delete(id);
+        if (state === 'waking' || state === 'sending' || state === 'timeout' || state === 'error') {
+          wolStates.set(id, 'online');
+        } else if (state === 'online') {
+          wolStates.delete(id);
+        }
+      }
+    }
+    if (wolDeadlines.size === 0) clearWolPollTimer();
+  };
+
+  const saveNodeWolEnabled = async (nodeId: string, wolEnabled: boolean): Promise<boolean> =>
+    runNodeMutation(
+      nodeId,
+      '/topology/node-wol',
+      { id: nodeId, wol_enabled: wolEnabled },
+      'updating node Wake-on-LAN state',
+      false
+    );
+
+  const sendWolRequest = async (nodeId: string): Promise<WolResult> => {
+    wolStates.set(nodeId, 'sending');
+    if (lastData) renderGraph(lastData);
+    try {
+      const res = await fetchFn(`${baseUrl}/topology/node-wol`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: nodeId })
+      });
+      if (!res.ok) {
+        let detail = `HTTP ${String(res.status)}`;
+        try {
+          const body = (await res.json()) as { detail?: string };
+          if (typeof body.detail === 'string' && body.detail.trim()) detail = body.detail;
+        } catch {
+          // Keep HTTP status message
+        }
+        wolStates.set(nodeId, 'error');
+        if (lastData) renderGraph(lastData);
+        throw new WolHttpError(res.status, detail);
+      }
+      const result = (await res.json()) as WolResult;
+      if (result.ok) {
+        wolStates.set(nodeId, 'waking');
+        wolDeadlines.set(nodeId, Temporal.Now.instant().epochMilliseconds + WOL_TIMEOUT_MS);
+        scheduleWolPoll();
+      } else {
+        wolStates.set(nodeId, 'error');
+      }
+      if (lastData) renderGraph(lastData);
+      return result;
+    } catch (err) {
+      if (wolStates.get(nodeId) === 'sending') {
+        wolStates.set(nodeId, 'error');
+        if (lastData) renderGraph(lastData);
+      }
+      throw err;
+    }
+  };
+
+  const handleWakeNode = (node: TopologyNode): void => {
+    void openWolConfirmModal({
+      root,
+      node,
+      onConfirm: sendWolRequest
+    });
+  };
 
   const deleteNode = async (nodeId: string): Promise<boolean> => {
     detailMutationInFlight = true;
@@ -537,14 +676,11 @@ export function mountTopologyWidget(
     }
   };
 
-  const openDetailPanel = (node: TopologyNode, inc: TopologyLink | undefined): void => {
-    selectedNodeId = node.id;
-    main.classList.add('sb-detail-open');
-    syncSelectionAura(svg, selectedNodeId, lastNodeById, showStatusEar);
-    const unsavedCount =
-      lastData && node.type === 'router'
-        ? countUnsavedDescendantsForRouter(lastData.nodes ?? [], lastData.links ?? [], node.id)
-        : 0;
+  const renderSelectedDetail = (
+    node: TopologyNode,
+    inc: TopologyLink | undefined,
+    unsavedCount: number
+  ): void => {
     renderDetailPanel(
       detailPanel,
       node,
@@ -557,8 +693,26 @@ export function mountTopologyWidget(
       deleteNode,
       saveNodeHypervisor,
       unsavedCount,
-      currentThresholdsConfig
+      currentThresholdsConfig,
+      linkNodeMac,
+      unlinkNodeMac,
+      {
+        wolState: wolStates.get(node.id),
+        onSaveWolEnabled: saveNodeWolEnabled,
+        onWakeNode: handleWakeNode
+      }
     );
+  };
+
+  const openDetailPanel = (node: TopologyNode, inc: TopologyLink | undefined): void => {
+    selectedNodeId = node.id;
+    main.classList.add('sb-detail-open');
+    syncSelectionAura(svg, selectedNodeId, lastNodeById, showStatusEar);
+    const unsavedCount =
+      lastData && node.type === 'router'
+        ? countUnsavedDescendantsForRouter(lastData.nodes ?? [], lastData.links ?? [], node.id)
+        : 0;
+    renderSelectedDetail(node, inc, unsavedCount);
     syncDetailHistoryCharts(node, true);
     if (!lastHistory) void fetchHistory();
   };
@@ -799,6 +953,7 @@ export function mountTopologyWidget(
     if (!userMoved) readTopoSize();
     tooltip.style.display = 'none';
     lastData = data;
+    syncWolStatesFromTopology(data);
     syncCollapsedArpFromStorage(data);
     renderStatusBar(statusBar, data.collectors);
     scheduleFastScanPoll(data);
@@ -807,6 +962,8 @@ export function mountTopologyWidget(
       expandAllHosts,
       showStatusEar,
       thresholdsConfig: currentThresholdsConfig,
+      wolStates,
+      onWakeNode: handleWakeNode,
       collapsedArpParents,
       onToggleArpSection: (parentId) => {
         toggleArpCollapsed(parentId);
@@ -861,22 +1018,11 @@ export function mountTopologyWidget(
     if (selectedNodeId && !detailMutationInFlight && !editingAlias) {
       const sel = nodeById.get(selectedNodeId);
       if (sel) {
-        renderDetailPanel(
-          detailPanel,
-          sel,
-          incomingLink.get(selectedNodeId),
-          closeDetailPanel,
-          saveNodeState,
-          saveNodeAlias,
-          saveRouterIntruderPolicy,
-          saveNodeIconKind,
-          deleteNode,
-          saveNodeHypervisor,
+        const unsavedCount =
           sel.type === 'router'
             ? countUnsavedDescendantsForRouter(data.nodes ?? [], data.links ?? [], sel.id)
-            : 0,
-          currentThresholdsConfig
-        );
+            : 0;
+        renderSelectedDetail(sel, incomingLink.get(selectedNodeId), unsavedCount);
         syncDetailHistoryCharts(sel, forceDetailRefresh);
       }
     }
@@ -1085,7 +1231,7 @@ export function mountTopologyWidget(
             if (etag) lastEtag = etag;
             if (data.topology) renderGraph(data.topology);
           } else if (data.cooldown_seconds !== null && data.cooldown_seconds !== undefined) {
-            refreshBtn.textContent = `Espera ${data.cooldown_seconds}s`;
+            refreshBtn.textContent = `Esperá ${data.cooldown_seconds}s`;
             const COOLDOWN_NOTICE_MS = 1500;
             await new Promise((r) => setTimeout(r, COOLDOWN_NOTICE_MS));
           }
@@ -1149,6 +1295,8 @@ export function mountTopologyWidget(
         clearTimeout(fastScanTimer);
         fastScanTimer = null;
       }
+      clearWolPollTimer();
+      wolDeadlines.clear();
       if (histFilterTimer !== null) {
         clearTimeout(histFilterTimer);
         histFilterTimer = null;

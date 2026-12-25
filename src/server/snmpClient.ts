@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { isEligiblePhysicalMac, sanitizeSerialNumber } from '../shared/deviceIdentity.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type { HddDisk, StorageVolume } from '../shared/types.ts';
 import { snmpPortFor, type Settings } from './config.ts';
@@ -17,6 +18,8 @@ import {
   OID_BRIDGE_ADDR,
   OID_BRIDGE_NUM_PORTS,
   OID_CIDR_ROUTE_IFINDEX,
+  OID_ENT_PHYSICAL_CLASS,
+  OID_ENT_PHYSICAL_SERIAL,
   OID_EXT_HW_FAN,
   OID_EXT_HW_TEMP,
   OID_FDB_ADDR,
@@ -37,7 +40,9 @@ import {
   OID_IF_OPER_STATUS,
   OID_IF_OUT_OCTETS_LEGACY,
   OID_IF_PHYS_ADDR,
+  OID_IF_TYPE,
   OID_IP_FORWARDING,
+  OID_MT_SERIAL_NUMBER,
   OID_LLDP_LOC_PORT_DESC,
   OID_LLDP_REM_CHASSIS_ID,
   OID_LLDP_REM_PORT_ID,
@@ -110,6 +115,30 @@ const MAX_MILLI_TEMP = 150_000;
 const MAX_DIRECT_TEMP = 150;
 const MAX_HDD_TEMP = 100;
 const ARP_TYPE_INVALID = 2;
+const IF_TYPE_ETHERNET = 6;
+const IF_TYPE_IEEE80211 = 71;
+const IF_TYPE_IEEE8023AD_LAG = 161;
+const PHYSICAL_IF_TYPES = new Set([IF_TYPE_ETHERNET, IF_TYPE_IEEE80211, IF_TYPE_IEEE8023AD_LAG]);
+const ENT_CLASS_CHASSIS = 3;
+
+function filterPhysicalMacs(
+  macRows: ReadonlyArray<readonly [string, string]>,
+  ifTypeRows: ReadonlyArray<readonly [string, string]>
+): string[] {
+  const ifTypes = new Map<string, number | null>();
+  for (const [k, raw] of ifTypeRows) {
+    ifTypes.set(k.slice(OID_IF_TYPE.length + 1), parseIntVal(raw));
+  }
+  const macs = new Set<string>();
+  for (const [k, raw] of macRows) {
+    const idx = k.slice(OID_IF_PHYS_ADDR.length + 1);
+    const ifType = ifTypes.get(idx);
+    if (ifType !== undefined && ifType !== null && !PHYSICAL_IF_TYPES.has(ifType)) continue;
+    const m = normalizeMac(raw);
+    if (m && isEligiblePhysicalMac(m)) macs.add(m);
+  }
+  return [...macs].sort();
+}
 const ARP_SUFFIX_PARTS = 5;
 const FDB_STATUS_INVALID = 2;
 const FDB_STATUS_SELF = 4;
@@ -778,23 +807,25 @@ export class SnmpClient {
     router_macs: string[];
     arp: Array<{ if_index: number; ip: string; mac: string }>;
     default_wan_if_indices: number[];
+    serial_number?: string | null;
     fdb: Array<{ mac: string; bridge_port: number; if_index: number; status: number | null }>;
   }> {
     if (!this.v3Dir) throw new Error('SNMPv3 not configured');
     const h = host ?? this.s.routerHost;
     const d = this.v3Dir;
-    const [macRows, arpMacRows, arpTypeRows, routeRows] = await Promise.all([
+    const [macRows, ifTypeRows, arpMacRows, arpTypeRows, routeRows, mtSerial] = await Promise.all([
       this.walk('3', d, h, OID_IF_PHYS_ADDR, true, ['-Ox']),
+      this.safeWalkRows('3', d, h, OID_IF_TYPE),
       this.walk('3', d, h, OID_ARP_PHYS_ADDR, true, ['-Ox']),
       this.walk('3', d, h, OID_ARP_TYPE),
-      this.walk('3', d, h, OID_CIDR_ROUTE_IFINDEX)
+      this.walk('3', d, h, OID_CIDR_ROUTE_IFINDEX),
+      this.safeGetOne('3', d, h, OID_MT_SERIAL_NUMBER)
     ]);
 
-    const routerMacs = new Set<string>();
-    for (const [, raw] of macRows) {
-      const m = normalizeMac(raw);
-      if (m) routerMacs.add(m);
-    }
+    const routerMacs = filterPhysicalMacs(macRows, ifTypeRows);
+    const serialNumber =
+      sanitizeSerialNumber(mtSerial ? unquote(mtSerial) : null) ??
+      (await this.probeChassisSerial('3', d, h));
     const arpTypes = new Map<string, number | null>();
     for (const [k, raw] of arpTypeRows)
       arpTypes.set(k.slice(OID_ARP_TYPE.length + 1), parseIntVal(raw));
@@ -822,11 +853,49 @@ export class SnmpClient {
       fdb = [];
     }
     return {
-      router_macs: [...routerMacs].sort(),
+      router_macs: routerMacs,
       arp,
       default_wan_if_indices: [...defaultWanIf].sort((a, b) => a - b),
+      ...(serialNumber ? { serial_number: serialNumber } : {}),
       fdb
     };
+  }
+
+  private async safeGetOne(
+    version: '3' | '2c',
+    dir: string,
+    host: string,
+    oid: string
+  ): Promise<string | null> {
+    try {
+      return await this.getOne(version, dir, host, oid);
+    } catch {
+      return null;
+    }
+  }
+
+  private async probeChassisSerial(
+    version: '3' | '2c',
+    dir: string,
+    host: string
+  ): Promise<string | null> {
+    const [clsRows, serRows] = await Promise.all([
+      this.safeWalkRows(version, dir, host, OID_ENT_PHYSICAL_CLASS),
+      this.safeWalkRows(version, dir, host, OID_ENT_PHYSICAL_SERIAL)
+    ]);
+    const serialByIdx = new Map<string, string>();
+    for (const [k, raw] of serRows) {
+      const idx = k.slice(OID_ENT_PHYSICAL_SERIAL.length + 1);
+      const val = sanitizeSerialNumber(unquote(raw));
+      if (val) serialByIdx.set(idx, val);
+    }
+    for (const [k, raw] of clsRows) {
+      if (parseIntVal(raw) !== ENT_CLASS_CHASSIS) continue;
+      const idx = k.slice(OID_ENT_PHYSICAL_CLASS.length + 1);
+      const found = serialByIdx.get(idx);
+      if (found) return found;
+    }
+    return null;
   }
 
   public async collectSwitchMetrics(
@@ -996,6 +1065,7 @@ export class SnmpClient {
     version: '3' | '2c' = '2c'
   ): Promise<{
     bridge_mac: string | null;
+    serial_number?: string | null;
     fdb: Array<{ mac: string; bridge_port: number; if_index: number; status: number | null }>;
   }> {
     const d = version === '3' ? this.v3Dir : this.v2Dir;
@@ -1008,8 +1078,15 @@ export class SnmpClient {
     } catch {
       bridgeMac = null;
     }
-    const fdb = await this.collectFdbRows(version, d, h, bulk);
-    return { bridge_mac: bridgeMac, fdb };
+    const [fdb, serialNumber] = await Promise.all([
+      this.collectFdbRows(version, d, h, bulk),
+      this.probeChassisSerial(version, d, h)
+    ]);
+    return {
+      bridge_mac: bridgeMac,
+      ...(serialNumber ? { serial_number: serialNumber } : {}),
+      fdb
+    };
   }
 
   public async collectLldpNeighbors(
@@ -1079,6 +1156,12 @@ export class SnmpClient {
       // Optional
     }
     const sensors = await this.probeSensors('3', d, host);
+    const [ifMacRows, ifTypeRows, hostSerial] = await Promise.all([
+      this.safeWalkRows('3', d, host, OID_IF_PHYS_ADDR, ['-Ox']),
+      this.safeWalkRows('3', d, host, OID_IF_TYPE),
+      this.probeChassisSerial('3', d, host)
+    ]);
+    const hostMacs = filterPhysicalMacs(ifMacRows, ifTypeRows);
     const sdLow = sysDescr.toLowerCase();
     if (sensors.hdd !== null || sdLow.includes('ts-') || sdLow.includes('qnap')) {
       const qVols = await this.probeQnapVolumes(d, host);
@@ -1094,6 +1177,8 @@ export class SnmpClient {
       mem_used_pct: memUsedPct,
       temp_c: sensors.temp_c,
       fan_rpm: sensors.fan_rpm,
+      ...(hostMacs.length > 0 ? { macs: hostMacs } : {}),
+      ...(hostSerial ? { serial_number: hostSerial } : {}),
       ...(sensors.hdd_temp_c !== null ? { hdd_temp_c: sensors.hdd_temp_c } : {}),
       ...(sensors.hdd !== null ? { hdd: sensors.hdd } : {}),
       ...(storage.length && storageUsedPct !== null

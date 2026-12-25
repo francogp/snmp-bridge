@@ -3,6 +3,16 @@
  */
 import { cleanDiskName, fmtGb } from '../shared/diskFormat.ts';
 import type { TopologyNode } from '../shared/types.ts';
+import {
+  buildTechnicalHint,
+  formatCameraStatus,
+  formatDiskStatus,
+  formatDuplex,
+  formatPortStatus,
+  formatSmartStatus,
+  isHealthyDiskStatus,
+  isHealthySmartStatus
+} from './detailLabels.ts';
 import { QUEUE_MAX_DEPTH } from './gauges.ts';
 import { hEl } from './svgDom.ts';
 
@@ -21,16 +31,35 @@ function createDetailTable(headers: readonly string[]): HTMLTableElement {
   return tbl;
 }
 
-function createBadgeCell(badgeClass: string, text: string): HTMLTableCellElement {
+function createBadgeCell(badgeClass: string, text: string, title?: string): HTMLTableCellElement {
   const td = hEl('td');
-  td.appendChild(hEl('span', `sb-badge ${badgeClass}`, text));
+  const badge = hEl('span', `sb-badge ${badgeClass}`, text);
+  if (title) badge.title = title;
+  td.appendChild(badge);
   return td;
+}
+
+function createDiskStatusCell(status: string | null | undefined): HTMLTableCellElement {
+  const statusText = status ? formatDiskStatus(status) : '-';
+  return createBadgeCell(
+    isHealthyDiskStatus(status) ? 'sb-up' : 'sb-err',
+    statusText,
+    buildTechnicalHint(status, statusText)
+  );
+}
+
+function createDiskTempCell(tempC: number | null | undefined): HTMLTableCellElement {
+  return hEl('td', '', tempC !== null && tempC !== undefined ? `${tempC}°C` : '-');
 }
 
 function createSmartCell(smartStatus: string | undefined): HTMLTableCellElement {
   if (!smartStatus) return hEl('td', '', '-');
-  const ok = smartStatus === 'ok' || smartStatus === 'functional';
-  return createBadgeCell(ok ? 'sb-up' : 'sb-err', smartStatus);
+  const label = formatSmartStatus(smartStatus);
+  return createBadgeCell(
+    isHealthySmartStatus(smartStatus) ? 'sb-up' : 'sb-err',
+    label,
+    buildTechnicalHint(smartStatus, label)
+  );
 }
 
 function formatRatePair(rx: number | null | undefined, tx: number | null | undefined): string {
@@ -59,10 +88,8 @@ function appendNvrDrives(
   for (const d of drives) {
     const tr = hEl('tr');
     tr.appendChild(hEl('td', '', d.id));
-    tr.appendChild(createBadgeCell(d.status === 'ok' ? 'sb-up' : 'sb-err', d.status ?? '-'));
-    tr.appendChild(
-      hEl('td', '', d.temp_c !== null && d.temp_c !== undefined ? `${d.temp_c}°C` : '-')
-    );
+    tr.appendChild(createDiskStatusCell(d.status));
+    tr.appendChild(createDiskTempCell(d.temp_c));
     tr.appendChild(hEl('td', '', formatDrivePowerOn(d.power_on_days, d.power_on_hours)));
     tr.appendChild(createSmartCell(d.smart_status));
     const cap =
@@ -82,7 +109,7 @@ function appendNvrCameras(panel: HTMLElement, node: Extract<TopologyNode, { type
     hEl(
       'div',
       'sb-dp-sec',
-      `Camaras (${node.cameras_online ?? 0}/${node.cameras_total ?? cams.length})`
+      `Cámaras (${node.cameras_online ?? 0}/${node.cameras_total ?? cams.length})`
     )
   );
   const tbl = createDetailTable(['Canal', 'Nombre', 'IP', 'Estado']);
@@ -92,7 +119,9 @@ function appendNvrCameras(panel: HTMLElement, node: Extract<TopologyNode, { type
     tr.appendChild(hEl('td', '', c.name ?? '-'));
     tr.appendChild(hEl('td', '', c.ip ?? '-'));
     const cls = c.online ? 'sb-up' : c.dropped ? 'sb-drop' : 'sb-down';
-    tr.appendChild(createBadgeCell(cls, c.online ? 'online' : c.dropped ? 'caida' : 'sin uso'));
+    tr.appendChild(
+      createBadgeCell(cls, formatCameraStatus({ online: c.online, dropped: c.dropped }))
+    );
     tbl.appendChild(tr);
   }
   panel.appendChild(tbl);
@@ -113,15 +142,20 @@ function appendSwitchPorts(
     hEl(
       'div',
       'sb-dp-sec',
-      `Puertos (${node.ports_up ?? 0}/${node.ports_total ?? ports.length} UP)`
+      `Puertos (${node.ports_up ?? 0}/${node.ports_total ?? ports.length} activos)`
     )
   );
   const tbl = createDetailTable(['Puerto', 'Estado', 'Vel.', 'RX/TX Mbps']);
   for (const p of ports) {
     const tr = hEl('tr');
     tr.appendChild(hEl('td', '', p.display ?? p.port));
+    const pLabel = formatPortStatus(p.status, p.is_uplink);
     tr.appendChild(
-      createBadgeCell(p.status === 'up' ? 'sb-up' : 'sb-down', p.is_uplink ? 'uplink' : p.status)
+      createBadgeCell(
+        p.status === 'up' ? 'sb-up' : 'sb-down',
+        pLabel,
+        p.is_uplink ? undefined : buildTechnicalHint(p.status, pLabel)
+      )
     );
     tr.appendChild(hEl('td', '', p.speed_mbps ? `${p.speed_mbps}` : '-'));
     tr.appendChild(hEl('td', '', formatRatePair(p.rx_mbps, p.tx_mbps)));
@@ -141,7 +175,14 @@ function appendRouterInterfaces(
   for (const it of interfaces) {
     const tr = hEl('tr');
     tr.appendChild(hEl('td', '', it.name));
-    tr.appendChild(createBadgeCell(it.status === 'up' ? 'sb-up' : 'sb-down', it.status));
+    const itLabel = formatPortStatus(it.status);
+    tr.appendChild(
+      createBadgeCell(
+        it.status === 'up' ? 'sb-up' : 'sb-down',
+        itLabel,
+        buildTechnicalHint(it.status, itLabel)
+      )
+    );
     tr.appendChild(hEl('td', '', formatRatePair(it.rx_mbps, it.tx_mbps)));
     tbl.appendChild(tr);
   }
@@ -156,8 +197,8 @@ function appendRouterQueues(
 ): void {
   const queues = node.queues;
   if (!queues?.length) return;
-  panel.appendChild(hEl('div', 'sb-dp-sec', 'Queues'));
-  const tbl = createDetailTable(['Queue', 'RX/TX Mbps', 'Paquetes (IN/OUT)', 'En cola (IN/OUT)']);
+  panel.appendChild(hEl('div', 'sb-dp-sec', 'Colas'));
+  const tbl = createDetailTable(['Cola', 'RX/TX Mbps', 'Paquetes (IN/OUT)', 'En cola (IN/OUT)']);
   for (const q of queues) {
     const tr = hEl('tr', q.disabled || q.invalid ? 'sb-queue-inactive' : '');
     const depth = Math.max(0, Math.min(QUEUE_MAX_DEPTH, q.depth ?? 0));
@@ -180,7 +221,7 @@ function appendApPorts(panel: HTMLElement, node: Extract<TopologyNode, { type: '
   const ports = node.details?.ports;
   if (!ports?.length) return;
   panel.appendChild(hEl('div', 'sb-dp-sec', 'Puertos Ethernet'));
-  const tbl = createDetailTable(['Puerto', 'Estado', 'Vel.', 'Duplex']);
+  const tbl = createDetailTable(['Puerto', 'Estado', 'Vel.', 'Dúplex']);
   for (const p of ports) {
     const tr = hEl('tr');
     tr.appendChild(hEl('td', '', p.port));
@@ -190,9 +231,14 @@ function appendApPorts(panel: HTMLElement, node: Extract<TopologyNode, { type: '
       p.speed_mbps !== undefined &&
       p.speed_mbps < SLOW_PORT_MBPS;
     const cls = p.status === 'up' ? (isSlow ? 'sb-drop' : 'sb-up') : 'sb-down';
-    tr.appendChild(createBadgeCell(cls, p.status));
+    const pLabel = formatPortStatus(p.status);
+    tr.appendChild(createBadgeCell(cls, pLabel, buildTechnicalHint(p.status, pLabel)));
     tr.appendChild(hEl('td', '', p.speed_mbps ? `${p.speed_mbps}M` : '-'));
-    tr.appendChild(hEl('td', '', p.duplex ?? '-'));
+    const duplexText = p.duplex ? formatDuplex(p.duplex) : '-';
+    const duplexTd = hEl('td', '', duplexText);
+    const duplexHint = buildTechnicalHint(p.duplex, duplexText);
+    if (duplexHint) duplexTd.title = duplexHint;
+    tr.appendChild(duplexTd);
     tbl.appendChild(tr);
   }
   panel.appendChild(tbl);
@@ -210,10 +256,8 @@ function appendHddSection(panel: HTMLElement, node: TopologyNode): void {
     tr.appendChild(
       hEl('td', '', mdl.length > MODEL_MAX_LEN ? `${mdl.slice(0, MODEL_MAX_LEN - 1)}…` : mdl)
     );
-    tr.appendChild(
-      hEl('td', '', d.temp_c !== null && d.temp_c !== undefined ? `${d.temp_c}°C` : '-')
-    );
-    tr.appendChild(createBadgeCell(d.status === 'ok' ? 'sb-up' : 'sb-err', d.status ?? '-'));
+    tr.appendChild(createDiskTempCell(d.temp_c));
+    tr.appendChild(createDiskStatusCell(d.status));
     tr.appendChild(createSmartCell(d.smart_status));
     tbl.appendChild(tr);
   }

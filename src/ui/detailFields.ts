@@ -16,6 +16,7 @@ export interface NodeField {
   readonly k: string;
   readonly v: string;
   readonly critical: boolean;
+  readonly rawHint?: string;
 }
 
 export function buildNodeFields(
@@ -24,9 +25,9 @@ export function buildNodeFields(
   thresholdsConfig?: ThresholdsConfig
 ): NodeField[] {
   const fields: NodeField[] = [];
-  const push: FieldPusher = (k, v, critical = false) => {
+  const push: FieldPusher = (k, v, critical = false, rawHint) => {
     if (v === undefined || v === null || v === '') return;
-    fields.push({ k, v: String(v), critical });
+    fields.push({ k, v: String(v), critical, ...(rawHint ? { rawHint } : {}) });
   };
   pushIdentityFields(node, push);
   pushVirtualizationFields(node, linkInfo, push);

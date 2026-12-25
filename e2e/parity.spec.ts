@@ -288,7 +288,16 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         await expect(tsPage.locator('#app')).toHaveAttribute('data-refresh-seconds', REFRESH_SEC);
       }
 
-      // 1. Header controls & button labels parity
+      // 1. Header controls & button labels parity (normalize diacritics for Topología / Histórico 24h)
+      const stripDiacritics = (text: string): string =>
+        text
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+      const mainHeaderText = stripDiacritics(
+        (await mainPage.locator('header').textContent()) ?? ''
+      );
+      const tsHeaderText = stripDiacritics((await tsPage.locator('header').textContent()) ?? '');
       for (const label of [
         'Refrescar',
         'Centrar todo',
@@ -296,8 +305,8 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         'Historico 24h',
         'Expandir hosts'
       ]) {
-        await expect(mainPage.locator('header')).toContainText(label);
-        await expect(tsPage.locator('header')).toContainText(label);
+        expect(mainHeaderText).toContain(stripDiacritics(label));
+        expect(tsHeaderText).toContain(stripDiacritics(label));
       }
 
       // 2. Legend item count and exact text parity

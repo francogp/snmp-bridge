@@ -15,11 +15,13 @@ QA and repository maintainers verifying visual, behavioral, and HTTP API parity 
 ## Key Files
 
 - [fixtureServer.ts](fixtureServer.ts) — Shared in-process HTTP fixture server serving built UI assets and mock topology JSON for E2E specs.
+- [identity-and-conflicts.spec.ts](identity-and-conflicts.spec.ts) — Playwright E2E suite verifying multi-IP grouped cards, IP conflict critical alert ordering after intruders, and secondary MAC link/unlink controls.
 - [intruder.spec.ts](intruder.spec.ts) — Playwright E2E suite verifying trust pill Option C, Animation 1C intruder halo, intruder filter chip, disabled ignored radio when unsaved, and router un-save confirmation dialog.
 - [mobile.spec.ts](mobile.spec.ts) — Playwright mobile/tablet E2E suite verifying collapsible legend, touch pan, pinch-to-zoom, and tap-to-open detail drawer.
 - [parity.spec.ts](parity.spec.ts) — Playwright parity suite comparing `main` and `migracion` UI controls, SVG graph, detail panels, history charts, prefs persistence, refresh endpoint, and API contracts.
 - [search.spec.ts](search.spec.ts) — Playwright E2E suite verifying search bar placement, match highlighting, prev/next navigation preserving zoom, and auto-expanding collapsed ARP sections.
 - [settings.spec.ts](settings.spec.ts) — Playwright E2E suite verifying the gear-tab settings panel, per-`DeviceKind` temperature override persistence across reload, and renamed `Clasificación del equipo` detail label.
+- [wol-and-anchoring.spec.ts](wol-and-anchoring.spec.ts) — Playwright E2E suite verifying Option F welded bottom tabs and native `<dialog>` Wake-on-LAN confirmation flow.
 
 ## Work Guidance
 

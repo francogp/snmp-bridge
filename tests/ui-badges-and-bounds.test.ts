@@ -49,7 +49,7 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
       cpu_pct: 95
     };
     const svg = renderStandaloneNodeCardSvg(node);
-    const rect = svg.querySelector('.sb-alert-badge rect:not(.sb-intruder-halo)');
+    const rect = svg.querySelector('.sb-alert-badge rect:not(.sb-crit-halo):not(.sb-warn-halo)');
     expect(rect).not.toBeNull();
     expect(rect?.getAttribute('fill')).toBe('#18181b');
     expect(rect?.getAttribute('stroke')).toBe('#ef4444');
@@ -230,5 +230,33 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
     confirmBtn?.click();
     await Promise.resolve();
     expect(onDelete).toHaveBeenCalledWith('host:old');
+  });
+
+  it('distinguishes saved vs pending-cleanup tooltip text on offline_retained ghost badges', () => {
+    const savedNode: TopologyNode = {
+      id: 'dev:60:E9:AA:54:15:AF',
+      name: 'Adriana-Note',
+      type: 'host',
+      ip: '192.168.88.27',
+      status: 'down',
+      source: 'offline_retained',
+      saved: true,
+      alert_mode: 'normal'
+    };
+    const unsavedNode: TopologyNode = {
+      ...savedNode,
+      id: 'dev:00:45:E2:D2:64:57',
+      saved: false
+    };
+
+    const savedSvg = renderStandaloneNodeCardSvg(savedNode);
+    expect(savedSvg.querySelector('.sb-ghost-badge title')?.textContent).toBe(
+      'Desconectado (equipo guardado)'
+    );
+
+    const unsavedSvg = renderStandaloneNodeCardSvg(unsavedNode);
+    expect(unsavedSvg.querySelector('.sb-ghost-badge title')?.textContent).toBe(
+      'Pendiente de limpieza (fuera de ARP)'
+    );
   });
 });

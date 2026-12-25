@@ -17,7 +17,11 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 
 ## Key Files
 
+- [db-migration-v4.test.ts](db-migration-v4.test.ts) — SQLite `v3 → v4 → v5` migration, `node_identities`, and snapshot v2 compatibility tests.
+- [device-identity.test.ts](device-identity.test.ts) — Canonical `dev:<MAC>` identity, serial sanitization, and multi-IP pair consolidation tests.
+- [ip-conflicts.test.ts](ip-conflicts.test.ts) — Active ARP clash, flip-flop, and scoped DHCP conflict detection tests.
 - [node-trust-model.test.ts](node-trust-model.test.ts) — Unit/integration tests for schema v2 reset, CHECK constraints, shared intruder BFS, HTTP 400/404 contracts, offline pruning/countdown reset, anti-cascade bypass, `deletedDuringPoll`, UI alerts/badges, and router un-save dialog.
+- [port-anchors.test.ts](port-anchors.test.ts) — SQLite `v4 → v5` `port_anchors` migration, pruning, auto-anchoring, AP exclusion, `wifiData.stale` freeze, and hypervisor retention tests.
 - [server-clients.test.ts](server-clients.test.ts) — Unit tests for DHCP, NVR, and Windows exporter client parsers.
 - [server-collectors-mock.test.ts](server-collectors-mock.test.ts) — Mock HTTP integration tests for DHCP, NVR Digest, TP-Link RSA/AES, and main HTTP routes.
 - [server-core.test.ts](server-core.test.ts) — Unit tests for server config loading, CIDR checks, and SQLite DB operations.
@@ -35,9 +39,12 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [topology-pbt.test.ts](topology-pbt.test.ts) — Layer 2 `fast-check` property-based tests validating structural invariants (I1-I5).
 - [topology-stateful.test.ts](topology-stateful.test.ts) — Layer 3 `fast-check` stateful model-based tests (`fc.commands` / `fc.modelRun`) for offline retention, anti-cascade, cleanup, and restart.
 - [ui-history-and-render.test.ts](ui-history-and-render.test.ts) — JSDOM tests for history charts, status bar, tooltip, pills, and detail tables.
+- [ui-detail-labels.test.ts](ui-detail-labels.test.ts) — Unit tests covering all Spanish label formatters, composite `node.source` tokens, firmware fallbacks, and technical hints.
 - [ui-layout-pbt.test.ts](ui-layout-pbt.test.ts) — Layer 4b `fast-check` geometric invariants (G1-G3) on `computeLayout()` and `buildLinkPath()`.
 - [ui-plugin-interactions.test.ts](ui-plugin-interactions.test.ts) — JSDOM tests for widget pan/zoom, tab switching, refresh cooldown, prefs toggle, and `index.ts` bootstrap.
 - [ui-topology.test.ts](ui-topology.test.ts) — JSDOM tests for topology layout, gauges, detail panel, and renderer.
+- [wol-modal.test.ts](wol-modal.test.ts) — JSDOM tests for Option F `.sb-anchor-tab`, detail panel WoL slot ordering, and native `<dialog>` confirmation modal.
+- [wol.test.ts](wol.test.ts) — Unit and HTTP integration tests for `shared/wol`, `wolClient`, CSRF gates, rate limits, and `POST/PUT /topology/node-wol`.
 - [helpers/topologyArbitraries.ts](helpers/topologyArbitraries.ts) — Shared `fast-check` graph generators (`treeGraphArb`, `dagGraphArb`, `cyclicGraphArb`) and `PBT_RUNS` / `PBT_SEED` config resolver.
 - [helpers/topologyInvariants.ts](helpers/topologyInvariants.ts) — Shared pure invariant validators for topology graphs and payload uniqueness.
 

@@ -544,7 +544,8 @@ describe('server/main all endpoints', () => {
             updated_at: 200,
             saved: true,
             alert_mode: 'critical',
-            detect_intruders: false
+            detect_intruders: false,
+            wol_enabled: false
           }
         ]
       ]),
@@ -1052,7 +1053,8 @@ describe('server/topologyBuilder regressions', () => {
             updated_at: 200,
             saved: true,
             alert_mode: 'critical' as const,
-            detect_intruders: false
+            detect_intruders: false,
+            wol_enabled: false
           }
         ]
       ])
@@ -1108,7 +1110,8 @@ describe('server/topologyBuilder regressions', () => {
             updated_at: 200,
             saved: false,
             alert_mode: 'normal' as const,
-            detect_intruders: false
+            detect_intruders: false,
+            wol_enabled: false
           }
         ]
       ])

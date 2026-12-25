@@ -9,13 +9,16 @@ import {
   type TopologyLink,
   type TopologyNode
 } from '../shared/types.ts';
-import type { DbNodeOverride, DbOfflineNode } from './db.ts';
+import type { DbNodeOverride, DbOfflineNode, DbPortAnchor } from './db.ts';
+import type { ManagedDevice } from './pollerUtils.ts';
 
 const SECONDS_PER_HOUR = 3600;
 const MS_PER_SECOND = 1000;
 
 export interface RetainedNodesInput {
   readonly settings: { readonly offlineRetentionHours: number };
+  readonly devices?: ReadonlyMap<string, ManagedDevice>;
+  readonly portAnchors?: ReadonlyMap<string, DbPortAnchor>;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
   readonly lastKnownNodes?: ReadonlyMap<string, TopologyNode>;
   readonly lastKnownLinks?: ReadonlyMap<string, TopologyLink>;
@@ -73,6 +76,7 @@ function buildRetainedOfflineEntry(
     ...(ov?.icon_kind && isDeviceKind(ov.icon_kind) ? { icon_kind: ov.icon_kind } : {}),
     saved,
     alert_mode: alertMode,
+    ...(ov?.wol_enabled === true ? { wol_enabled: true } : {}),
     status: 'down' as const,
     source: alertMode === 'critical' ? 'critical_retained' : 'offline_retained'
   };
@@ -106,11 +110,40 @@ function resolveRetainedOfflineNode(
   return node ? { node, mac: offMac } : null;
 }
 
+function resolveRetainedPortLabel(
+  off: DbOfflineNode,
+  portAnchors: ReadonlyMap<string, DbPortAnchor> | undefined,
+  devices: ReadonlyMap<string, ManagedDevice> | undefined
+): string | undefined {
+  const MAX_STALE_MISSES = 3;
+  const normMac = normalizeMac(off.mac);
+  const anchor = normMac ? portAnchors?.get(normMac) : undefined;
+  if (anchor && devices) {
+    const sw = devices.get(anchor.switch_id);
+    if (sw && sw.last_ok_ts !== null && sw.miss_count < MAX_STALE_MISSES) {
+      if (sw.role === 'router') {
+        const iface = sw.metrics?.interfaces?.find((it) => it.if_index === anchor.if_index);
+        if (iface?.name) return iface.name;
+      } else {
+        const port = sw.metrics?.ports?.find((p) => p.if_index === anchor.if_index);
+        if (port?.display) return port.display;
+      }
+    }
+    if (anchor.port_label?.trim()) return anchor.port_label.trim();
+  }
+  const rawLabel = off.parent_label?.trim();
+  const validBand =
+    isWifiBand(off.last_band) && off.last_band !== 'unknown' ? off.last_band : undefined;
+  return rawLabel && !WIRED_ZERO_DBM_RE.test(rawLabel) ? rawLabel : validBand;
+}
+
 function appendRetainedOfflineLink(
   off: DbOfflineNode,
   seen: ReadonlySet<string>,
   fallbackParentId: string | undefined,
-  links: TopologyLink[]
+  links: TopologyLink[],
+  portAnchors?: ReadonlyMap<string, DbPortAnchor>,
+  devices?: ReadonlyMap<string, ManagedDevice>
 ): void {
   const nodeId = off.node_id;
   const hasRealParent = Boolean(
@@ -118,10 +151,7 @@ function appendRetainedOfflineLink(
   );
   const parentId = hasRealParent ? off.parent_id : fallbackParentId;
   if (!parentId || parentId === nodeId) return;
-  const rawLabel = off.parent_label?.trim();
-  const validBand =
-    isWifiBand(off.last_band) && off.last_band !== 'unknown' ? off.last_band : undefined;
-  const resolvedLabel = rawLabel && !WIRED_ZERO_DBM_RE.test(rawLabel) ? rawLabel : validBand;
+  const resolvedLabel = resolveRetainedPortLabel(off, portAnchors, devices);
   const linkLabel = hasRealParent ? resolvedLabel : undefined;
   links.push({
     source: parentId,
@@ -167,6 +197,6 @@ export function appendRetainedOfflineNodes(
 
   // Pass 2: resolve parent links against the full seen set; stamp synthetic on fallback edges.
   for (const off of added) {
-    appendRetainedOfflineLink(off, seen, fallbackParentId, links);
+    appendRetainedOfflineLink(off, seen, fallbackParentId, links, input.portAnchors, input.devices);
   }
 }

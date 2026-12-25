@@ -1,0 +1,252 @@
+/**
+ * Pure, DOM-free Spanish presentation label formatters for topology domain values.
+ * Keeps backend, API, and SQLite domain identifiers strictly untouched.
+ */
+import type { SettingSource } from '../shared/thresholds.ts';
+import type {
+  AnchoredPortInfo,
+  HubKind,
+  IpConflictInfo,
+  IpConflictReason,
+  MloStatus,
+  NodeStatus,
+  WifiBand,
+  WolUiState
+} from '../shared/types.ts';
+
+const NODE_STATUS_LABELS: Readonly<Record<NodeStatus, string>> = {
+  up: 'En línea',
+  down: 'Desconectado',
+  stale: 'Sin respuesta reciente',
+  arp: 'En caché ARP (sin confirmar)'
+};
+
+const WIFI_BAND_LABELS: Readonly<Record<WifiBand, string>> = {
+  '2.4G': 'Wi-Fi 2,4 GHz',
+  '5G': 'Wi-Fi 5 GHz',
+  '6G': 'Wi-Fi 6 GHz',
+  wired: 'Cableado',
+  backhaul: 'Backhaul Mesh',
+  unknown: 'Desconocida'
+};
+
+const PORT_STATUS_LABELS: Readonly<Record<AnchoredPortInfo['port_status'], string>> = {
+  up: 'Activo',
+  down: 'Caído',
+  unknown: 'Desconocido'
+};
+
+const IP_CONFLICT_REASON_LABELS: Readonly<Record<IpConflictReason, string>> = {
+  active_arp_clash: 'Colisión ARP',
+  arp_flip_flop: 'Alternancia ARP',
+  dhcp_conflict: 'Conflicto DHCP'
+};
+
+const SETTING_SOURCE_LABELS: Readonly<Record<SettingSource, string>> = {
+  db: 'UI / DB',
+  env: '.env',
+  default: 'Predeterminado'
+};
+
+const HUB_KIND_LABELS: Readonly<Record<HubKind, string>> = {
+  virtual_host: 'Hipervisor / VMs',
+  multi_nic: 'Multi-interfaz',
+  hub: 'No administrable',
+  pending: 'Escaneando…'
+};
+
+const WOL_UI_STATE_LABELS: Readonly<Record<WolUiState, string>> = {
+  idle: 'Listo',
+  sending: 'Enviando paquete mágico…',
+  waking: 'Despertando equipo…',
+  online: 'En línea',
+  timeout: 'Sin respuesta (tiempo agotado)',
+  error: 'Error al enviar Wake-on-LAN'
+};
+
+const SOURCE_EXACT_LABELS: ReadonlyMap<string, string> = new Map([
+  ['offline_retained', 'Retenido (desconectado)'],
+  ['critical_retained', 'Retenido (crítico desconectado)'],
+  ['arp_fallback', 'Solo caché ARP'],
+  ['arp', 'Caché ARP'],
+  ['fdb', 'Tabla de puertos (switch)'],
+  ['fdb+arp', 'Tabla de puertos + ARP'],
+  ['fdb+arp+snmpv3', 'Tabla de puertos + ARP + SNMPv3'],
+  ['fdb+arp+win_exporter', 'Tabla de puertos + ARP + Windows Exporter'],
+  ['arp+snmpv3', 'Caché ARP + SNMPv3'],
+  ['arp+win_exporter', 'Caché ARP + Windows Exporter'],
+  ['anchored_wol', 'Puerto anclado (Wake-on-LAN)'],
+  ['anchored+arp', 'Puerto anclado + ARP'],
+  ['anchored+snmpv3', 'Puerto anclado + SNMPv3'],
+  ['anchored+win_exporter', 'Puerto anclado + Windows Exporter'],
+  ['wifi+win_exporter', 'Wi-Fi + Windows Exporter'],
+  ['wifi+snmpv3', 'Wi-Fi + SNMPv3']
+]);
+
+const SOURCE_TOKEN_LABELS: ReadonlyMap<string, string> = new Map([
+  ['fdb', 'Tabla de puertos'],
+  ['arp', 'ARP'],
+  ['snmpv2c', 'SNMPv2c'],
+  ['snmpv3', 'SNMPv3'],
+  ['win_exporter', 'Windows Exporter'],
+  ['anchored', 'Puerto anclado'],
+  ['wifi', 'Wi-Fi'],
+  ['wol', 'Wake-on-LAN']
+]);
+
+const SYNTHETIC_LINK_LABELS: ReadonlyMap<string, string> = new Map([
+  ['win_exporter', 'Windows Exporter'],
+  ['wired', 'Cableado'],
+  ['unknown', 'Desconocido']
+]);
+
+const DISK_STATUS_LABELS: ReadonlyMap<string, string> = new Map([
+  ['ok', 'Saludable'],
+  ['good', 'Saludable'],
+  ['normal', 'Saludable'],
+  ['ready', 'Saludable'],
+  ['degraded', 'Degradado'],
+  ['warning', 'Advertencia'],
+  ['abnormal', 'Advertencia'],
+  ['error', 'Con fallas'],
+  ['failed', 'Con fallas'],
+  ['fail', 'Con fallas'],
+  ['fault', 'Con fallas'],
+  ['bad', 'Con fallas'],
+  ['uninitialized', 'Sin inicializar'],
+  ['formatting', 'Formateando'],
+  ['sleeping', 'En reposo'],
+  ['standby', 'En reposo'],
+  ['notexist', 'No detectado'],
+  ['missing', 'No detectado'],
+  ['unknown', 'Desconocido']
+]);
+
+const SMART_STATUS_LABELS: ReadonlyMap<string, string> = new Map([
+  ...DISK_STATUS_LABELS,
+  ['pass', 'Saludable'],
+  ['functional', 'Saludable']
+]);
+
+const HEALTHY_LABEL = 'Saludable';
+
+const DUPLEX_LABELS: ReadonlyMap<string, string> = new Map([
+  ['full', 'Completo'],
+  ['half', 'Medio'],
+  ['auto', 'Automático'],
+  ['unknown', 'Desconocido']
+]);
+
+export function humanizeFallback(raw: string): string {
+  const cleaned = raw.trim().replaceAll('_', ' ');
+  if (!cleaned) return '';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function buildTechnicalHint(
+  raw: string | null | undefined,
+  display: string
+): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.toLowerCase() !== display.trim().toLowerCase()
+    ? `Valor técnico: ${trimmed}`
+    : undefined;
+}
+
+export function formatNodeStatus(status: NodeStatus): string {
+  return NODE_STATUS_LABELS[status];
+}
+
+export function formatNodeSource(source: string): string {
+  const key = source.trim().toLowerCase();
+  const exact = SOURCE_EXACT_LABELS.get(key);
+  if (exact) return exact;
+  if (key.includes('+')) {
+    return key
+      .split('+')
+      .map((tok) => {
+        const clean = tok.trim();
+        return SOURCE_TOKEN_LABELS.get(clean) ?? humanizeFallback(clean);
+      })
+      .join(' + ');
+  }
+  return SOURCE_TOKEN_LABELS.get(key) ?? humanizeFallback(source);
+}
+
+export function formatSyntheticLinkLabel(label: string): string {
+  const key = label.trim().toLowerCase();
+  return SYNTHETIC_LINK_LABELS.get(key) ?? label;
+}
+
+export function formatWifiBand(band: WifiBand): string {
+  return WIFI_BAND_LABELS[band];
+}
+
+export function isHealthyDiskStatus(status: string | null | undefined): boolean {
+  return status ? DISK_STATUS_LABELS.get(status.trim().toLowerCase()) === HEALTHY_LABEL : false;
+}
+
+export function isHealthySmartStatus(status: string | null | undefined): boolean {
+  return status ? SMART_STATUS_LABELS.get(status.trim().toLowerCase()) === HEALTHY_LABEL : false;
+}
+
+export function formatDiskStatus(status: string): string {
+  const key = status.trim().toLowerCase();
+  return DISK_STATUS_LABELS.get(key) ?? humanizeFallback(status);
+}
+
+export function formatSmartStatus(status: string): string {
+  const key = status.trim().toLowerCase();
+  return SMART_STATUS_LABELS.get(key) ?? humanizeFallback(status);
+}
+
+export function formatPortStatus(status: string, isUplink?: boolean): string {
+  if (isUplink === true) return 'Uplink';
+  const key = status.trim().toLowerCase();
+  if (key === 'up' || key === 'down' || key === 'unknown') {
+    return PORT_STATUS_LABELS[key];
+  }
+  return humanizeFallback(status);
+}
+
+export function formatDuplex(duplex: string): string {
+  const key = duplex.trim().toLowerCase();
+  return DUPLEX_LABELS.get(key) ?? humanizeFallback(duplex);
+}
+
+export function formatCameraStatus(opts: { online: boolean; dropped?: boolean }): string {
+  if (opts.online) return 'En línea';
+  if (opts.dropped) return 'Caída';
+  return 'Sin uso';
+}
+
+export function formatMloStatus(mlo: MloStatus): string {
+  return `2,4 GHz ${mlo.mlo_2g ? 'Activo' : 'Inactivo'} · 5 GHz ${mlo.mlo_5g ? 'Activo' : 'Inactivo'}`;
+}
+
+export function formatReallocatedSectors(count: number): string {
+  return count === 1 ? '1 sector reasignado' : `${String(count)} sectores reasignados`;
+}
+
+export function formatIpConflictReason(reason: IpConflictReason): string {
+  return IP_CONFLICT_REASON_LABELS[reason];
+}
+
+export function formatIpConflictText(conflict: IpConflictInfo): string {
+  const peer = conflict.peer_name ? ` vs ${conflict.peer_name}` : '';
+  const mac = conflict.peer_mac ? ` (${conflict.peer_mac})` : '';
+  return `${conflict.ip}${peer}${mac} [${formatIpConflictReason(conflict.reason)}]`;
+}
+
+export function formatSettingSource(source: SettingSource): string {
+  return SETTING_SOURCE_LABELS[source];
+}
+
+export function formatHubKind(kind: HubKind): string {
+  return HUB_KIND_LABELS[kind];
+}
+
+export function formatWolUiState(state: WolUiState): string {
+  return WOL_UI_STATE_LABELS[state];
+}

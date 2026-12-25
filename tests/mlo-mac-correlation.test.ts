@@ -247,7 +247,7 @@ describe('UI hygiene for wired 0dBm and linked_macs detail field', () => {
       client
     );
     expect(labelLayer.textContent ?? '').not.toContain('0dBm');
-    expect(labelLayer.textContent ?? '').toContain('wired');
+    expect(labelLayer.textContent ?? '').toContain('Cableado');
   });
 
   it('shows linked_macs, last_seen_ts, and delete_at_ts in buildNodeFields', () => {
@@ -263,7 +263,7 @@ describe('UI hygiene for wired 0dBm and linked_macs detail field', () => {
       status: 'up'
     };
     const fields = buildNodeFields(node);
-    expect(fields.find((f) => f.k === 'MACs vinculadas (MLO)')?.v).toBe('0A:B3:39:19:27:09');
+    expect(fields.find((f) => f.k === 'MACs vinculadas')?.v).toBe('0A:B3:39:19:27:09');
     expect(fields.find((f) => f.k === 'Última vez visto')?.v).toBeTruthy();
     expect(fields.find((f) => f.k === 'Eliminación programada')?.v).toBeTruthy();
   });

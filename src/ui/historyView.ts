@@ -51,23 +51,23 @@ const MAX_TOOLTIP_SPARKLINES = 2;
 const PORT_TITLE_RE = /^(.+?)\s*\((.+)\)$/;
 
 const TEMP_SERIES: readonly ChartSeries[] = [
-  { key: 'temp_c_avg', label: 'Temp avg', color: '#f97316' },
-  { key: 'temp_c_max', label: 'Temp max', color: '#ef4444' }
+  { key: 'temp_c_avg', label: 'Temp prom.', color: '#f97316' },
+  { key: 'temp_c_max', label: 'Temp máx.', color: '#ef4444' }
 ];
 
 const WAN_SERIES: readonly ChartSeries[] = [
-  { key: 'rx_mbps_avg', label: 'RX avg', color: '#22c55e' },
-  { key: 'tx_mbps_avg', label: 'TX avg', color: '#a855f7' }
+  { key: 'rx_mbps_avg', label: 'RX prom.', color: '#22c55e' },
+  { key: 'tx_mbps_avg', label: 'TX prom.', color: '#a855f7' }
 ];
 
 const SWITCH_PORT_SERIES: readonly ChartSeries[] = [
-  { key: 'rx_mbps_avg', label: 'RX avg', color: '#22c55e' },
-  { key: 'tx_mbps_avg', label: 'TX avg', color: '#06b6d4' }
+  { key: 'rx_mbps_avg', label: 'RX prom.', color: '#22c55e' },
+  { key: 'tx_mbps_avg', label: 'TX prom.', color: '#06b6d4' }
 ];
 
 const ROUTER_CPU_SERIES: readonly ChartSeries[] = [
-  { key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' },
-  { key: 'cpu_pct_max', label: 'CPU max', color: '#f59e0b' }
+  { key: 'cpu_pct_avg', label: 'CPU prom.', color: '#3b82f6' },
+  { key: 'cpu_pct_max', label: 'CPU máx.', color: '#f59e0b' }
 ];
 
 export function splitPortChartTitle(portName: string): ChartTitle {
@@ -207,9 +207,9 @@ function pushDeviceHistorySpecs(
     const hasCpu = pts.some((p) => p.cpu_pct_avg !== null && p.cpu_pct_avg !== undefined);
     const hasMem = pts.some((p) => p.mem_used_pct_avg !== null && p.mem_used_pct_avg !== undefined);
     const series: ChartSeries[] = [];
-    if (hasCpu) series.push({ key: 'cpu_pct_avg', label: 'CPU avg', color: '#3b82f6' });
-    if (hasCpu) series.push({ key: 'cpu_pct_max', label: 'CPU max', color: '#a855f7' });
-    if (hasMem) series.push({ key: 'mem_used_pct_avg', label: 'RAM avg', color: '#f59e0b' });
+    if (hasCpu) series.push({ key: 'cpu_pct_avg', label: 'CPU prom.', color: '#3b82f6' });
+    if (hasCpu) series.push({ key: 'cpu_pct_max', label: 'CPU máx.', color: '#a855f7' });
+    if (hasMem) series.push({ key: 'mem_used_pct_avg', label: 'RAM prom.', color: '#f59e0b' });
     if (series.length) {
       specs.push({
         rawKey: name,
@@ -337,7 +337,7 @@ function renderChartCard(spec: ChartSpec): HTMLElement {
           'font-size': CHART_EMPTY_FONT,
           'text-anchor': 'middle'
         },
-        'Sin datos todavia'
+        'Sin datos todavía'
       )
     );
     card.appendChild(svg);
@@ -349,7 +349,7 @@ function renderChartCard(spec: ChartSpec): HTMLElement {
     svgEl(
       'text',
       { x: CHART_LABEL_X, y: CHART_LABEL_Y, fill: '#71717a', 'font-size': CHART_LABEL_FONT },
-      `max ${maxVal.toFixed(1)} ${spec.unit}`
+      `máx. ${maxVal.toFixed(1)} ${spec.unit}`
     )
   );
   for (const s of spec.series) {
@@ -387,7 +387,7 @@ function renderSparklineCard(spec: ChartSpec): HTMLElement {
   const titleEl = hEl('strong', 'sb-tooltip-sparkline-title');
   titleEl.textContent = spec.title.subtitle ?? spec.title.primary;
   const maxEl = hEl('span', 'sb-tooltip-sparkline-max');
-  maxEl.textContent = `max ${maxVal.toFixed(1)} ${spec.unit}`;
+  maxEl.textContent = `máx. ${maxVal.toFixed(1)} ${spec.unit}`;
   head.append(titleEl, maxEl);
 
   const svg = svgEl('svg', {
@@ -555,7 +555,7 @@ export function renderNodeHistorySparklines(
   }
   if (hiddenCount > 0) {
     wrap.appendChild(
-      hEl('div', 'sb-tooltip-sparkline-more', `+${String(hiddenCount)} más (click para ver todas)`)
+      hEl('div', 'sb-tooltip-sparkline-more', `+${String(hiddenCount)} más (clic para ver todas)`)
     );
   }
   container.appendChild(wrap);

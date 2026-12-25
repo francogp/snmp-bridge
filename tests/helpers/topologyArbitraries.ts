@@ -141,6 +141,7 @@ export function makeDbOverride(
     saved: false,
     alert_mode: 'normal',
     detect_intruders: false,
+    wol_enabled: false,
     notes: null,
     updated_at: 1_700_000_000,
     ...overrides

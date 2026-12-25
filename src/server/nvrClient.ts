@@ -3,6 +3,8 @@
  */
 import { XMLParser } from 'fast-xml-parser';
 
+import { sanitizeSerialNumber } from '../shared/deviceIdentity.ts';
+import { normalizeMac } from '../shared/mac.ts';
 import type { Settings } from './config.ts';
 import { DigestHttpSession } from './httpClient.ts';
 
@@ -40,6 +42,8 @@ export interface NvrDeviceInfo {
   readonly device_name: string | null;
   readonly model: string | null;
   readonly firmware_version: string | null;
+  readonly serial_number?: string | null;
+  readonly mac?: string | null;
 }
 
 export interface NvrSystemStatus {
@@ -127,10 +131,15 @@ function parseXmlDoc(xmlText: string): unknown {
 
 export function parseDeviceInfo(xmlText: string): NvrDeviceInfo {
   const doc = parseXmlDoc(xmlText);
+  const rawSerial = textAt(doc, 'DeviceInfo', 'serialNumber') ?? textAt(doc, 'serialNumber');
+  const rawMac = textAt(doc, 'DeviceInfo', 'macAddress') ?? textAt(doc, 'macAddress');
   return {
     device_name: textAt(doc, 'DeviceInfo', 'deviceName') ?? textAt(doc, 'deviceName'),
     model: textAt(doc, 'DeviceInfo', 'model') ?? textAt(doc, 'model'),
-    firmware_version: textAt(doc, 'DeviceInfo', 'firmwareVersion') ?? textAt(doc, 'firmwareVersion')
+    firmware_version:
+      textAt(doc, 'DeviceInfo', 'firmwareVersion') ?? textAt(doc, 'firmwareVersion'),
+    serial_number: sanitizeSerialNumber(rawSerial),
+    mac: normalizeMac(rawMac)
   };
 }
 

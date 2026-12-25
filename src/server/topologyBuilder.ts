@@ -3,10 +3,17 @@
  */
 import { createHash } from 'node:crypto';
 
+import { buildIpMacPairs } from '../shared/deviceIdentity.ts';
 import { resolveNearestRouterIntruders } from '../shared/intruder.ts';
+import {
+  type DhcpConflictEntry,
+  type IpMacObservation,
+  detectIpConflicts
+} from '../shared/ipConflicts.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import {
   type DiscoveryProgress,
+  type IpMacPair,
   isRetainedState,
   type MeshAp,
   type MeshClient,
@@ -15,7 +22,7 @@ import {
   type TopologyPayload
 } from '../shared/types.ts';
 import type { Settings } from './config.ts';
-import type { DbNodeOverride, DbOfflineNode } from './db.ts';
+import type { DbNodeIdentity, DbNodeOverride, DbOfflineNode, DbPortAnchor } from './db.ts';
 import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import { collapseLaaFdbDuplicates, seedExplicitLinkedMacs } from './mloCorrelation.ts';
 import type { NvrPayload } from './nvrClient.ts';
@@ -26,9 +33,11 @@ import type { LldpNeighbor } from './snmpTypes.ts';
 import {
   collectLanArp,
   createNodePusher,
-  enrichHypervisorAndUplinkPorts
+  enrichHypervisorAndUplinkPorts,
+  resolveEndpointNodeId
 } from './topologyAssembly.ts';
 import {
+  appendAnchoredHosts,
   appendArpFallbackHosts,
   appendNvrNodes,
   appendRouterNodes,
@@ -69,6 +78,10 @@ export interface TopologyBuildInput {
   readonly hostSnmpStats?: ReadonlyMap<string, Record<string, unknown>>;
   readonly winHostData?: ReadonlyMap<string, Record<string, unknown>>;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
+  readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
+  readonly portAnchors?: ReadonlyMap<string, DbPortAnchor>;
+  readonly dhcpConflicts?: readonly DhcpConflictEntry[];
+  readonly ipMacHistory?: ReadonlyMap<string, readonly IpMacObservation[]>;
   readonly lastKnownNodes?: ReadonlyMap<string, TopologyNode>;
   readonly lastKnownLinks?: ReadonlyMap<string, TopologyLink>;
   readonly offlineNodes?: ReadonlyMap<string, DbOfflineNode>;
@@ -76,22 +89,105 @@ export interface TopologyBuildInput {
   readonly offlineRetentionHours?: number;
   readonly nowTs?: number;
   readonly localArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
+  readonly freshLocalArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
   readonly initialDiscoveryDone?: boolean;
   readonly discovery?: DiscoveryProgress;
+}
+
+function collectManualLinkedMacsByNodeId(
+  nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>
+): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  if (!nodeIdentities) return out;
+  for (const ident of nodeIdentities.values()) {
+    if (ident.id_type !== 'mac' || ident.source !== 'manual') continue;
+    const mac = normalizeMac(ident.id_value);
+    if (!mac) continue;
+    const list = out.get(ident.node_id);
+    if (list) list.push(mac);
+    else out.set(ident.node_id, [mac]);
+  }
+  for (const list of out.values()) list.sort();
+  return out;
+}
+
+function isAnchorPortHijacked(
+  sw: ManagedDevice,
+  mac: string,
+  ifIndex: number,
+  managedMacs: ReadonlySet<string>
+): boolean {
+  if (sw.last_ok_ts === null || sw.miss_count >= MAX_STALE_MISSES) return false;
+  const isPortUp =
+    sw.role === 'router'
+      ? sw.metrics?.interfaces?.find((it) => it.if_index === ifIndex)?.status === 'up'
+      : sw.metrics?.ports?.find((p) => p.if_index === ifIndex)?.status === 'up';
+  if (!isPortUp) return false;
+  const otherMacs = new Set<string>();
+  let hasSelf = false;
+  for (const row of sw.topo?.fdb ?? []) {
+    if (row.if_index !== ifIndex || managedMacs.has(row.mac)) continue;
+    if (row.mac === mac) {
+      hasSelf = true;
+      continue;
+    }
+    otherMacs.add(row.mac);
+  }
+  return !hasSelf && otherMacs.size === 1;
+}
+
+function collectInvalidatedAnchorMacs(
+  input: TopologyBuildInput,
+  managedMacs: ReadonlySet<string>,
+  anchorDeletes: Set<string>
+): Set<string> {
+  const invalidated = new Set<string>();
+  if (!input.portAnchors?.size || input.wifiData.stale) return invalidated;
+
+  const activeWifiMacs = new Set<string>();
+  for (const cl of input.wifiData.clients) {
+    const m = normalizeMac(cl.mac);
+    if (m) activeWifiMacs.add(m);
+  }
+  for (const m of input.routerWifiClients?.keys() ?? []) {
+    const nm = normalizeMac(m);
+    if (nm) activeWifiMacs.add(nm);
+  }
+
+  for (const [rawMac, anchor] of input.portAnchors) {
+    const mac = normalizeMac(rawMac);
+    if (!mac) continue;
+    const sw = input.devices.get(anchor.switch_id);
+    if (
+      activeWifiMacs.has(mac) ||
+      (sw && isAnchorPortHijacked(sw, mac, anchor.if_index, managedMacs))
+    ) {
+      invalidated.add(mac);
+      anchorDeletes.add(mac);
+    }
+  }
+  return invalidated;
+}
+
+export interface PortAnchorMutations {
+  readonly upserts: DbPortAnchor[];
+  readonly deletes: string[];
 }
 
 export function buildTopologyPayload(input: TopologyBuildInput): {
   payload: TopologyPayload;
   json: Buffer;
   etag: string;
+  portAnchorMutations: PortAnchorMutations;
 } {
   const routers = [...input.devices.values()].filter((d) => d.role === 'router');
   const switches = [...input.devices.values()].filter((d) => d.role === 'switch');
 
-  const { lanArpByMac, lanArpByIp, allIpsByMac } = collectLanArp(
+  const { lanArpByMac, lanArpByIp, allIpsByMac, macsByScopeIp } = collectLanArp(
     routers,
     input.localArpRows,
-    input.settings.lanCidrs
+    input.settings.lanCidrs,
+    input.freshLocalArpRows
   );
 
   // Enrich switch MAC sets from ARP for accurate parent/child tree inference
@@ -122,10 +218,16 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     const nvrMac = lanArpByIp.get(nvrHostKey);
     if (nvrMac) placedMacs.add(nvrMac);
   }
+  const apMacs = new Set<string>();
   for (const ap of input.wifiData.aps) {
     const apMac = normalizeMac(ap.mac) ?? (ap.ip ? (lanArpByIp.get(ap.ip) ?? null) : null);
-    if (apMac) placedMacs.add(apMac);
+    if (apMac) {
+      apMacs.add(apMac);
+      placedMacs.add(apMac);
+    }
   }
+  const anchorUpserts = new Map<string, DbPortAnchor>();
+  const anchorDeletes = new Set<string>();
   const pushNode = createNodePusher(seen, nodes, input.nodeOverrides, input.oui);
 
   const ctx: HostBuildCtx = { input, allIpsByMac, lanArpByMac };
@@ -146,10 +248,11 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   const linkedByPrimary = seedExplicitLinkedMacs(
     input.wifiData.clients,
     input.routerWifiClients,
-    placedMacs
+    placedMacs,
+    input.nodeIdentities
   );
   appendRouterNodes(routers, parentMap, ctx, pushNode, links);
-  appendWifiNodes(input, wifiLinkCtx, lanArpByIp, placedMacs, nodes, pushNode, links);
+  appendWifiNodes(input, ctx, wifiLinkCtx, lanArpByIp, placedMacs, nodes, pushNode, links);
   appendSwitchNodes(
     switches,
     routers,
@@ -157,6 +260,19 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     depthMap,
     managedMacs,
     ctx,
+    placedMacs,
+    pushNode,
+    links,
+    apMacs,
+    anchorUpserts,
+    input.nowTs
+  );
+  const invalidatedAnchors = collectInvalidatedAnchorMacs(input, managedMacs, anchorDeletes);
+  appendAnchoredHosts(
+    ctx,
+    input.portAnchors,
+    invalidatedAnchors,
+    managedMacs,
     placedMacs,
     pushNode,
     links
@@ -168,6 +284,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   const SECONDS_PER_HOUR = 3600;
   const retentionHrs = input.offlineRetentionHours ?? input.settings.offlineRetentionHours;
   const correlated = collapseLaaFdbDuplicates(nodes, links, linkedByPrimary);
+  const manualLinkedByNodeId = collectManualLinkedMacsByNodeId(input.nodeIdentities);
   const enrichedNodes = enrichHypervisorAndUplinkPorts(correlated.nodes, correlated.links).map(
     (node) => {
       const offline = input.offlineNodes?.get(node.id);
@@ -180,20 +297,57 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
         offline && retentionHrs > 0 && !retained
           ? offline.offline_since_ts + retentionHrs * SECONDS_PER_HOUR
           : null;
-      return lastSeen !== null || deleteAt !== null
-        ? {
-            ...node,
-            ...(lastSeen !== null ? { last_seen_ts: lastSeen } : {}),
-            ...(deleteAt !== null ? { delete_at_ts: deleteAt } : {})
-          }
-        : node;
+
+      // Consolidate all_ips and ip_mac_pairs across [primaryMac, ...linked_macs]
+      const primaryMac = normalizeMac(node.mac);
+      const extraPairs: IpMacPair[] = node.ip_mac_pairs ? [...node.ip_mac_pairs] : [];
+      const macSet = new Set<string>();
+      if (primaryMac) macSet.add(primaryMac);
+      for (const m of node.linked_macs ?? []) {
+        const nm = normalizeMac(m);
+        if (nm) macSet.add(nm);
+      }
+      const allIpSet = new Set<string>();
+      if (node.ip) allIpSet.add(node.ip);
+      for (const ip of node.all_ips ?? []) allIpSet.add(ip);
+      for (const m of macSet) {
+        for (const ip of allIpsByMac.get(m) ?? []) {
+          allIpSet.add(ip);
+          extraPairs.push({ ip, mac: m });
+        }
+      }
+      const consolidatedPairs = buildIpMacPairs(node.ip, node.mac, extraPairs);
+      const consolidatedAllIps = allIpSet.size > 1 ? [...allIpSet] : node.all_ips;
+      const manualMacs = manualLinkedByNodeId.get(node.id);
+
+      return {
+        ...node,
+        ...(consolidatedAllIps ? { all_ips: consolidatedAllIps } : {}),
+        ...(consolidatedPairs ? { ip_mac_pairs: consolidatedPairs } : {}),
+        ...(manualMacs ? { manual_linked_macs: manualMacs } : {}),
+        ...(lastSeen !== null ? { last_seen_ts: lastSeen } : {}),
+        ...(deleteAt !== null ? { delete_at_ts: deleteAt } : {})
+      };
     }
   );
   const validNodeIds = new Set(enrichedNodes.map((n) => n.id));
   const cleanLinks = correlated.links.filter(
     (l) => validNodeIds.has(l.source) && validNodeIds.has(l.target)
   );
-  const finalNodes = resolveNearestRouterIntruders(enrichedNodes, cleanLinks);
+  const nodesById = new Map<string, TopologyNode>(enrichedNodes.map((n) => [n.id, n]));
+  const conflictsByNode = detectIpConflicts({
+    nowTs: input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND),
+    macsByScopeIp,
+    ipMacHistory: input.ipMacHistory ?? new Map(),
+    dhcpConflicts: input.dhcpConflicts ?? [],
+    nodesById,
+    resolveCanonicalNodeId: (mac) => resolveEndpointNodeId(mac, input.nodeIdentities)
+  });
+  const withConflicts = enrichedNodes.map((node) => {
+    const conflicts = conflictsByNode.get(node.id);
+    return conflicts?.length ? { ...node, ip_conflicts: conflicts } : node;
+  });
+  const finalNodes = resolveNearestRouterIntruders(withConflicts, cleanLinks);
 
   const rOnline = routers.filter(
     (r) => r.last_ok_ts !== null && r.miss_count < MAX_STALE_MISSES
@@ -215,5 +369,13 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   };
   const serialized = JSON.stringify(payload);
   const etag = `"${createHash('sha256').update(serialized).digest('hex').slice(0, ETAG_HEX_LEN)}"`;
-  return { payload, json: Buffer.from(serialized, 'utf8'), etag };
+  return {
+    payload,
+    json: Buffer.from(serialized, 'utf8'),
+    etag,
+    portAnchorMutations: {
+      upserts: [...anchorUpserts.values()],
+      deletes: [...anchorDeletes]
+    }
+  };
 }

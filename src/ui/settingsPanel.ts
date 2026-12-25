@@ -17,6 +17,7 @@ import {
   type ThresholdPair,
   type ThresholdsKindPatch
 } from '../shared/thresholds.ts';
+import { formatSettingSource } from './detailLabels.ts';
 import {
   createFaIconSvg,
   FA_ALERT_ICONS,
@@ -129,14 +130,14 @@ const RUNTIME_ROWS: readonly RuntimeRowMeta[] = [
   {
     key: 'topology_ui_refresh_seconds',
     label: 'Refresco de la interfaz (s)',
-    hint: 'Intervalo de polling del navegador (5–300 segundos)',
+    hint: 'Intervalo de actualización automática del navegador (5–300 segundos)',
     kind: 'number',
     min: RUNTIME_SETTING_BOUNDS.topology_ui_refresh_seconds.min,
     max: RUNTIME_SETTING_BOUNDS.topology_ui_refresh_seconds.max
   },
   {
     key: 'offline_retention_hours',
-    label: 'Retención offline (h)',
+    label: 'Retención de desconectados (h)',
     hint: 'Horas antes de purgar nodos no guardados (0 = desactivar)',
     kind: 'number',
     min: RUNTIME_SETTING_BOUNDS.offline_retention_hours.min,
@@ -183,9 +184,7 @@ function metricValueEqual<K extends MetricKey>(
 }
 
 function sourceBadgeLabel(source: SettingSource): string {
-  if (source === 'db') return 'UI / DB';
-  if (source === 'env') return '.env';
-  return 'Default';
+  return formatSettingSource(source);
 }
 
 function makeNumberInput(
@@ -297,7 +296,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     hEl(
       'p',
       'sb-settings-card-desc',
-      'Solo se muestran las métricas aplicables a cada clasificación. Activá Override para personalizar o Heredar para volver al valor global.'
+      'Solo se muestran las métricas aplicables a cada clasificación. Activá Personalizar para definir excepciones o Heredar para volver al valor global.'
     )
   );
   const kindSelectWrap = hEl('div', 'sb-settings-kind-select-wrap');
@@ -327,7 +326,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   const runtimeNote = hEl(
     'p',
     'sb-settings-env-note',
-    'Por seguridad, credenciales, API keys, puertos, SNMP_PORT_OVERRIDES, exporters y cadencias de polling permanecen exclusivamente en el archivo .env.'
+    'Por seguridad, credenciales, API keys, puertos, SNMP_PORT_OVERRIDES, exportadores y cadencias de sondeo permanecen exclusivamente en el archivo .env.'
   );
   secRuntime.append(runtimeBody, runtimeNote);
 
@@ -680,7 +679,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         : hasOverride
           ? 'sb-settings-badge sb-badge-override'
           : 'sb-settings-badge sb-badge-inherited';
-      const badgeText = isPreset ? 'Preset' : hasOverride ? 'Override' : 'Heredado';
+      const badgeText = isPreset ? 'Preajuste' : hasOverride ? 'Personalizado' : 'Heredado';
       title.appendChild(hEl('span', badgeCls, badgeText));
       info.append(title, hEl('div', 'sb-settings-row-hint', meta.hint));
 
@@ -704,7 +703,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       const toggleBtn = hEl(
         'button',
         `sb-btn sb-settings-row-btn${hasOverride ? ' sb-active' : ''}`,
-        hasOverride ? 'Heredar' : 'Override'
+        hasOverride ? 'Heredar' : 'Personalizar'
       );
       toggleBtn.type = 'button';
       toggleBtn.addEventListener('click', () => {

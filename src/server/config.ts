@@ -44,7 +44,6 @@ const DEFAULT_NVR_INTERVAL = 300;
 const DEFAULT_NVR_TIMEOUT = 5;
 const DEFAULT_REST_TIMEOUT = 5;
 const DEFAULT_WIN_EXP_PORT = 9182;
-const DEFAULT_HW_EXP_PORT = 9888;
 const DEFAULT_DISCOVERY_INTERVAL = 300;
 const DEFAULT_CONCURRENCY = 8;
 const DEFAULT_DISCOVERY_TIMEOUT = 2;
@@ -125,7 +124,6 @@ export interface Settings {
 
   readonly winExporterEnabled: boolean;
   readonly winExporterPort: number;
-  readonly hwExporterPort: number;
 
   readonly snmpDiscoveryEnabled: boolean;
   readonly snmpDiscoveryInterval: number;
@@ -137,7 +135,13 @@ export interface Settings {
   readonly ouiCacheTtlDays: number;
   readonly ouiSourceUrl: string;
   readonly ouiFetchTimeout: number;
+  readonly wolBroadcastAddr: string | null;
+  readonly wolCooldownSeconds: number;
 }
+
+const DEFAULT_WOL_COOLDOWN_SEC = 20;
+const MIN_WOL_COOLDOWN_SEC = 5;
+const MAX_WOL_COOLDOWN_SEC = 300;
 
 const IPV4_BITS = 32n;
 const IPV6_BITS = 128n;
@@ -365,6 +369,26 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     db_cleanup_hour: hasEnvValue('DB_CLEANUP_HOUR')
   };
 
+  const wolBroadcastRaw = readStr(env, 'WOL_BROADCAST_ADDR');
+  let wolBroadcastAddr: string | null = null;
+  if (wolBroadcastRaw) {
+    if (isIP(wolBroadcastRaw) !== 4) {
+      throw new Error(`Invalid WOL_BROADCAST_ADDR (must be IPv4): ${wolBroadcastRaw}`);
+    }
+    wolBroadcastAddr = wolBroadcastRaw;
+  }
+  const wolCooldownRaw = readInt(
+    env,
+    'WOL_COOLDOWN_SECONDS',
+    DEFAULT_WOL_COOLDOWN_SEC,
+    MIN_WOL_COOLDOWN_SEC
+  );
+  if (wolCooldownRaw > MAX_WOL_COOLDOWN_SEC) {
+    throw new Error(
+      `Invalid WOL_COOLDOWN_SECONDS (${String(wolCooldownRaw)}): maximum is ${String(MAX_WOL_COOLDOWN_SEC)}`
+    );
+  }
+
   return {
     bindHost: readStr(env, 'BRIDGE_BIND_HOST', '127.0.0.1'),
     port: readInt(env, 'BRIDGE_PORT', DEFAULT_PORT, 1),
@@ -458,7 +482,6 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
 
     winExporterEnabled: readBool(env, 'WIN_EXPORTER_ENABLED', true),
     winExporterPort: readInt(env, 'WIN_EXPORTER_PORT', DEFAULT_WIN_EXP_PORT, 1),
-    hwExporterPort: readInt(env, 'HW_EXPORTER_PORT', DEFAULT_HW_EXP_PORT, 1),
 
     snmpDiscoveryEnabled: readBool(env, 'SNMP_DISCOVERY_ENABLED', true),
     snmpDiscoveryInterval: readInt(
@@ -479,6 +502,8 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     ouiLookupEnabled: readBool(env, 'OUI_LOOKUP_ENABLED', true),
     ouiCacheTtlDays: readInt(env, 'OUI_CACHE_TTL_DAYS', DEFAULT_OUI_TTL_DAYS, 1),
     ouiSourceUrl: readStr(env, 'OUI_SOURCE_URL', DEFAULT_OUI_URL) || DEFAULT_OUI_URL,
-    ouiFetchTimeout: readInt(env, 'OUI_FETCH_TIMEOUT_SECONDS', DEFAULT_OUI_TIMEOUT, 3)
+    ouiFetchTimeout: readInt(env, 'OUI_FETCH_TIMEOUT_SECONDS', DEFAULT_OUI_TIMEOUT, 3),
+    wolBroadcastAddr,
+    wolCooldownSeconds: wolCooldownRaw
   };
 }

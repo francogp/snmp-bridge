@@ -14,16 +14,21 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 
 ## Key Files
 
+- [deviceIdentity.ts](deviceIdentity.ts) — Canonical `dev:<MAC>` ID helpers, physical MAC eligibility filters, OEM serial sanitizer, and multi-IP/MAC pair builder.
 - [deviceKinds.ts](deviceKinds.ts) — Canonical `DEVICE_KINDS` union, type guard, and Spanish labels for UI icon overrides.
 - [diskFormat.ts](diskFormat.ts) — Pure disk name, size formatting, and fullest-volume selection helpers.
 - [format.ts](format.ts) — Pure port and uptime display formatting helpers.
 - [intruder.ts](intruder.ts) — Pure nearest-ancestor router BFS for intruder flagging and unsaved descendant counts.
+- [ipConflicts.ts](ipConflicts.ts) — Pure IP conflict detector (`active_arp_clash`, `arp_flip_flop`, `dhcp_conflict`) with multi-NIC/MLO exclusions.
+- [ipMacPairs.ts](ipMacPairs.ts) — Multi-IP / MAC pair deduplication and primary-first sorting helper.
 - [mac.ts](mac.ts) — Pure MAC address normalization helper.
 - [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
+- [serialSanitizer.ts](serialSanitizer.ts) — OEM serial number and SMBIOS UUID sanitizer rejecting dummy vendor placeholders.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
 - [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults, per-`DeviceKind` resolution, and fail-loud validation for runtime settings overrides.
 - [types.ts](types.ts) — Canonical topology, device, alert, history, and API payload TypeScript interfaces.
 - [vmVendor.ts](vmVendor.ts) — Closed `VmNicVendor` detection and display labels shared by server and UI.
+- [wol.ts](wol.ts) — Pure Wake-on-LAN magic packet builder, IPv4 broadcast calculator, standby port predicate, and online guard.
 
 ## Work Guidance
 

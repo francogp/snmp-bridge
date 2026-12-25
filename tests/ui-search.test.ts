@@ -40,7 +40,8 @@ function makeNodes(): TopologyNode[] {
       hypervisor_name: 'ESXi-DC-01',
       vm_notes: 'vDS / vmnic1',
       status: 'up',
-      source: 'snmp'
+      source: 'snmp',
+      wol_enabled: true
     },
     {
       id: 'host:offline',
@@ -62,6 +63,26 @@ describe('nodeSearch', () => {
     expect(findMatchingNodeIds(nodes, links, '')).toEqual([]);
     expect(findMatchingNodeIds(nodes, links, '   ')).toEqual([]);
     expect(findMatchingNodeIds(nodes, links, 'does-not-exist-xyz')).toEqual([]);
+  });
+
+  it('matches Spanish localized labels with and without diacritics alongside raw technical tokens', () => {
+    const nodes = makeNodes();
+    const links = new Map<string, TopologyLink>([
+      ['host:vm', { source: 'router', target: 'host:vm', label: 'wired', status: 'up' }]
+    ]);
+    expect(findMatchingNodeIds(nodes, links, 'desconectado')).toEqual(['host:offline']);
+    expect(findMatchingNodeIds(nodes, links, 'retenido')).toEqual(['host:offline']);
+    expect(findMatchingNodeIds(nodes, links, 'en linea')).toContain('router');
+    expect(findMatchingNodeIds(nodes, links, 'en línea')).toContain('router');
+    expect(findMatchingNodeIds(nodes, links, 'cableado')).toEqual(['host:vm']);
+    expect(findMatchingNodeIds(nodes, links, 'down')).toEqual(['host:offline']);
+  });
+
+  it('matches only nodes with wol_enabled when searching wol or wake-on-lan', () => {
+    const nodes = makeNodes();
+    const links = new Map<string, TopologyLink>();
+    expect(findMatchingNodeIds(nodes, links, 'wol')).toEqual(['host:vm']);
+    expect(findMatchingNodeIds(nodes, links, 'wake-on-lan')).toEqual(['host:vm']);
   });
 
   it('matches by IP, all_ips, MAC, linked_macs (MLO), name, vendor, band, hypervisor, and link label', () => {

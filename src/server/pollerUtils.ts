@@ -59,6 +59,7 @@ export interface ManagedDevice {
     arp?: Array<{ if_index: number; ip: string; mac: string }>;
     default_wan_if_indices?: number[];
     bridge_mac?: string | null;
+    serial_number?: string | null;
     fdb?: Array<{ mac: string; bridge_port: number; if_index: number; status: number | null }>;
   } | null;
   last_ok_ts: number | null;

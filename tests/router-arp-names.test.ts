@@ -245,7 +245,7 @@ describe('RouterOS static ARP comments and name priority', () => {
       localArpRows: [],
       nowTs: 1700000010
     });
-    const printer = res.payload.nodes.find((n) => n.id === `host:${mac}`);
+    const printer = res.payload.nodes.find((n) => n.id === `dev:${mac}`);
     expect(printer?.name).toBe('ADMIN | 0 | Cajeros | Brother HL-L6415DW | CEVT-001317');
     expect(printer?.ip).toBe('192.168.1.151');
     expect(printer?.arp_disabled).toBe(true);
@@ -299,13 +299,13 @@ describe('RouterOS static ARP comments and name priority', () => {
         }
       ])
     });
-    expect(withRouter.payload.nodes.find((n) => n.id === `host:${mac}`)?.name).toBe(
+    expect(withRouter.payload.nodes.find((n) => n.id === `dev:${mac}`)?.name).toBe(
       'ADMIN | 0 | Caja | TURNOS | Totem'
     );
 
     // 2. Without router entry, switch port label beats device Linux hostname
     const withSwitch = buildTopologyPayload(baseInput);
-    expect(withSwitch.payload.nodes.find((n) => n.id === `host:${mac}`)?.name).toBe('SWITCH-TAG');
+    expect(withSwitch.payload.nodes.find((n) => n.id === `dev:${mac}`)?.name).toBe('SWITCH-TAG');
 
     // 3. Without router or switch port label, device Linux hostname wins over IP
     const swNoLabel = makeSwitch(mac, '');
@@ -330,7 +330,7 @@ describe('RouterOS static ARP comments and name priority', () => {
         [swNoLabel.id, swNoLabel]
       ])
     });
-    expect(withDevice.payload.nodes.find((n) => n.id === `host:${mac}`)?.name).toBe(
+    expect(withDevice.payload.nodes.find((n) => n.id === `dev:${mac}`)?.name).toBe(
       'dev-host-linux'
     );
   });

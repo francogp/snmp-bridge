@@ -3,6 +3,7 @@
  */
 import { shortPortLabel } from '../shared/format.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import { formatSyntheticLinkLabel } from './detailLabels.ts';
 import type { NodePosition } from './layout.ts';
 import { drawPill, drawSignalPill, formatRateCompact } from './rendererPills.ts';
 
@@ -38,7 +39,7 @@ function drawWifiClientLabel(
       : tgtNode.band && tgtNode.band !== 'unknown'
         ? tgtNode.band
         : null;
-  if (band) parts.push(band);
+  if (band) parts.push(formatSyntheticLinkLabel(band));
   if (
     tgtNode.tx_rate_mbps !== null &&
     tgtNode.tx_rate_mbps !== undefined &&
@@ -50,11 +51,13 @@ function drawWifiClientLabel(
   const textColor =
     stroke === '#3b82f6'
       ? '#bfdbfe'
-      : stroke === '#f59e0b'
-        ? '#fef3c7'
-        : stroke === '#52525b'
-          ? '#cbd5e1'
-          : '#dcfce7';
+      : stroke === '#14b8a6'
+        ? '#ccfbf1'
+        : stroke === '#f59e0b'
+          ? '#fef3c7'
+          : stroke === '#52525b'
+            ? '#cbd5e1'
+            : '#dcfce7';
   if (band !== 'wired' && rssi !== null && rssi !== undefined && Number(rssi) !== 0) {
     drawSignalPill(
       labelLayer,
@@ -68,7 +71,7 @@ function drawWifiClientLabel(
     );
     return;
   }
-  const txt = parts.join(' ') || link.label || '';
+  const txt = parts.join(' ') || (link.label ? formatSyntheticLinkLabel(link.label) : '');
   if (txt)
     drawPill(
       labelLayer,
@@ -117,7 +120,10 @@ function drawPortRatePill(
   stroke: string,
   fontSize: number
 ): void {
-  const txt = [shortPortLabel(link.label), formatRateCompact(link.rx_mbps, link.tx_mbps)]
+  const txt = [
+    link.label ? formatSyntheticLinkLabel(shortPortLabel(link.label)) : '',
+    formatRateCompact(link.rx_mbps, link.tx_mbps)
+  ]
     .filter(Boolean)
     .join(' · ');
   if (txt)

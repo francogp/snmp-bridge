@@ -115,9 +115,9 @@ describe('VM port and hypervisor identification', () => {
     });
     const overrides = new Map([
       [
-        `host:${mac}`,
+        `dev:${mac}`,
         {
-          node_id: `host:${mac}`,
+          node_id: `dev:${mac}`,
           display_name: null,
           node_kind: null,
           icon_kind: null,
@@ -126,6 +126,7 @@ describe('VM port and hypervisor identification', () => {
           saved: false,
           alert_mode: 'normal' as const,
           detect_intruders: false,
+          wol_enabled: false,
           updated_at: 1700000000
         }
       ]
@@ -150,13 +151,13 @@ describe('VM port and hypervisor identification', () => {
       nowTs: 1700000010
     });
 
-    const vm = res.payload.nodes.find((n) => n.id === `host:${mac}`);
+    const vm = res.payload.nodes.find((n) => n.id === `dev:${mac}`);
     expect(vm?.vm_nic_vendor).toBe('vmware');
     expect(vm?.hypervisor_name).toBe('ESXi-DC-01');
     expect(vm?.vm_notes).toBe('vmnic1 trunk');
     expect(vm?.uplink_port).toBe('SFP 1');
 
-    const link = res.payload.links.find((l) => l.target === `host:${mac}`);
+    const link = res.payload.links.find((l) => l.target === `dev:${mac}`);
     const fields = buildNodeFields(vm!, link);
     const kv = new Map(fields.map((f) => [f.k, f.v]));
     expect(kv.get('Virtualización')).toBe('VMware');
@@ -251,7 +252,7 @@ describe('VM port and hypervisor identification', () => {
       nowTs: 1700000010
     });
     const hub = res.payload.nodes.find((n) => n.type === 'hub');
-    const vmA = res.payload.nodes.find((n) => n.id === `host:${macA}`);
+    const vmA = res.payload.nodes.find((n) => n.id === `dev:${macA}`);
     expect(hub?.hub_kind).toBe('virtual_host');
     expect(vmA?.hypervisor_id).toBe(hub?.id);
     expect(vmA?.hypervisor_name).toBe(hub?.name);
@@ -421,29 +422,29 @@ describe('VM port and hypervisor identification', () => {
     });
 
     expect(res.payload.nodes.find((n) => n.type === 'hub')).toBeUndefined();
-    const hv = res.payload.nodes.find((n) => n.id === `host:${hvMac}`);
+    const hv = res.payload.nodes.find((n) => n.id === `dev:${hvMac}`);
     expect(hv?.is_hypervisor).toBe(true);
     expect(hv?.uplink_port).toBe('1/5');
 
-    const hvLink = res.payload.links.find((l) => l.target === `host:${hvMac}`);
+    const hvLink = res.payload.links.find((l) => l.target === `dev:${hvMac}`);
     expect(hvLink?.source).toBe(sw.id);
     expect(hvLink?.label).toBe('1/5');
 
-    const vm1 = res.payload.nodes.find((n) => n.id === `host:${vmMac1}`);
-    const vm1Link = res.payload.links.find((l) => l.target === `host:${vmMac1}`);
-    expect(vm1Link?.source).toBe(`host:${hvMac}`);
-    expect(vm1?.hypervisor_id).toBe(`host:${hvMac}`);
+    const vm1 = res.payload.nodes.find((n) => n.id === `dev:${vmMac1}`);
+    const vm1Link = res.payload.links.find((l) => l.target === `dev:${vmMac1}`);
+    expect(vm1Link?.source).toBe(`dev:${hvMac}`);
+    expect(vm1?.hypervisor_id).toBe(`dev:${hvMac}`);
     expect(vm1?.hypervisor_name).toBe(hv?.name);
     expect(vm1?.uplink_port).toBe('1/5');
 
     // Collapsed switch parent must still keep promoted hypervisor underneath (never as a root).
     const layout = computeLayout(res.payload.nodes, res.payload.links, new Set(), false);
     const swPos = layout.positions[sw.id];
-    const hvPos = layout.positions[`host:${hvMac}`];
+    const hvPos = layout.positions[`dev:${hvMac}`];
     expect(swPos).toBeDefined();
     expect(hvPos).toBeDefined();
     expect(hvPos!.y).toBeGreaterThan(swPos!.y);
-    expect(layout.hiddenHostCounts[`host:${hvMac}`]).toBe(2);
+    expect(layout.hiddenHostCounts[`dev:${hvMac}`]).toBe(2);
   });
 
   it('keeps synthetic hub when two SNMP hypervisors share the same switch port', () => {
@@ -621,19 +622,19 @@ describe('VM port and hypervisor identification', () => {
     });
 
     expect(res.payload.nodes.find((n) => n.type === 'hub')).toBeUndefined();
-    const hv = res.payload.nodes.find((n) => n.id === `host:${hvMac}`);
+    const hv = res.payload.nodes.find((n) => n.id === `dev:${hvMac}`);
     expect(hv?.is_hypervisor).toBe(true);
     expect(hv?.uplink_port).toBe('Ether 8');
 
-    const hvLink = res.payload.links.find((l) => l.target === `host:${hvMac}`);
+    const hvLink = res.payload.links.find((l) => l.target === `dev:${hvMac}`);
     expect(hvLink?.source).toBe(router.id);
     expect(hvLink?.label).toBe('ether8');
 
     for (const vmMac of [vm1, vm2, vm3]) {
-      const vmNode = res.payload.nodes.find((n) => n.id === `host:${vmMac}`);
-      const vmLink = res.payload.links.find((l) => l.target === `host:${vmMac}`);
-      expect(vmLink?.source).toBe(`host:${hvMac}`);
-      expect(vmNode?.hypervisor_id).toBe(`host:${hvMac}`);
+      const vmNode = res.payload.nodes.find((n) => n.id === `dev:${vmMac}`);
+      const vmLink = res.payload.links.find((l) => l.target === `dev:${vmMac}`);
+      expect(vmLink?.source).toBe(`dev:${hvMac}`);
+      expect(vmNode?.hypervisor_id).toBe(`dev:${hvMac}`);
       expect(vmNode?.hypervisor_name).toBe(hv?.name);
       expect(vmNode?.uplink_port).toBe('Ether 8');
     }
@@ -731,7 +732,7 @@ describe('VM port and hypervisor identification', () => {
       nowTs: 1700000010
     });
 
-    const link = res.payload.links.find((l) => l.target === `host:${leafMac}`);
+    const link = res.payload.links.find((l) => l.target === `dev:${leafMac}`);
     expect(link?.source).toBe(sw.id);
     expect(link?.label).toBe('1/3');
   });
@@ -849,9 +850,9 @@ describe('VM port and hypervisor identification', () => {
       nowTs: 1700000010
     });
 
-    expect(res.payload.nodes.find((n) => n.id === `arp:${hvMac2}`)).toBeUndefined();
-    expect(res.payload.links.find((l) => l.target === `arp:${hvMac2}`)).toBeUndefined();
-    const hv = res.payload.nodes.find((n) => n.id === `host:${hvMac1}`);
+    expect(res.payload.nodes.find((n) => n.id === `dev:${hvMac2}`)).toBeUndefined();
+    expect(res.payload.links.find((l) => l.target === `dev:${hvMac2}`)).toBeUndefined();
+    const hv = res.payload.nodes.find((n) => n.id === `dev:${hvMac1}`);
     expect(hv?.name).toBe('ESXi Oficina · CEVT-001034');
     expect(hv?.alias).toBe('ESXi Oficina · CEVT-001034');
   });
@@ -925,8 +926,12 @@ describe('VM port and hypervisor identification', () => {
     });
 
     expect(res.payload.nodes.find((n) => n.id === `hub:${router.id}:if1`)).toBeUndefined();
-    expect(res.payload.nodes.find((n) => n.id === `host:${wanMac1}`)).toBeUndefined();
-    expect(res.payload.nodes.find((n) => n.id === `host:${wanMac2}`)).toBeUndefined();
+    expect(
+      res.payload.nodes.find((n) => n.id === `dev:${wanMac1}` && n.source?.startsWith('fdb'))
+    ).toBeUndefined();
+    expect(
+      res.payload.nodes.find((n) => n.id === `dev:${wanMac2}` && n.source?.startsWith('fdb'))
+    ).toBeUndefined();
   });
 
   it('promotes a hypervisor whose IP is known only from dhcpLeases (missing from SNMP ARP)', () => {
@@ -1015,10 +1020,10 @@ describe('VM port and hypervisor identification', () => {
     });
 
     expect(res.payload.nodes.find((n) => n.type === 'hub')).toBeUndefined();
-    const hv = res.payload.nodes.find((n) => n.id === `host:${hvMac}`);
+    const hv = res.payload.nodes.find((n) => n.id === `dev:${hvMac}`);
     expect(hv?.is_hypervisor).toBe(true);
     expect(hv?.uplink_port).toBe('Ether 10');
-    const vmLink = res.payload.links.find((l) => l.target === `host:${vmMac}`);
-    expect(vmLink?.source).toBe(`host:${hvMac}`);
+    const vmLink = res.payload.links.find((l) => l.target === `dev:${vmMac}`);
+    expect(vmLink?.source).toBe(`dev:${hvMac}`);
   });
 });

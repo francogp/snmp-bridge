@@ -4,16 +4,20 @@
 import { numOrNull } from '../shared/format.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type {
+  AnchoredPortInfo,
   BackhaulInfo,
   HubKind,
   TopologyLink,
   TopologyNode,
   WifiBand
 } from '../shared/types.ts';
+import { isWolStandbyPort } from '../shared/wol.ts';
+import type { DbPortAnchor } from './db.ts';
 import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import { isPublicIp } from './ipUtils.ts';
-import type { ManagedDevice } from './pollerUtils.ts';
+import { MS_PER_SECOND, type ManagedDevice } from './pollerUtils.ts';
 import { classificationToJson, classifyMultiMacPort } from './portClassifier.ts';
+import { resolveEndpointNodeId, setParentLink } from './topologyAssembly.ts';
 import type { TopologyBuildInput } from './topologyBuilder.ts';
 import { type ParentTuple, WAN_NAME_RE } from './topologyTree.ts';
 
@@ -34,6 +38,7 @@ interface ActivePortMeta {
   readonly label: string;
   readonly display: string;
   readonly status: string;
+  readonly speed_mbps: number | null;
 }
 
 interface ActiveAccessPort {
@@ -43,10 +48,41 @@ interface ActiveAccessPort {
   readonly portInfo: ActivePortMeta | undefined;
 }
 
+function buildRouterAccessPortMeta(
+  r: ManagedDevice,
+  ifIdx: number,
+  macsOnPort: ReadonlySet<string>,
+  defaultWanIdx: ReadonlySet<number>,
+  ifacesByIf: ReadonlyMap<
+    number,
+    NonNullable<NonNullable<ManagedDevice['metrics']>['interfaces']>[number]
+  >,
+  managedMacs: ReadonlySet<string>,
+  apMacs?: ReadonlySet<string>
+): ActiveAccessPort | null {
+  if (defaultWanIdx.has(ifIdx)) return null;
+  if (isUplinkPort(r, macsOnPort, managedMacs, apMacs)) return null;
+  const iface = ifacesByIf.get(ifIdx);
+  if (iface && iface.status !== 'up') return null;
+  const ifName = firstNonEmpty(iface?.name);
+  if (ifName && (/^bridge/i.test(ifName) || WAN_NAME_RE.test(ifName))) return null;
+  const portInfo: ActivePortMeta | undefined = ifName
+    ? {
+        port: ifName,
+        label: ifName,
+        display: ifName,
+        status: iface?.status ?? 'up',
+        speed_mbps: iface?.speed_mbps && iface.speed_mbps > 0 ? iface.speed_mbps : null
+      }
+    : undefined;
+  return { sw: r, ifIdx, macsOnPort, portInfo };
+}
+
 function appendRouterAccessPorts(
   routers: readonly ManagedDevice[],
   managedMacs: ReadonlySet<string>,
-  out: ActiveAccessPort[]
+  out: ActiveAccessPort[],
+  apMacs?: ReadonlySet<string>
 ): void {
   const sortedRouters = [...routers].sort((a, b) => a.id.localeCompare(b.id));
   for (const r of sortedRouters) {
@@ -55,16 +91,16 @@ function appendRouterAccessPorts(
     const ifacesByIf = new Map((r.metrics?.interfaces ?? []).map((it) => [it.if_index, it]));
     const byPort = groupFdbByPort(r);
     for (const [ifIdx, macsOnPort] of [...byPort.entries()].sort(([a], [b]) => a - b)) {
-      if (defaultWanIdx.has(ifIdx)) continue;
-      if (isUplinkPort(r, macsOnPort, managedMacs)) continue;
-      const iface = ifacesByIf.get(ifIdx);
-      if (iface && iface.status !== 'up') continue;
-      const ifName = firstNonEmpty(iface?.name);
-      if (ifName && (/^bridge/i.test(ifName) || WAN_NAME_RE.test(ifName))) continue;
-      const portInfo: ActivePortMeta | undefined = ifName
-        ? { port: ifName, label: ifName, display: ifName, status: iface?.status ?? 'up' }
-        : undefined;
-      out.push({ sw: r, ifIdx, macsOnPort, portInfo });
+      const entry = buildRouterAccessPortMeta(
+        r,
+        ifIdx,
+        macsOnPort,
+        defaultWanIdx,
+        ifacesByIf,
+        managedMacs,
+        apMacs
+      );
+      if (entry) out.push(entry);
     }
   }
 }
@@ -73,20 +109,30 @@ function iterActiveAccessPorts(
   switches: readonly ManagedDevice[],
   depthMap: ReadonlyMap<string, number>,
   managedMacs: ReadonlySet<string>,
-  routers: readonly ManagedDevice[] = []
+  routers: readonly ManagedDevice[] = [],
+  apMacs?: ReadonlySet<string>
 ): ActiveAccessPort[] {
   const out: ActiveAccessPort[] = [];
   for (const sw of sortSwitchesByDepthDesc(switches, depthMap)) {
     const portsByIf = new Map((sw.metrics?.ports ?? []).map((p) => [p.if_index, p]));
     const byPort = groupFdbByPort(sw);
     for (const [ifIdx, macsOnPort] of [...byPort.entries()].sort(([a], [b]) => a - b)) {
-      if (isUplinkPort(sw, macsOnPort, managedMacs)) continue;
-      const portInfo = portsByIf.get(ifIdx);
-      if (portInfo && portInfo.status !== 'up') continue;
+      if (isUplinkPort(sw, macsOnPort, managedMacs, apMacs)) continue;
+      const rawPort = portsByIf.get(ifIdx);
+      if (rawPort && rawPort.status !== 'up') continue;
+      const portInfo: ActivePortMeta | undefined = rawPort
+        ? {
+            port: rawPort.port,
+            label: rawPort.label,
+            display: rawPort.display,
+            status: rawPort.status,
+            speed_mbps: rawPort.speed_mbps > 0 ? rawPort.speed_mbps : null
+          }
+        : undefined;
       out.push({ sw, ifIdx, macsOnPort, portInfo });
     }
   }
-  appendRouterAccessPorts(routers, managedMacs, out);
+  appendRouterAccessPorts(routers, managedMacs, out, apMacs);
   return out;
 }
 
@@ -97,6 +143,35 @@ export interface HostBuildCtx {
 }
 
 type HostStatsSource = 'snmpv3' | 'win_exporter' | null;
+
+function lookupHostStatsByIps(
+  ctx: HostBuildCtx,
+  candidates: readonly string[]
+): {
+  ip: string;
+  stats: Record<string, unknown>;
+  statsSource: Exclude<HostStatsSource, null>;
+} | null {
+  const sources: ReadonlyArray<
+    readonly [
+      Exclude<HostStatsSource, null>,
+      ReadonlyMap<string, Record<string, unknown>> | undefined
+    ]
+  > = [
+    ['snmpv3', ctx.input.hostSnmpStats],
+    ['win_exporter', ctx.input.winHostData]
+  ];
+  for (const [source, map] of sources) {
+    if (!map) continue;
+    for (const candidate of candidates) {
+      const hit = map.get(candidate);
+      if (hit && Object.keys(hit).length > 0) {
+        return { ip: candidate, stats: hit, statsSource: source };
+      }
+    }
+  }
+  return null;
+}
 
 function pickHostIpAndStats(
   ctx: HostBuildCtx,
@@ -109,31 +184,15 @@ function pickHostIpAndStats(
 } {
   const ips = ctx.allIpsByMac.get(mac) ?? [];
   const leaseIp = ctx.input.dhcpLeases.get(mac)?.ip ?? null;
-  const sources: ReadonlyArray<
-    readonly [HostStatsSource, ReadonlyMap<string, Record<string, unknown>> | undefined]
-  > = [
-    ['snmpv3', ctx.input.hostSnmpStats],
-    ['win_exporter', ctx.input.winHostData]
-  ];
-  for (const [source, map] of sources) {
-    if (!map) continue;
-    for (const candidate of ips) {
-      const hit = map.get(candidate);
-      if (hit && Object.keys(hit).length > 0) {
-        return { ip: candidate, stats: hit, statsSource: source, allIps: ips };
-      }
-    }
-    if (leaseIp) {
-      const hit = map.get(leaseIp);
-      if (hit && Object.keys(hit).length > 0) {
-        return {
-          ip: leaseIp,
-          stats: hit,
-          statsSource: source,
-          allIps: ips.length > 0 ? ips : [leaseIp]
-        };
-      }
-    }
+  const candidates = leaseIp ? [...ips, leaseIp] : ips;
+  const found = lookupHostStatsByIps(ctx, candidates);
+  if (found) {
+    return {
+      ip: found.ip,
+      stats: found.stats,
+      statsSource: found.statsSource,
+      allIps: ips.length > 0 ? ips : [found.ip]
+    };
   }
   return {
     ip: ctx.lanArpByMac.get(mac) ?? leaseIp ?? null,
@@ -172,10 +231,12 @@ export interface PortLinkCtx {
 function isUplinkPort(
   sw: ManagedDevice,
   macsOnPort: ReadonlySet<string>,
-  managedMacs: ReadonlySet<string>
+  managedMacs: ReadonlySet<string>,
+  apMacs?: ReadonlySet<string>
 ): boolean {
   for (const m of macsOnPort) {
     if (managedMacs.has(m) && !sw.macs.has(m)) return true;
+    if (apMacs?.has(m)) return true;
   }
   return false;
 }
@@ -306,6 +367,63 @@ function findPromotableHypervisorMac(
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
+interface HostTelemetryFields {
+  readonly cpu_pct: number | null;
+  readonly mem_used_pct: number | null;
+  readonly temp_c: number | null;
+  readonly hdd_temp_c: number | null;
+  readonly fan_rpm: number | null;
+  readonly uptime_sec: number | null;
+  readonly storage: TopologyNode['storage'];
+  readonly storage_used_pct: number | null;
+  readonly sys_descr?: string;
+  readonly serial_number?: string;
+}
+
+function extractHostTelemetry(stats: Record<string, unknown>): HostTelemetryFields {
+  const hasStats = Object.keys(stats).length > 0;
+  const rawTemp = numOrNull(stats.temp_c);
+  const rawHddTemp = numOrNull(stats.hdd_temp_c);
+  const sysDescr = typeof stats.sys_descr === 'string' ? stats.sys_descr.trim() : '';
+  const serialNumber = typeof stats.serial_number === 'string' ? stats.serial_number.trim() : '';
+  return {
+    cpu_pct: hasStats ? numOrNull(stats.cpu_pct) : null,
+    mem_used_pct: hasStats ? numOrNull(stats.mem_used_pct) : null,
+    temp_c: rawTemp !== null && rawTemp > 0 ? rawTemp : null,
+    hdd_temp_c: rawHddTemp !== null && rawHddTemp > 0 ? rawHddTemp : null,
+    fan_rpm: hasStats ? numOrNull(stats.fan_rpm) : null,
+    uptime_sec: hasStats ? numOrNull(stats.uptime_sec) : null,
+    storage: Array.isArray(stats.storage) ? (stats.storage as TopologyNode['storage']) : undefined,
+    storage_used_pct: hasStats ? numOrNull(stats.storage_used_pct) : null,
+    ...(sysDescr ? { sys_descr: sysDescr } : {}),
+    ...(serialNumber ? { serial_number: serialNumber } : {})
+  };
+}
+
+function resolveWifiClientStats(
+  ctx: HostBuildCtx,
+  mac: string | null,
+  resolvedIp: string | null
+): {
+  stats: Record<string, unknown>;
+  statsSource: HostStatsSource;
+  allIps: string[];
+} {
+  if (mac) {
+    const picked = pickHostIpAndStats(ctx, mac);
+    if (picked.statsSource !== null) {
+      return { stats: picked.stats, statsSource: picked.statsSource, allIps: picked.allIps };
+    }
+  }
+  if (resolvedIp) {
+    const found = lookupHostStatsByIps(ctx, [resolvedIp]);
+    if (found) {
+      return { stats: found.stats, statsSource: found.statsSource, allIps: [] };
+    }
+  }
+  return { stats: {}, statsSource: null, allIps: [] };
+}
+
 function buildHostNode(
   ctx: HostBuildCtx,
   opts: {
@@ -321,7 +439,6 @@ function buildHostNode(
 ): TopologyNode {
   const ov = ctx.input.nodeOverrides?.get(opts.id);
   const lease = ctx.input.dhcpLeases.get(opts.mac);
-  const hasStats = Object.keys(opts.stats).length > 0;
   const realNm = firstNonEmpty(linuxHostname(opts.stats), lease?.hostname);
   const aliasNm = firstNonEmpty(lease?.comment);
   const customNm = firstNonEmpty(ov?.display_name);
@@ -335,12 +452,7 @@ function buildHostNode(
     ip: resolvedIp,
     mac: opts.mac
   });
-  const rawTemp = numOrNull(opts.stats.temp_c);
-  const cleanTemp = rawTemp !== null && rawTemp > 0 ? rawTemp : null;
   const isPub = isPublicIp(resolvedIp);
-  const storage = Array.isArray(opts.stats.storage)
-    ? (opts.stats.storage as TopologyNode['storage'])
-    : undefined;
   return {
     id: opts.id,
     name: primaryName,
@@ -358,13 +470,7 @@ function buildHostNode(
     custom_name: customNm,
     alias: aliasNm,
     parent_tag: opts.parentTag ?? null,
-    cpu_pct: hasStats ? numOrNull(opts.stats.cpu_pct) : null,
-    mem_used_pct: hasStats ? numOrNull(opts.stats.mem_used_pct) : null,
-    temp_c: cleanTemp,
-    fan_rpm: hasStats ? numOrNull(opts.stats.fan_rpm) : null,
-    uptime_sec: hasStats ? numOrNull(opts.stats.uptime_sec) : null,
-    storage,
-    storage_used_pct: hasStats ? numOrNull(opts.stats.storage_used_pct) : null
+    ...extractHostTelemetry(opts.stats)
   };
 }
 
@@ -423,6 +529,7 @@ export function appendRouterNodes(
       type: 'router',
       ip: r.ip,
       ...(routerMac ? { mac: routerMac } : {}),
+      ...(r.topo?.serial_number ? { serial_number: r.topo.serial_number } : {}),
       status: r.miss_count >= MAX_STALE_MISSES ? 'stale' : 'up',
       cpu_pct: m?.cpu_pct ?? null,
       mem_used_pct: m?.mem_used_pct ?? null,
@@ -446,6 +553,96 @@ export function appendRouterNodes(
   }
 }
 
+function recordExclusiveAnchor(
+  anchorUpserts: Map<string, DbPortAnchor> | undefined,
+  freezeAnchors: boolean,
+  mac: string,
+  sw: ManagedDevice,
+  ifIdx: number,
+  portLabel: string,
+  speedMbps: number | null,
+  managedMacs: ReadonlySet<string>,
+  apMacs: ReadonlySet<string> | undefined,
+  nowTs: number | undefined
+): void {
+  if (!anchorUpserts || freezeAnchors) return;
+  const normMac = normalizeMac(mac);
+  if (!normMac || apMacs?.has(normMac) || managedMacs.has(normMac)) return;
+  const ts = nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+  anchorUpserts.set(normMac, {
+    mac: normMac,
+    switch_id: sw.id,
+    if_index: ifIdx,
+    port_label: portLabel,
+    last_fdb_ts: ts,
+    last_speed_mbps: speedMbps,
+    updated_at: ts
+  });
+}
+
+function placeMultiMacPort(opts: {
+  readonly remainingMacs: readonly string[];
+  readonly sw: ManagedDevice;
+  readonly ifIdx: number;
+  readonly plbl: string;
+  readonly pCustomLbl: string | null;
+  readonly speedMbps: number | null;
+  readonly ctx: HostBuildCtx;
+  readonly pushNode: (node: TopologyNode) => boolean;
+  readonly links: TopologyLink[];
+  readonly placeAccessHost: (
+    mac: string,
+    sourceId: string,
+    linkLabel: string | undefined,
+    parentTag: string | null,
+    isRouterSource?: boolean
+  ) => void;
+  readonly recordAnchor: (
+    mac: string,
+    sw: ManagedDevice,
+    ifIdx: number,
+    portLabel: string,
+    speedMbps: number | null
+  ) => void;
+}): void {
+  const { remainingMacs, sw, ifIdx, plbl, pCustomLbl, speedMbps, ctx, pushNode, links } = opts;
+  const hvMac = findPromotableHypervisorMac(remainingMacs, ctx);
+  if (hvMac) {
+    opts.placeAccessHost(hvMac, sw.id, plbl, pCustomLbl);
+    opts.recordAnchor(hvMac, sw, ifIdx, plbl, speedMbps);
+    const hvNodeId = resolveEndpointNodeId(hvMac, ctx.input.nodeIdentities);
+    for (const m of remainingMacs) {
+      if (m === hvMac || resolveEndpointNodeId(m, ctx.input.nodeIdentities) === hvNodeId) {
+        continue;
+      }
+      opts.placeAccessHost(m, hvNodeId, undefined, null);
+    }
+    return;
+  }
+  const hubId = `hub:${sw.id}:if${String(ifIdx)}`;
+  const hubOv = ctx.input.nodeOverrides?.get(hubId);
+  const discoveryPending = ctx.input.initialDiscoveryDone === false;
+  const cls = classifyMultiMacPort(
+    remainingMacs,
+    ctx.input.oui,
+    null,
+    hubOv ?? null,
+    discoveryPending
+  );
+  pushNode({
+    id: hubId,
+    name: hubOv?.display_name ?? pCustomLbl ?? plbl,
+    type: 'hub',
+    hub_kind: cls.kind as HubKind,
+    mac_count: remainingMacs.length,
+    status: 'up',
+    source: 'fdb',
+    classification: classificationToJson(cls)
+  });
+  links.push({ source: sw.id, target: hubId, label: plbl, status: 'up' });
+  for (const m of remainingMacs) opts.placeAccessHost(m, hubId, undefined, null);
+}
+
 function appendSwitchAccessHosts(
   switches: readonly ManagedDevice[],
   routers: readonly ManagedDevice[],
@@ -453,12 +650,34 @@ function appendSwitchAccessHosts(
   managedMacs: ReadonlySet<string>,
   ctx: HostBuildCtx,
   placedMacs: Set<string>,
-  pushNode: (node: TopologyNode) => void,
-  links: TopologyLink[]
+  pushNode: (node: TopologyNode) => boolean,
+  links: TopologyLink[],
+  apMacs?: ReadonlySet<string>,
+  anchorUpserts?: Map<string, DbPortAnchor>,
+  nowTs?: number
 ): void {
-  const oui = ctx.input.oui;
-  const discoveryPending = ctx.input.initialDiscoveryDone === false;
+  const freezeAnchors = ctx.input.wifiData.stale;
   const hostSeenOnAccess = new Set<string>();
+  const recordAnchor = (
+    mac: string,
+    sw: ManagedDevice,
+    ifIdx: number,
+    portLabel: string,
+    speedMbps: number | null
+  ): void => {
+    recordExclusiveAnchor(
+      anchorUpserts,
+      freezeAnchors,
+      mac,
+      sw,
+      ifIdx,
+      portLabel,
+      speedMbps,
+      managedMacs,
+      apMacs,
+      nowTs
+    );
+  };
   const placeAccessHost = (
     mac: string,
     sourceId: string,
@@ -467,7 +686,7 @@ function appendSwitchAccessHosts(
     isRouterSource = false
   ): void => {
     const { ip, stats, statsSource, allIps } = pickHostIpAndStats(ctx, mac);
-    const nid = `host:${mac}`;
+    const nid = resolveEndpointNodeId(mac, ctx.input.nodeIdentities);
     const rw = isRouterSource ? ctx.input.routerWifiClients?.get(mac) : undefined;
     const baseNode = buildHostNode(ctx, {
       id: nid,
@@ -479,19 +698,21 @@ function appendSwitchAccessHosts(
       source: statsSource ? `fdb+arp+${statsSource}` : ip ? 'fdb+arp' : 'fdb',
       parentTag
     });
-    pushNode(
+    const shouldLink = pushNode(
       rw && baseNode.type === 'host' ? { ...baseNode, band: rw.band, rssi: rw.rssi } : baseNode
     );
-    const wifiLabel = rw ? formatWifiClientLinkLabel(rw.band, rw.rssi) : undefined;
-    const finalLabel = wifiLabel ?? linkLabel;
-    links.push({
-      source: sourceId,
-      target: nid,
-      status: 'up',
-      ...(rw ? { band: rw.band } : {}),
-      ...(rw && rw.rssi !== null ? { rssi: rw.rssi } : {}),
-      ...(finalLabel !== undefined ? { label: finalLabel } : {})
-    });
+    if (shouldLink && sourceId !== nid) {
+      const wifiLabel = rw ? formatWifiClientLinkLabel(rw.band, rw.rssi) : undefined;
+      const finalLabel = wifiLabel ?? linkLabel;
+      setParentLink(links, {
+        source: sourceId,
+        target: nid,
+        status: 'up',
+        ...(rw ? { band: rw.band } : {}),
+        ...(rw && rw.rssi !== null ? { rssi: rw.rssi } : {}),
+        ...(finalLabel !== undefined ? { label: finalLabel } : {})
+      });
+    }
     hostSeenOnAccess.add(mac);
     placedMacs.add(mac);
   };
@@ -500,7 +721,8 @@ function appendSwitchAccessHosts(
     switches,
     depthMap,
     managedMacs,
-    routers
+    routers,
+    apMacs
   )) {
     const leafMacs = [...macsOnPort]
       .filter((m) => !managedMacs.has(m) && !placedMacs.has(m) && !hostSeenOnAccess.has(m))
@@ -512,51 +734,37 @@ function appendSwitchAccessHosts(
         ? portInfo.label
         : null;
 
-    const placeRouterWifi = (): string[] => {
-      if (sw.role !== 'router' || !ctx.input.routerWifiClients?.size) return leafMacs;
-      const nonWifi: string[] = [];
-      for (const m of leafMacs) {
-        if (ctx.input.routerWifiClients.has(m)) {
-          placeAccessHost(m, sw.id, plbl, pCustomLbl, true);
-        } else {
-          nonWifi.push(m);
-        }
-      }
-      return nonWifi;
-    };
-    const remainingMacs = placeRouterWifi();
+    const remainingMacs =
+      sw.role === 'router' && ctx.input.routerWifiClients?.size
+        ? leafMacs.filter((m) => {
+            if (!ctx.input.routerWifiClients?.has(m)) return true;
+            placeAccessHost(m, sw.id, plbl, pCustomLbl, true);
+            return false;
+          })
+        : leafMacs;
     if (remainingMacs.length === 1) {
       const singleMac = remainingMacs[0];
       if (!singleMac) continue;
       placeAccessHost(singleMac, sw.id, plbl, pCustomLbl, sw.role === 'router');
-      continue;
-    }
-    if (remainingMacs.length < HUB_MIN_MACS) continue;
-    const hvMac = findPromotableHypervisorMac(remainingMacs, ctx);
-    if (hvMac) {
-      placeAccessHost(hvMac, sw.id, plbl, pCustomLbl);
-      const hvNodeId = `host:${hvMac}`;
-      for (const m of remainingMacs) {
-        if (m === hvMac) continue;
-        placeAccessHost(m, hvNodeId, undefined, null);
+      if (!(sw.role === 'router' && ctx.input.routerWifiClients?.has(singleMac))) {
+        recordAnchor(singleMac, sw, ifIdx, plbl, portInfo?.speed_mbps ?? null);
       }
       continue;
     }
-    const hubId = `hub:${sw.id}:if${String(ifIdx)}`;
-    const hubOv = ctx.input.nodeOverrides?.get(hubId);
-    const cls = classifyMultiMacPort(remainingMacs, oui, null, hubOv ?? null, discoveryPending);
-    pushNode({
-      id: hubId,
-      name: hubOv?.display_name ?? pCustomLbl ?? plbl,
-      type: 'hub',
-      hub_kind: cls.kind as HubKind,
-      mac_count: remainingMacs.length,
-      status: 'up',
-      source: 'fdb',
-      classification: classificationToJson(cls)
+    if (remainingMacs.length < HUB_MIN_MACS) continue;
+    placeMultiMacPort({
+      remainingMacs,
+      sw,
+      ifIdx,
+      plbl,
+      pCustomLbl,
+      speedMbps: portInfo?.speed_mbps ?? null,
+      ctx,
+      pushNode,
+      links,
+      placeAccessHost,
+      recordAnchor
     });
-    links.push({ source: sw.id, target: hubId, label: plbl, status: 'up' });
-    for (const m of remainingMacs) placeAccessHost(m, hubId, undefined, null);
   }
 }
 
@@ -568,8 +776,11 @@ export function appendSwitchNodes(
   managedMacs: ReadonlySet<string>,
   ctx: HostBuildCtx,
   placedMacs: Set<string>,
-  pushNode: (node: TopologyNode) => void,
-  links: TopologyLink[]
+  pushNode: (node: TopologyNode) => boolean,
+  links: TopologyLink[],
+  apMacs?: ReadonlySet<string>,
+  anchorUpserts?: Map<string, DbPortAnchor>,
+  nowTs?: number
 ): void {
   for (const sw of switches) {
     const ports = sw.metrics?.ports ?? [];
@@ -598,6 +809,7 @@ export function appendSwitchNodes(
       type: 'switch',
       ip: sw.ip,
       mac: sw.topo?.bridge_mac ?? null,
+      ...(sw.topo?.serial_number ? { serial_number: sw.topo.serial_number } : {}),
       sys_descr: sw.sys_descr || null,
       status: sw.miss_count >= MAX_STALE_MISSES ? 'stale' : 'up',
       uptime_sec: sw.metrics?.uptime_sec ?? null,
@@ -626,15 +838,177 @@ export function appendSwitchNodes(
     ctx,
     placedMacs,
     pushNode,
-    links
+    links,
+    apMacs,
+    anchorUpserts,
+    nowTs
   );
+}
+
+interface ResolvedLivePortState {
+  readonly portLabel: string;
+  readonly portStatus: 'up' | 'down' | 'unknown';
+  readonly portSpeedMbps: number | null;
+  readonly fdbMacCount: number;
+}
+
+function resolveLivePortState(
+  sw: ManagedDevice,
+  ifIndex: number,
+  fallbackLabel: string | null,
+  managedMacs: ReadonlySet<string>
+): ResolvedLivePortState {
+  const fdbMacs = new Set<string>();
+  for (const row of sw.topo?.fdb ?? []) {
+    if (row.if_index === ifIndex && !managedMacs.has(row.mac)) fdbMacs.add(row.mac);
+  }
+  if (sw.role === 'router') {
+    const iface = sw.metrics?.interfaces?.find((it) => it.if_index === ifIndex);
+    return {
+      portLabel: firstNonEmpty(iface?.name, fallbackLabel) ?? `if${String(ifIndex)}`,
+      portStatus: iface ? iface.status : 'unknown',
+      portSpeedMbps: iface && iface.speed_mbps > 0 ? iface.speed_mbps : null,
+      fdbMacCount: fdbMacs.size
+    };
+  }
+  const port = sw.metrics?.ports?.find((p) => p.if_index === ifIndex);
+  return {
+    portLabel: firstNonEmpty(port?.display, fallbackLabel) ?? `if${String(ifIndex)}`,
+    portStatus: port ? port.status : 'unknown',
+    portSpeedMbps: port && port.speed_mbps > 0 ? port.speed_mbps : null,
+    fdbMacCount: fdbMacs.size
+  };
+}
+
+function appendSingleAnchoredHost(
+  ctx: HostBuildCtx,
+  mac: string,
+  anchor: DbPortAnchor,
+  sw: ManagedDevice,
+  managedMacs: ReadonlySet<string>,
+  placedMacs: Set<string>,
+  pushNode: (node: TopologyNode) => boolean,
+  links: TopologyLink[]
+): void {
+  const livePort = resolveLivePortState(sw, anchor.if_index, anchor.port_label, managedMacs);
+  const anchoredPort: AnchoredPortInfo = {
+    switch_id: anchor.switch_id,
+    if_index: anchor.if_index,
+    port_label: livePort.portLabel,
+    last_fdb_ts: anchor.last_fdb_ts,
+    last_speed_mbps: anchor.last_speed_mbps,
+    port_status: livePort.portStatus,
+    port_speed_mbps: livePort.portSpeedMbps
+  };
+  const nid = resolveEndpointNodeId(mac, ctx.input.nodeIdentities);
+  const ov = ctx.input.nodeOverrides?.get(nid);
+  const { ip, stats, statsSource, allIps } = pickHostIpAndStats(ctx, mac);
+
+  if (statsSource !== null) {
+    const node = buildHostNode(ctx, {
+      id: nid,
+      mac,
+      ip,
+      stats,
+      allIps,
+      status: 'up',
+      source: `anchored+${statsSource}`
+    });
+    if (pushNode({ ...node, anchored_port: anchoredPort })) {
+      setParentLink(links, {
+        source: anchor.switch_id,
+        target: nid,
+        label: livePort.portLabel,
+        status: 'up',
+        anchored: true
+      });
+    }
+    placedMacs.add(mac);
+    return;
+  }
+  if (ctx.lanArpByMac.has(mac)) {
+    const node = buildHostNode(ctx, {
+      id: nid,
+      mac,
+      ip: ip ?? ctx.lanArpByMac.get(mac) ?? null,
+      stats,
+      allIps,
+      status: 'arp',
+      source: 'anchored+arp'
+    });
+    if (pushNode({ ...node, anchored_port: anchoredPort })) {
+      setParentLink(links, {
+        source: anchor.switch_id,
+        target: nid,
+        label: livePort.portLabel,
+        status: 'arp',
+        anchored: true
+      });
+    }
+    placedMacs.add(mac);
+    return;
+  }
+  if (
+    ov?.wol_enabled !== true ||
+    !isWolStandbyPort(livePort.portStatus, livePort.portSpeedMbps, livePort.fdbMacCount)
+  ) {
+    return;
+  }
+  const off = ctx.input.offlineNodes?.get(nid);
+  const lease = ctx.input.dhcpLeases.get(mac);
+  const node = buildHostNode(ctx, {
+    id: nid,
+    mac,
+    ip: off?.ip ?? lease?.ip ?? ip ?? null,
+    stats: {},
+    allIps,
+    status: 'arp',
+    source: 'anchored_wol'
+  });
+  const wolNode: TopologyNode = {
+    ...node,
+    status: 'down',
+    ...(off?.name && !node.custom_name && node.name === nid ? { name: off.name } : {}),
+    anchored_port: anchoredPort,
+    wol_enabled: true,
+    wol_standby: true
+  };
+  if (pushNode(wolNode)) {
+    setParentLink(links, {
+      source: anchor.switch_id,
+      target: nid,
+      label: livePort.portLabel,
+      status: 'down',
+      anchored: true
+    });
+  }
+  placedMacs.add(mac);
+}
+
+export function appendAnchoredHosts(
+  ctx: HostBuildCtx,
+  portAnchors: ReadonlyMap<string, DbPortAnchor> | undefined,
+  invalidatedMacs: ReadonlySet<string>,
+  managedMacs: ReadonlySet<string>,
+  placedMacs: Set<string>,
+  pushNode: (node: TopologyNode) => boolean,
+  links: TopologyLink[]
+): void {
+  if (!portAnchors?.size) return;
+  for (const [rawMac, anchor] of portAnchors) {
+    const mac = normalizeMac(rawMac);
+    if (!mac || placedMacs.has(mac) || invalidatedMacs.has(mac) || managedMacs.has(mac)) continue;
+    const sw = ctx.input.devices.get(anchor.switch_id);
+    if (!sw || sw.last_ok_ts === null || sw.miss_count >= MAX_STALE_MISSES) continue;
+    appendSingleAnchoredHost(ctx, mac, anchor, sw, managedMacs, placedMacs, pushNode, links);
+  }
 }
 
 export function appendArpFallbackHosts(
   routers: readonly ManagedDevice[],
   ctx: HostBuildCtx,
   placedMacs: Set<string>,
-  pushNode: (node: TopologyNode) => void,
+  pushNode: (node: TopologyNode) => boolean,
   links: TopologyLink[]
 ): void {
   const primaryRouter = routers[0];
@@ -644,7 +1018,7 @@ export function appendArpFallbackHosts(
     const { ip, stats, statsSource, allIps } = pickHostIpAndStats(ctx, mac);
     const useIp = ip ?? fallbackIp;
     const hasStats = statsSource !== null;
-    const nid = `arp:${mac}`;
+    const nid = resolveEndpointNodeId(mac, ctx.input.nodeIdentities);
     const node = buildHostNode(ctx, {
       id: nid,
       mac,
@@ -654,22 +1028,23 @@ export function appendArpFallbackHosts(
       status: hasStats ? 'up' : 'arp',
       source: statsSource ? `arp+${statsSource}` : 'arp_fallback'
     });
-    pushNode(node);
-    const isPub = node.zone === 'public';
-    const statsLabel = statsSource === 'win_exporter' ? 'win_exporter' : 'SNMPv3';
-    const label = isPub
-      ? hasStats
-        ? `WAN / ${statsLabel}`
-        : 'Pública / DMZ'
-      : hasStats
-        ? statsLabel
-        : 'Caché ARP';
-    links.push({
-      source: primaryRouter.id,
-      target: nid,
-      status: hasStats ? 'up' : 'arp',
-      label
-    });
+    if (pushNode(node)) {
+      const isPub = node.zone === 'public';
+      const statsLabel = statsSource === 'win_exporter' ? 'win_exporter' : 'SNMPv3';
+      const label = isPub
+        ? hasStats
+          ? `WAN / ${statsLabel}`
+          : 'Pública / DMZ'
+        : hasStats
+          ? statsLabel
+          : 'Caché ARP';
+      setParentLink(links, {
+        source: primaryRouter.id,
+        target: nid,
+        status: hasStats ? 'up' : 'arp',
+        label
+      });
+    }
     placedMacs.add(mac);
   }
 }
@@ -686,7 +1061,7 @@ export function appendNvrNodes(
   if (!nvr) return;
   const nvrId = 'nvr:main';
   const nvrHostKey = extractHostFromSetting(input.settings.nvrHost);
-  const nvrMac = nvrHostKey ? (lanArpByIp.get(nvrHostKey) ?? null) : null;
+  const nvrMac = nvr.mac ?? (nvrHostKey ? (lanArpByIp.get(nvrHostKey) ?? null) : null);
   if (nvrMac) placedMacs.add(nvrMac);
   const nvrStatus = input.nvrLastErr ? 'stale' : 'up';
   pushNode({
@@ -695,6 +1070,7 @@ export function appendNvrNodes(
     type: 'nvr',
     ip: input.settings.nvrHost,
     mac: nvrMac,
+    ...(nvr.serial_number ? { serial_number: nvr.serial_number } : {}),
     status: nvrStatus,
     mem_used_pct: nvr.mem_used_pct,
     uptime_sec: nvr.uptime_sec,
@@ -771,11 +1147,12 @@ export function formatWifiClientLinkLabel(band: WifiBand, rssi: number | null): 
 
 export function appendWifiNodes(
   input: TopologyBuildInput,
+  ctx: HostBuildCtx,
   linkCtx: PortLinkCtx,
   lanArpByIp: ReadonlyMap<string, string>,
   placedMacs: Set<string>,
   nodes: readonly TopologyNode[],
-  pushNode: (node: TopologyNode) => void,
+  pushNode: (node: TopologyNode) => boolean,
   links: TopologyLink[]
 ): void {
   const apIdByMac = new Map<string, string>();
@@ -852,12 +1229,15 @@ export function appendWifiNodes(
     if (mac && placedMacs.has(mac)) return;
     if (mac) placedMacs.add(mac);
     const lease = mac ? input.dhcpLeases.get(mac) : undefined;
-    const clId = `wifi:${mac ?? cl.ip ?? cl.hostname ?? String(idx)}`;
+    const clId = mac
+      ? resolveEndpointNodeId(mac, input.nodeIdentities)
+      : `wifi:${cl.ip ?? cl.hostname ?? String(idx)}`;
     const clOv = input.nodeOverrides?.get(clId);
     const resolvedIp = cl.ip ?? lease?.ip ?? null;
     const clCustomName = firstNonEmpty(clOv?.display_name);
     const clRealName = firstNonEmpty(cl.hostname, lease?.hostname);
-    pushNode({
+    const { stats, statsSource, allIps } = resolveWifiClientStats(ctx, mac, resolvedIp);
+    const shouldLink = pushNode({
       id: clId,
       name: resolveCanonicalNodeName({
         id: clId,
@@ -873,8 +1253,10 @@ export function appendWifiNodes(
       ...(lease?.disabled ? { arp_disabled: true } : {}),
       type: 'wifi_client',
       ip: resolvedIp,
+      ...(allIps.length > 1 ? { all_ips: allIps } : {}),
       mac,
       status: 'up',
+      ...(statsSource ? { source: `wifi+${statsSource}`, ...extractHostTelemetry(stats) } : {}),
       band: cl.band,
       rssi: cl.rssi,
       tx_rate_mbps: cl.tx_rate_mbps ?? null,
@@ -884,9 +1266,9 @@ export function appendWifiNodes(
     const clientApMac = normalizeMac(cl.ap_mac);
     const apId =
       (clientApMac ? (apIdByMac.get(clientApMac) ?? `ap:${clientApMac}`) : undefined) ?? firstApId;
-    if (apId) {
+    if (shouldLink && apId) {
       const label = formatWifiClientLinkLabel(cl.band, cl.rssi);
-      links.push({
+      setParentLink(links, {
         source: apId,
         target: clId,
         status: 'up',

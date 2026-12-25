@@ -5,6 +5,7 @@
  */
 import { macLaaKey, mergeLinkedMacs, normalizeMac } from '../shared/mac.ts';
 import type { MeshClient, TopologyLink, TopologyNode } from '../shared/types.ts';
+import type { DbNodeIdentity } from './db.ts';
 import type { RouterWifiClient } from './routerWifi.ts';
 
 function recordLinkedMac(
@@ -36,15 +37,32 @@ function addExplicitLinks(
 export function seedExplicitLinkedMacs(
   wifiClients: readonly MeshClient[],
   routerWifiClients: ReadonlyMap<string, RouterWifiClient> | undefined,
-  placedMacs: Set<string>
+  placedMacs: Set<string>,
+  nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>
 ): Map<string, Set<string>> {
   const linkedByPrimary = new Map<string, Set<string>>();
+  const liveWifiPrimaryMacs = new Set<string>();
   for (const client of wifiClients) {
-    addExplicitLinks(linkedByPrimary, placedMacs, normalizeMac(client.mac), client.linked_macs);
+    const mac = normalizeMac(client.mac);
+    if (mac) liveWifiPrimaryMacs.add(mac);
+    addExplicitLinks(linkedByPrimary, placedMacs, mac, client.linked_macs);
   }
   if (routerWifiClients) {
     for (const rw of routerWifiClients.values()) {
+      liveWifiPrimaryMacs.add(rw.mac);
       addExplicitLinks(linkedByPrimary, placedMacs, rw.mac, rw.link_macs);
+    }
+  }
+  if (nodeIdentities) {
+    for (const ident of nodeIdentities.values()) {
+      if (ident.id_type !== 'mac' || !ident.node_id.startsWith('dev:')) continue;
+      const primaryMac = normalizeMac(ident.node_id.slice('dev:'.length));
+      const secMac = normalizeMac(ident.id_value);
+      if (!primaryMac || !secMac || primaryMac === secMac) continue;
+      if (liveWifiPrimaryMacs.has(primaryMac)) {
+        recordLinkedMac(linkedByPrimary, primaryMac, secMac);
+        placedMacs.add(secMac);
+      }
     }
   }
   return linkedByPrimary;

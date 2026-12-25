@@ -3,7 +3,15 @@
  */
 import { normalizeMac } from '../shared/mac.ts';
 import type { RouterRestTarget } from './config.ts';
+import { parseDhcpConflictRow, type RawDhcpConflict } from './dhcpConflictParser.ts';
 import { fetchRouterRestArray, toTrimmedOrNull } from './routerRestHttp.ts';
+
+export type { RawDhcpConflict };
+
+export interface DhcpCollectionResult {
+  readonly leases: Map<string, DhcpLeaseEntry>;
+  readonly conflicts: RawDhcpConflict[];
+}
 
 export interface DhcpLeaseEntry {
   readonly ip: string | null;
@@ -34,19 +42,25 @@ function parseSingleLease(row: unknown): { mac: string; entry: DhcpLeaseEntry } 
   };
 }
 
-export function parseDhcpLeases(rawLeases: readonly unknown[]): Map<string, DhcpLeaseEntry> {
-  const result = new Map<string, DhcpLeaseEntry>();
+export function parseDhcpLeasesWithConflicts(rawLeases: readonly unknown[]): DhcpCollectionResult {
+  const leases = new Map<string, DhcpLeaseEntry>();
+  const conflicts: RawDhcpConflict[] = [];
   for (const row of rawLeases) {
+    const conflict = parseDhcpConflictRow(row);
+    if (conflict) {
+      conflicts.push(conflict);
+      continue;
+    }
     const parsed = parseSingleLease(row);
     if (!parsed) continue;
     const { mac, entry } = parsed;
-    const existing = result.get(mac);
+    const existing = leases.get(mac);
     if (!existing) {
       if (entry.status === 'bound' || entry.comment) {
-        result.set(mac, entry);
+        leases.set(mac, entry);
       }
     } else if (entry.status === 'bound' && existing.status !== 'bound') {
-      result.set(mac, {
+      leases.set(mac, {
         ip: entry.ip ?? existing.ip,
         hostname: entry.hostname ?? existing.hostname,
         comment: entry.comment ?? existing.comment,
@@ -54,12 +68,22 @@ export function parseDhcpLeases(rawLeases: readonly unknown[]): Map<string, Dhcp
       });
     }
   }
-  return result;
+  return { leases, conflicts };
+}
+
+export function parseDhcpLeases(rawLeases: readonly unknown[]): Map<string, DhcpLeaseEntry> {
+  return parseDhcpLeasesWithConflicts(rawLeases).leases;
+}
+
+export async function collectDhcpLeasesWithConflicts(
+  target: RouterRestTarget
+): Promise<DhcpCollectionResult> {
+  const parsed = await fetchRouterRestArray(target, '/rest/ip/dhcp-server/lease', 'DHCP leases');
+  return parseDhcpLeasesWithConflicts(parsed);
 }
 
 export async function collectDhcpLeases(
   target: RouterRestTarget
 ): Promise<Map<string, DhcpLeaseEntry>> {
-  const parsed = await fetchRouterRestArray(target, '/rest/ip/dhcp-server/lease', 'DHCP leases');
-  return parseDhcpLeases(parsed);
+  return (await collectDhcpLeasesWithConflicts(target)).leases;
 }

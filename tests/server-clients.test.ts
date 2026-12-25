@@ -16,7 +16,6 @@ import {
 } from '../src/server/portClassifier.ts';
 import {
   computeCpuDeltaPct,
-  parseHardwareExporterMetrics,
   parseWindowsExporterMetrics
 } from '../src/server/winExporterClient.ts';
 
@@ -81,7 +80,7 @@ describe('server/dhcpClient', () => {
 });
 
 describe('server/winExporterClient', () => {
-  it('parses windows_exporter, CPU delta, and hardware_exporter metrics', () => {
+  it('parses windows_exporter metrics and CPU delta', () => {
     const text = [
       'windows_cpu_time_seconds_total{core="0,0",mode="idle"} 900',
       'windows_cpu_time_seconds_total{core="0,0",mode="user"} 100',
@@ -100,13 +99,26 @@ describe('server/winExporterClient', () => {
     expect(parsed.storage_used_pct).toBe(75);
     expect(computeCpuDeltaPct([800, 900], 900, 1000)).toBe(0);
     expect(computeCpuDeltaPct([800, 850], 900, 1000)).toBe(33.3);
+  });
 
-    const hw = parseHardwareExporterMetrics(
-      'hw_cpu_package_temp_celsius 62\nhw_storage_temperature_composite 41\nhw_fan_rpm 1200\n'
+  it('resolves windows_dmi_info serial with product_serial -> board_serial -> product_uuid precedence', () => {
+    const fromProduct = parseWindowsExporterMetrics(
+      'windows_dmi_info{product_serial="SANRCX04Z785439",board_serial="MB-001",product_uuid="11111111-2222-3333-4444-555555555555"} 1',
+      1000
     );
-    expect(hw.temp_c).toBe(62);
-    expect(hw.hdd_temp_c).toBe(41);
-    expect(hw.fan_rpm).toBe(1200);
+    expect(fromProduct.serial_number).toBe('SANRCX04Z785439');
+
+    const fromBoard = parseWindowsExporterMetrics(
+      'windows_dmi_info{product_serial="System Serial Number",board_serial="220809415701434",product_uuid="11111111-2222-3333-4444-555555555555"} 1',
+      1000
+    );
+    expect(fromBoard.serial_number).toBe('220809415701434');
+
+    const fromUuid = parseWindowsExporterMetrics(
+      'windows_dmi_info{product_serial="Default string",board_serial="To be filled by O.E.M.",product_uuid="11111111-2222-3333-4444-555555555555"} 1',
+      1000
+    );
+    expect(fromUuid.serial_number).toBe('11111111-2222-3333-4444-555555555555');
   });
 });
 

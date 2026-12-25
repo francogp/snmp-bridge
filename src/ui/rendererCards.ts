@@ -3,11 +3,14 @@
  */
 import { fmtUptime } from '../shared/format.ts';
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
-import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import type { TopologyLink, TopologyNode, WolUiState } from '../shared/types.ts';
+import { isNodeWolOnline } from '../shared/wol.ts';
+import { formatHubKind } from './detailLabels.ts';
 import {
   createFaIconSvg,
   FA_ALERT_ICONS,
   FA_DEVICE_ICONS,
+  FA_UI_ICONS,
   iconStripeWidth,
   resolveDeviceKind,
   stripeGlyphColor
@@ -22,6 +25,7 @@ import {
   type GaugeEntry
 } from './gauges.ts';
 import type { NodePosition } from './layout.ts';
+import { ANCHOR_TAB_PROTRUSION_PX, hasBottomAnchorTab } from './layoutHostState.ts';
 import { COLOR_CRIT, COLOR_WARN } from './metricThresholds.ts';
 import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
 import { nodeColor } from './nodeColors.ts';
@@ -59,6 +63,7 @@ const CARD_RX = 8;
 const AURA_PAD = 5;
 const AURA_RX = 12;
 const CRIT_STROKE_W = 2.6;
+const WARN_STROKE_W = 2.2;
 const STD_STROKE_W = 2;
 const WIDE_GAUGE_TEXT_LEN = 7;
 const GAUGE_PAD_X = 11;
@@ -83,12 +88,6 @@ const EXPAND_PAD_W = 12;
 const EXPAND_H = 16;
 const EXPAND_RX = 8;
 
-const HUB_KIND_LABELS = new Map<string, string>([
-  ['virtual_host', 'Hipervisor / VMs'],
-  ['multi_nic', 'Multi-interfaz'],
-  ['pending', 'Escaneando…']
-]);
-
 export interface NodeCardCallbacks {
   readonly expandedParents: Set<string>;
   readonly expandAllHosts: boolean;
@@ -97,6 +96,8 @@ export interface NodeCardCallbacks {
   readonly sizeById?: ReadonlyMap<string, { readonly w: number; readonly h: number }>;
   readonly alertsById?: ReadonlyMap<string, readonly NodeAlert[]>;
   readonly thresholdsConfig?: ThresholdsConfig;
+  readonly wolStates?: ReadonlyMap<string, WolUiState>;
+  readonly onWakeNode?: (node: TopologyNode) => void;
   readonly isDragging: () => boolean;
   readonly shouldSelect: (clientX: number, clientY: number) => boolean;
   readonly onSelectNode: (node: TopologyNode, linkInfo?: TopologyLink) => void;
@@ -130,10 +131,10 @@ function gaugeSubtitle(node: TopologyNode): string {
   const parts: string[] = [];
   if (node.is_hypervisor) parts.push('Hipervisor');
   if (node.type === 'router' && node.uptime_sec !== null && node.uptime_sec !== undefined) {
-    parts.push(`up ${fmtUptime(node.uptime_sec)}`);
+    parts.push(`Activo ${fmtUptime(node.uptime_sec)}`);
   }
   if (node.type === 'nvr' && node.cameras_total !== null && node.cameras_total !== undefined) {
-    parts.push(`${node.cameras_online ?? 0}/${node.cameras_total} cam`);
+    parts.push(`${node.cameras_online ?? 0}/${node.cameras_total} cám.`);
   }
   if (node.type === 'ap' && node.location) parts.push(node.location);
   const vmLine = vmHostLine(node);
@@ -153,10 +154,10 @@ function gaugeSubtitle(node: TopologyNode): string {
 function formatSwitchCardLine(node: Extract<TopologyNode, { type: 'switch' }>): string {
   const parts: string[] = [];
   if (node.ports_total !== null && node.ports_total !== undefined) {
-    parts.push(`${node.ports_up ?? 0}/${node.ports_total} UP`);
+    parts.push(`${node.ports_up ?? 0}/${node.ports_total} activos`);
   }
   if (node.uptime_sec !== null && node.uptime_sec !== undefined) {
-    parts.push(`up ${fmtUptime(node.uptime_sec)}`);
+    parts.push(`Activo ${fmtUptime(node.uptime_sec)}`);
   }
   return parts.join(' · ');
 }
@@ -180,15 +181,14 @@ function shortVendor(vendor: string | null | undefined, innerW?: number): string
 }
 
 function cardLine(node: TopologyNode): string {
-  if (node.type === 'wan') return 'wan';
+  if (node.type === 'wan') return 'WAN';
   if (node.type === 'switch') return formatSwitchCardLine(node);
   if (node.type === 'camera') {
-    if (node.status === 'up') return node.ip ?? 'online';
-    return node.dropped ? 'caida' : 'sin uso';
+    if (node.status === 'up') return node.ip ?? 'En línea';
+    return node.dropped ? 'Caída' : 'Sin uso';
   }
   if (node.type === 'hub') {
-    const kind =
-      node.hub_kind !== undefined ? (HUB_KIND_LABELS.get(node.hub_kind) ?? 'No admin') : 'No admin';
+    const kind = node.hub_kind !== undefined ? formatHubKind(node.hub_kind) : 'No administrable';
     return `${kind} · ${node.mac_count ?? 0} MACs`;
   }
   const vmLine = vmHostLine(node);
@@ -518,14 +518,20 @@ function renderCornerIconBadge(opts: {
   opts.g.appendChild(badge);
 }
 
-function renderGhostBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
+function renderGhostBadge(
+  g: SVGGElement,
+  w: number,
+  h: number,
+  stripeW: number,
+  saved: boolean
+): void {
   renderCornerIconBadge({
     g,
     w,
     h,
     stripeW,
     className: 'sb-ghost-badge',
-    title: 'Pendiente de limpieza (fuera de ARP)',
+    title: saved ? 'Desconectado (equipo guardado)' : 'Pendiente de limpieza (fuera de ARP)',
     fill: '#334155',
     stroke: '#64748b',
     strokeWidth: 1,
@@ -685,7 +691,7 @@ function renderAlertBadge(
   alerts: readonly NodeAlert[],
   rightEdge: number,
   h: number,
-  hasCrit: boolean,
+  severity: 'crit' | 'warn',
   borderStroke: string
 ): void {
   const iconSeverity = new Map<NodeAlert['icon'], NodeAlert['level']>();
@@ -702,21 +708,20 @@ function renderAlertBadge(
   const by = -h / DOUBLE - ALERT_OFFSET_Y;
   const startX = bx + (bw - contentW) / DOUBLE;
   const badge = svgEl('g', { class: 'sb-alert-badge' });
-  if (hasCrit) {
-    badge.appendChild(
-      svgEl('rect', {
-        class: 'sb-intruder-halo',
-        x: bx - RACK_EAR_STROKE_PAD,
-        y: by - RACK_EAR_STROKE_PAD,
-        width: bw + RACK_EAR_STROKE_PAD * DOUBLE,
-        height: ALERT_H + RACK_EAR_STROKE_PAD * DOUBLE,
-        rx: ALERT_RX + RACK_EAR_STROKE_PAD,
-        fill: 'none',
-        stroke: '#ef4444',
-        'stroke-width': RACK_EAR_STROKE_W_CRIT
-      })
-    );
-  }
+  const isCrit = severity === 'crit';
+  badge.appendChild(
+    svgEl('rect', {
+      class: isCrit ? 'sb-crit-halo' : 'sb-warn-halo',
+      x: bx - RACK_EAR_STROKE_PAD,
+      y: by - RACK_EAR_STROKE_PAD,
+      width: bw + RACK_EAR_STROKE_PAD * DOUBLE,
+      height: ALERT_H + RACK_EAR_STROKE_PAD * DOUBLE,
+      rx: ALERT_RX + RACK_EAR_STROKE_PAD,
+      fill: 'none',
+      stroke: isCrit ? '#ef4444' : '#f59e0b',
+      'stroke-width': isCrit ? RACK_EAR_STROKE_W_CRIT : STD_STROKE_W
+    })
+  );
   badge.appendChild(
     svgEl('rect', {
       x: bx,
@@ -747,14 +752,17 @@ function renderExpandPill(
   g: SVGGElement,
   nodeId: string,
   hiddenCount: number,
+  w: number,
   h: number,
+  shiftLeft: boolean,
   cb: NodeCardCallbacks
-): void {
+): number {
   const isExp = cb.expandedParents.has(nodeId);
   const btxt = isExp ? '− hosts' : `+${hiddenCount} hosts`;
   const bw = Math.max(EXPAND_MIN_W, btxt.length * EXPAND_CHAR_W + EXPAND_PAD_W);
+  const tx = shiftLeft ? -w / DOUBLE + bw / DOUBLE + 8 : 0;
   const bg = svgEl('g', {
-    transform: `translate(0, ${h / DOUBLE + EXPAND_H / DOUBLE + 2})`,
+    transform: `translate(${tx}, ${h / DOUBLE + EXPAND_H / DOUBLE + 2})`,
     'data-no-pan': '1',
     role: 'button',
     tabindex: 0,
@@ -813,6 +821,235 @@ function renderExpandPill(
     bg.removeEventListener('keydown', onKeyDown);
   });
   g.appendChild(bg);
+  return bw;
+}
+
+const ANCHOR_TAB_H = 20;
+const ANCHOR_TAB_RX = 10;
+const ANCHOR_TAB_PAD_X = 8;
+const ANCHOR_TAB_ICON_SIZE = 11;
+const ANCHOR_TAB_ICON_GAP = 4;
+const ANCHOR_TAB_CHAR_W = 6.1;
+const ANCHOR_TAB_HIT_H = 28;
+const ANCHOR_TAB_RIGHT_INSET = 8;
+const ANCHOR_TAB_MIN_GAP = 24;
+const ANCHOR_TAB_STROKE_W = 1.2;
+
+interface AnchorTabSpec {
+  readonly label: string;
+  readonly stroke: string;
+  readonly fill: string;
+  readonly icon: 'anchor' | 'power' | 'bolt';
+  readonly interactive: boolean;
+  readonly title?: string;
+}
+
+function resolveAnchorTabSpec(
+  node: TopologyNode,
+  wolState: WolUiState | undefined
+): AnchorTabSpec | null {
+  const isAnchoredOnline = node.source?.startsWith('anchored+') && node.status === 'up';
+  const wolEnabled = node.wol_enabled === true;
+  if (wolState === 'sending' || wolState === 'waking') {
+    return {
+      label: 'DESPERTANDO…',
+      stroke: '#f59e0b',
+      fill: '#231c10',
+      icon: 'bolt',
+      interactive: false
+    };
+  }
+  if (wolState === 'timeout') {
+    return {
+      label: 'SIN RESPUESTA',
+      stroke: '#f59e0b',
+      fill: '#231c10',
+      icon: 'power',
+      interactive: true
+    };
+  }
+  if (wolState === 'error') {
+    return {
+      label: 'ERROR WOL',
+      stroke: '#ef4444',
+      fill: '#281518',
+      icon: 'power',
+      interactive: true
+    };
+  }
+  if (wolEnabled && !isNodeWolOnline(node)) {
+    const spd = node.anchored_port?.port_speed_mbps;
+    const speedTag =
+      node.wol_standby === true && spd !== null && spd !== undefined && spd > 0
+        ? ` ${String(Math.round(spd))}M`
+        : '';
+    return {
+      label: `WOL${speedTag}`,
+      stroke: '#06b6d4',
+      fill: '#0f2228',
+      icon: 'power',
+      interactive: true,
+      title: 'Wake-on-LAN habilitado (clic para despertar)'
+    };
+  }
+  if (isAnchoredOnline) {
+    if (wolEnabled) {
+      return {
+        label: 'ANCLADO · WOL',
+        stroke: '#16a34a',
+        fill: '#102218',
+        icon: 'power',
+        interactive: false,
+        title: 'Equipo anclado con Wake-on-LAN habilitado'
+      };
+    }
+    const via = node.source === 'anchored+win_exporter' ? 'WIN' : 'SNMP';
+    return {
+      label: `ANCLADO · ${via}`,
+      stroke: '#16a34a',
+      fill: '#102218',
+      icon: 'anchor',
+      interactive: false
+    };
+  }
+  if (wolEnabled) {
+    return {
+      label: 'WOL',
+      stroke: '#06b6d4',
+      fill: '#0f2228',
+      icon: 'power',
+      interactive: false,
+      title: 'Wake-on-LAN habilitado (equipo en línea)'
+    };
+  }
+  return null;
+}
+
+function estimateAnchorTabWidth(label: string): number {
+  return Math.round(
+    ANCHOR_TAB_PAD_X * DOUBLE +
+      ANCHOR_TAB_ICON_SIZE +
+      ANCHOR_TAB_ICON_GAP +
+      label.length * ANCHOR_TAB_CHAR_W
+  );
+}
+
+function renderAnchorTab(
+  g: SVGGElement,
+  node: TopologyNode,
+  w: number,
+  h: number,
+  expandW: number,
+  cb?: NodeCardCallbacks
+): void {
+  const wolState = cb?.wolStates?.get(node.id);
+  const spec = resolveAnchorTabSpec(node, wolState);
+  if (!spec) return;
+  let label = spec.label;
+  let tabW = estimateAnchorTabWidth(label);
+  if (expandW > 0 && expandW + tabW + ANCHOR_TAB_MIN_GAP > w && label.startsWith('ANCLADO')) {
+    label = 'ANCLADO';
+    tabW = estimateAnchorTabWidth(label);
+  }
+  const tabX = w / DOUBLE - tabW - ANCHOR_TAB_RIGHT_INSET;
+  const tabY = h / DOUBLE - (ANCHOR_TAB_H - ANCHOR_TAB_PROTRUSION_PX);
+  const isInteractive = spec.interactive && Boolean(cb?.onWakeNode);
+  const tabG = svgEl('g', {
+    class: `sb-anchor-tab${isInteractive ? ' sb-anchor-tab-interactive' : ''}`,
+    ...(isInteractive
+      ? {
+          'data-no-pan': '1',
+          role: 'button',
+          tabindex: 0,
+          'aria-label': `${label} — Despertar ${node.name} con Wake-on-LAN`
+        }
+      : {})
+  });
+  if (spec.title) {
+    tabG.appendChild(svgEl('title', {}, spec.title));
+  }
+  if (isInteractive) tabG.style.cursor = 'pointer';
+  if (isInteractive) {
+    tabG.appendChild(
+      svgEl('rect', {
+        x: tabX,
+        y: tabY - (ANCHOR_TAB_HIT_H - ANCHOR_TAB_H) / DOUBLE,
+        width: tabW,
+        height: ANCHOR_TAB_HIT_H,
+        rx: ANCHOR_TAB_RX,
+        fill: 'transparent'
+      })
+    );
+  }
+  tabG.appendChild(
+    svgEl('rect', {
+      x: tabX,
+      y: tabY,
+      width: tabW,
+      height: ANCHOR_TAB_H,
+      rx: ANCHOR_TAB_RX,
+      fill: spec.fill,
+      stroke: spec.stroke,
+      'stroke-width': ANCHOR_TAB_STROKE_W
+    })
+  );
+  const iconDef =
+    spec.icon === 'anchor'
+      ? FA_UI_ICONS.anchor
+      : spec.icon === 'bolt'
+        ? FA_ALERT_ICONS.ipConflict
+        : FA_ALERT_ICONS.fanStopped;
+  tabG.appendChild(
+    createFaIconSvg(iconDef, {
+      size: ANCHOR_TAB_ICON_SIZE,
+      fill: spec.stroke,
+      x: tabX + ANCHOR_TAB_PAD_X,
+      y: tabY + (ANCHOR_TAB_H - ANCHOR_TAB_ICON_SIZE) / DOUBLE,
+      ariaHidden: true
+    })
+  );
+  tabG.appendChild(
+    svgEl(
+      'text',
+      {
+        x: tabX + ANCHOR_TAB_PAD_X + ANCHOR_TAB_ICON_SIZE + ANCHOR_TAB_ICON_GAP,
+        y: tabY + ANCHOR_TAB_H / DOUBLE + BADGE_BASELINE_OFFSET,
+        fill: '#f4f4f5',
+        'font-size': 10,
+        'font-weight': FONT_WEIGHT_SEMIBOLD,
+        'text-anchor': 'start'
+      },
+      label
+    )
+  );
+  if (spec.interactive && cb?.onWakeNode) {
+    const trigger = (): void => {
+      cb.onLeaveNode();
+      cb.onWakeNode?.(node);
+    };
+    const onPointerDown = (ev: PointerEvent): void => {
+      ev.stopPropagation();
+    };
+    const onClick = (ev: MouseEvent): void => {
+      ev.stopPropagation();
+      trigger();
+    };
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      trigger();
+    };
+    tabG.addEventListener('pointerdown', onPointerDown, { signal: cb.signal });
+    tabG.addEventListener('click', onClick, { signal: cb.signal });
+    tabG.addEventListener('keydown', onKeyDown, { signal: cb.signal });
+    cb.onCleanup?.(() => {
+      tabG.removeEventListener('pointerdown', onPointerDown);
+      tabG.removeEventListener('click', onClick);
+      tabG.removeEventListener('keydown', onKeyDown);
+    });
+  }
+  g.appendChild(tabG);
 }
 
 interface CardRectOptions {
@@ -833,10 +1070,13 @@ function buildCardRectAttrs(opts: CardRectOptions): Record<SvgAttrKey, string | 
     width: w,
     height: h,
     rx: CARD_RX,
-    fill: hasCrit ? '#2b1d20' : isInactive ? '#1b1b20' : '#232329',
+    fill: hasCrit ? '#2b1d20' : hasWarn ? '#2a2216' : isInactive ? '#1b1b20' : '#232329',
     stroke: borderStroke,
-    'stroke-width': hasCrit ? CRIT_STROKE_W : STD_STROKE_W
+    'stroke-width': hasCrit ? CRIT_STROKE_W : hasWarn ? WARN_STROKE_W : STD_STROKE_W
   };
+  const isAnchoredLive =
+    (Boolean(n.source?.startsWith('anchored+')) && n.status === 'up') ||
+    (n.wol_standby === true && n.wol_enabled === true);
   const isOfflineRetainedQuiet = n.source === 'offline_retained' && n.alert_mode !== 'critical';
   const isOfflineOrArpIntruder =
     Boolean(n.is_intruder) &&
@@ -845,7 +1085,8 @@ function buildCardRectAttrs(opts: CardRectOptions): Record<SvgAttrKey, string | 
       n.source === 'arp' ||
       n.status === 'arp' ||
       n.status === 'down');
-  if (isInactive) attrs['stroke-dasharray'] = '5,4';
+  if (isAnchoredLive) attrs['stroke-dasharray'] = '4,3';
+  else if (isInactive) attrs['stroke-dasharray'] = '5,4';
   else if (n.type === 'hub' || n.zone === 'public') attrs['stroke-dasharray'] = '5,3';
   else if (
     isOfflineOrArpIntruder ||
@@ -1064,7 +1305,7 @@ function renderRouterQueuesSection(
           role: 'button',
           tabindex: 0,
           'aria-expanded': collapsed ? 'false' : 'true',
-          'aria-label': `${collapsed ? 'Mostrar' : 'Ocultar'} queues (${String(node.queues.length)})`
+          'aria-label': `${collapsed ? 'Mostrar' : 'Ocultar'} colas (${String(node.queues.length)})`
         }
       : {})
   });
@@ -1093,7 +1334,7 @@ function renderRouterQueuesSection(
         'font-weight': FONT_WEIGHT_SEMIBOLD,
         'text-anchor': 'start'
       },
-      `QUEUES (${String(node.queues.length)})`
+      `COLAS (${String(node.queues.length)})`
     )
   );
   if (cb?.onToggleQueues) {
@@ -1214,11 +1455,15 @@ function renderNodeCardGraphic(
   const alerts = cb?.alertsById?.get(n.id) ?? getNodeAlerts(n, cb?.thresholdsConfig);
   const hasCrit = alerts.some((a) => a.level === 'crit');
   const hasWarn = alerts.some((a) => a.level === 'warn');
-  const borderStroke = hasCrit ? '#ef4444' : hasWarn ? '#f59e0b' : nodeColor(n);
+  const identityColor = nodeColor(n);
+  const borderStroke = hasCrit ? '#ef4444' : hasWarn ? '#f59e0b' : identityColor;
+  const stripeColor = n.is_intruder ? '#ef4444' : identityColor;
   const isOfflineRetainedQuiet = n.source === 'offline_retained' && n.alert_mode !== 'critical';
+  const isWolStandby = n.wol_standby === true && n.wol_enabled === true;
   const isInactive =
-    (n.type === 'camera' && n.status !== 'up' && !n.dropped) ||
-    (n.status === 'down' && !hasCrit && !isOfflineRetainedQuiet);
+    !isWolStandby &&
+    ((n.type === 'camera' && n.status !== 'up' && !n.dropped) ||
+      (n.status === 'down' && !hasCrit && !isOfflineRetainedQuiet));
   const g = svgEl('g');
   if (isInactive) g.setAttribute('opacity', '0.62');
   const rectAttrs = buildCardRectAttrs({
@@ -1255,7 +1500,7 @@ function renderNodeCardGraphic(
   // Layer 1: unified card background fill spanning body + optional Rack Ear
   g.appendChild(svgEl('rect', { ...rectAttrs, width: outerW, stroke: 'none', 'stroke-width': 0 }));
   // Layer 2: full-bleed left stripe + icon clipped to outer rect
-  appendDeviceStripe(g, n, w, h, stripeW, borderStroke);
+  appendDeviceStripe(g, n, w, h, stripeW, stripeColor);
   // Layer 2b: integrated Rack Ear strip fill, seam divider, and status icons
   renderTrustPillBadge(g, n, w, h, borderStroke, earSegments);
   // Layer 3: single rounded outer stroke border spanning body + Rack Ear (zero seam/notch)
@@ -1269,10 +1514,11 @@ function renderNodeCardGraphic(
   renderRouterQueuesSection(g, n, w, h, stripeW, cb);
   renderMultiIpChips(g, n, w, h, stripeW);
 
-  if (alerts.length) renderAlertBadge(g, alerts, w / DOUBLE + earW, h, hasCrit, borderStroke);
-  else if (n.type === 'hub' && n.hub_kind === 'pending') renderScanningBadge(g, w, h, stripeW);
+  if (alerts.length) {
+    renderAlertBadge(g, alerts, w / DOUBLE + earW, h, hasCrit ? 'crit' : 'warn', borderStroke);
+  } else if (n.type === 'hub' && n.hub_kind === 'pending') renderScanningBadge(g, w, h, stripeW);
   else if (n.arp_disabled) renderArpDisabledBadge(g, w, h, stripeW);
-  else if (isOfflineRetainedQuiet) renderGhostBadge(g, w, h, stripeW);
+  else if (isOfflineRetainedQuiet) renderGhostBadge(g, w, h, stripeW, n.saved === true);
   return { group: g, width: w, height: h };
 }
 
@@ -1296,9 +1542,13 @@ export function renderStandaloneNodeCardSvg(
         }
       : undefined
   );
+  const hasTab = hasBottomAnchorTab(n);
+  if (hasTab) {
+    renderAnchorTab(group, n, width, height, 0);
+  }
   const extraRight = trustEarWidth(n);
   const vbW = width + CARD_PAD_X * DOUBLE + extraRight;
-  const vbH = height + CARD_PAD_TOP + CARD_PAD_BOT;
+  const vbH = height + CARD_PAD_TOP + CARD_PAD_BOT + (hasTab ? ANCHOR_TAB_PROTRUSION_PX : 0);
   const svg = svgEl('svg', {
     class: 'sb-alert-card-svg',
     viewBox: `${-width / DOUBLE - CARD_PAD_X} ${-height / DOUBLE - CARD_PAD_TOP} ${vbW} ${vbH}`
@@ -1369,11 +1619,16 @@ export function renderTopologyNode(
     g.insertBefore(createSelectionAuraRect(n, w, h, cb.showStatusEar !== false), g.firstChild);
   }
 
-  if (
+  const showExpand =
     !cb.expandAllHosts &&
-    (hiddenCount > 0 || (cb.expandedParents.has(n.id) && collapsibleCount > 0))
-  ) {
-    renderExpandPill(g, n.id, hiddenCount, h, cb);
+    (hiddenCount > 0 || (cb.expandedParents.has(n.id) && collapsibleCount > 0));
+  const hasAnchorTab = resolveAnchorTabSpec(n, cb.wolStates?.get(n.id)) !== null;
+  let expandW = 0;
+  if (showExpand) {
+    expandW = renderExpandPill(g, n.id, hiddenCount, w, h, hasAnchorTab, cb);
+  }
+  if (hasAnchorTab) {
+    renderAnchorTab(g, n, w, h, expandW, cb);
   }
 
   const onMove = (e: MouseEvent): void => {

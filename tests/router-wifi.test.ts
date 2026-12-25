@@ -126,4 +126,117 @@ describe('RouterOS Wi-Fi registration table signal enrichment', () => {
     expect(link?.rssi).toBe(-59);
     expect(link?.label).toBe('2.4G -59dBm');
   });
+
+  it('attaches win_exporter and snmpv3 telemetry to mesh wifi_client nodes', () => {
+    const settings = loadSettings({
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      LAN_CIDR: '192.168.88.0/24',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.88.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      OUI_LOOKUP_ENABLED: 'false'
+    });
+    const laptopMac = '2C:9C:58:22:D0:7D';
+    const snmpWifiMac = 'AA:BB:CC:DD:EE:22';
+    const { payload } = buildTopologyPayload({
+      settings,
+      devices: new Map(),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: new OuiResolver(null, ''),
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: {
+        aps: [
+          {
+            mac: '11:22:33:44:55:66',
+            ip: '192.168.88.20',
+            name: 'AP-Main',
+            model: 'Deco BE65',
+            cpu_pct: null,
+            mem_used_pct: null
+          }
+        ],
+        clients: [
+          {
+            mac: laptopMac,
+            ip: '192.168.88.252',
+            hostname: 'NOTEBOOK-FRANCO',
+            ap_mac: '11:22:33:44:55:66',
+            band: '5G',
+            rssi: -55,
+            is_wired: false
+          },
+          {
+            mac: snmpWifiMac,
+            ip: '192.168.88.253',
+            hostname: 'LINUX-WIFI',
+            ap_mac: '11:22:33:44:55:66',
+            band: '5G',
+            rssi: -62,
+            is_wired: false
+          }
+        ],
+        stale: false
+      },
+      dhcpLeases: new Map(),
+      winHostData: new Map([
+        [
+          '192.168.88.252',
+          {
+            cpu_pct: 14.5,
+            mem_used_pct: 60.3,
+            temp_c: 72.0,
+            hdd_temp_c: 41.0,
+            fan_rpm: 3100,
+            uptime_sec: 12345,
+            storage: [{ name: 'C:', total_gb: 952.7, free_gb: 566.0, used_pct: 40.6 }],
+            storage_used_pct: 40.6,
+            sys_descr: 'Windows 11 Education (10.0.26300)',
+            serial_number: 'SN-NOTE-001'
+          }
+        ]
+      ]),
+      hostSnmpStats: new Map([
+        [
+          '192.168.88.253',
+          {
+            cpu_pct: 8.2,
+            mem_used_pct: 44.1,
+            temp_c: 51.0,
+            uptime_sec: 54321,
+            sys_descr: 'Linux wifi-box 6.8'
+          }
+        ]
+      ]),
+      nowTs: 1000
+    });
+
+    const laptop = payload.nodes.find((n) => n.mac === laptopMac);
+    expect(laptop?.type).toBe('wifi_client');
+    expect(laptop?.source).toBe('wifi+win_exporter');
+    expect(laptop?.cpu_pct).toBe(14.5);
+    expect(laptop?.mem_used_pct).toBe(60.3);
+    expect(laptop?.temp_c).toBe(72);
+    expect(laptop?.hdd_temp_c).toBe(41);
+    expect(laptop?.fan_rpm).toBe(3100);
+    expect(laptop?.uptime_sec).toBe(12345);
+    expect(laptop?.storage_used_pct).toBe(40.6);
+    expect(laptop?.storage).toHaveLength(1);
+    expect(laptop?.sys_descr).toBe('Windows 11 Education (10.0.26300)');
+    expect(laptop?.serial_number).toBe('SN-NOTE-001');
+
+    const linuxWifi = payload.nodes.find((n) => n.mac === snmpWifiMac);
+    expect(linuxWifi?.type).toBe('wifi_client');
+    expect(linuxWifi?.source).toBe('wifi+snmpv3');
+    expect(linuxWifi?.cpu_pct).toBe(8.2);
+    expect(linuxWifi?.mem_used_pct).toBe(44.1);
+    expect(linuxWifi?.temp_c).toBe(51);
+    expect(linuxWifi?.uptime_sec).toBe(54321);
+    expect(linuxWifi?.sys_descr).toBe('Linux wifi-box 6.8');
+  });
 });

@@ -7,7 +7,7 @@ import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import type { SimpleQueueRestEntry } from './routerQueues.ts';
 
-const SNAPSHOT_VERSION = 1;
+const SNAPSHOT_VERSION = 2;
 
 interface SerializedDevice extends Omit<ManagedDevice, 'macs'> {
   readonly macs: readonly string[];
@@ -195,6 +195,7 @@ function parseDeviceTopo(raw: unknown): ManagedDevice['topo'] {
     );
   }
   if (isNullableString(raw.bridge_mac)) out.bridge_mac = raw.bridge_mac;
+  if (isNullableString(raw.serial_number)) out.serial_number = raw.serial_number;
   if (Array.isArray(raw.arp)) {
     out.arp = raw.arp.filter(
       (row): row is { if_index: number; ip: string; mac: string } =>
@@ -362,7 +363,12 @@ function parseTopology(raw: unknown): TopologyPayload | null {
         typeof n.name === 'string' &&
         isTopologyNodeType(n.type)
     )
-    .map((n) => stripIntruder(n));
+    .map((n) => {
+      const cleaned = stripIntruder(n);
+      if (cleaned.ip_conflicts === undefined) return cleaned;
+      const { ip_conflicts: _dropped, ...rest } = cleaned;
+      return rest;
+    });
   const links = raw.links.filter(
     (l): l is TopologyPayload['links'][number] =>
       isRecord(l) && typeof l.source === 'string' && typeof l.target === 'string'

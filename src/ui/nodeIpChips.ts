@@ -42,6 +42,9 @@ function resolveNodeMac(node: TopologyNode): string | null {
 
 function buildIpMacRows(node: TopologyNode): readonly IpMacRow[] {
   if (node.type === 'hub') return [];
+  if (Array.isArray(node.ip_mac_pairs) && node.ip_mac_pairs.length > 0) {
+    return node.ip_mac_pairs.map((p) => ({ ip: p.ip, mac: p.mac }));
+  }
   const ips = resolveNodeIps(node);
   const mac = resolveNodeMac(node);
   if (ips.length === 0) return mac ? [{ ip: null, mac }] : [];

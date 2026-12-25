@@ -9,11 +9,13 @@ import {
   type ThresholdsConfig
 } from '../shared/thresholds.ts';
 import type { TopologyNode } from '../shared/types.ts';
+import { formatDiskStatus, formatIpConflictText, formatSmartStatus } from './detailLabels.ts';
 import { resolveDeviceKind, type AlertIconKey } from './deviceIcons.ts';
 import { evalFanStatus } from './metricThresholds.ts';
 
 export type AlertCategory =
   | 'intruder'
+  | 'ip_conflict'
   | 'offline'
   | 'temp'
   | 'disk'
@@ -33,7 +35,8 @@ export const ALERT_CATEGORY_META: ReadonlyMap<AlertCategory, AlertCategoryMeta> 
   AlertCategoryMeta
 >([
   ['intruder', { icon: 'intruder', label: 'Intruso' }],
-  ['offline', { icon: 'offline', label: 'Offline' }],
+  ['ip_conflict', { icon: 'ipConflict', label: 'Conflicto IP' }],
+  ['offline', { icon: 'offline', label: 'Desconectado' }],
   ['temp', { icon: 'temp', label: 'Calor' }],
   ['disk', { icon: 'disk', label: 'Disco' }],
   ['cpu', { icon: 'cpu', label: 'CPU' }],
@@ -52,10 +55,27 @@ export interface NodeAlert {
   readonly category: AlertCategory;
 }
 
+function pushIpConflictAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
+  if (!node.ip_conflicts?.length) return;
+  for (const c of node.ip_conflicts) {
+    alerts.push({
+      icon: 'ipConflict',
+      level: 'crit',
+      label: `Conflicto IP ${formatIpConflictText(c)}`,
+      category: 'ip_conflict'
+    });
+  }
+}
+
 function pushDriveAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAlert[]): void {
   const hddStatus = node.hdd?.status;
   if (hddStatus && hddStatus !== 'ok' && hddStatus !== 'unknown') {
-    alerts.push({ icon: 'hddHealth', level: 'crit', label: `HDD ${hddStatus}`, category: 'disk' });
+    alerts.push({
+      icon: 'hddHealth',
+      level: 'crit',
+      label: `HDD ${formatDiskStatus(hddStatus)}`,
+      category: 'disk'
+    });
   }
   const hddTemp = node.hdd_temp_c ?? node.hdd?.temp_c;
   if (hddTemp !== null && hddTemp !== undefined) {
@@ -63,7 +83,7 @@ function pushDriveAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeA
       alerts.push({
         icon: 'hddTemp',
         level: 'crit',
-        label: `HDD ${hddTemp}°C critico`,
+        label: `HDD ${hddTemp}°C crítico`,
         category: 'temp'
       });
     } else if (hddTemp >= th.hdd_temp.warn) {
@@ -81,7 +101,7 @@ function pushDriveAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeA
       alerts.push({
         icon: 'hddHealth',
         level: 'crit',
-        label: `HDD ${d.id} SMART ${d.smart_status}`,
+        label: `HDD ${d.id} SMART ${formatSmartStatus(d.smart_status)}`,
         category: 'disk'
       });
     }
@@ -176,7 +196,7 @@ function pushFanAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAle
     alerts.push({
       icon: 'fanStopped',
       level: 'crit',
-      label: 'FAN detenido (0 RPM)',
+      label: 'Ventilador detenido (0 RPM)',
       category: 'fan'
     });
     return;
@@ -185,7 +205,7 @@ function pushFanAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAle
     alerts.push({
       icon: 'fan',
       level: 'crit',
-      label: `FAN crítico (${String(rpm)} RPM)`,
+      label: `Ventilador crítico (${String(rpm)} RPM)`,
       category: 'fan'
     });
     return;
@@ -194,7 +214,9 @@ function pushFanAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAle
     icon: 'fan',
     level: 'warn',
     label:
-      status === 'high_warn' ? `FAN alto (${String(rpm)} RPM)` : `FAN bajo (${String(rpm)} RPM)`,
+      status === 'high_warn'
+        ? `Ventilador alto (${String(rpm)} RPM)`
+        : `Ventilador bajo (${String(rpm)} RPM)`,
     category: 'fan'
   });
 }
@@ -225,18 +247,19 @@ export function getNodeAlerts(
       category: 'intruder'
     });
   }
+  pushIpConflictAlerts(node, alerts);
   if (node.type === 'camera') {
     if (isCritical && (node.status === 'down' || node.dropped)) {
       alerts.push({
         icon: 'offline',
         level: 'crit',
-        label: 'Offline (Crítico)',
+        label: 'Desconectado (Crítico)',
         category: 'offline'
       });
       return alerts;
     }
     if (node.dropped) {
-      alerts.push({ icon: 'camera', level: 'warn', label: 'Camara caida', category: 'camera' });
+      alerts.push({ icon: 'camera', level: 'warn', label: 'Cámara caída', category: 'camera' });
     }
     return alerts;
   }
@@ -247,7 +270,7 @@ export function getNodeAlerts(
     alerts.push({
       icon: 'offline',
       level: 'crit',
-      label: isCritical ? 'Offline (Crítico)' : 'Offline',
+      label: isCritical ? 'Desconectado (Crítico)' : 'Desconectado',
       category: 'offline'
     });
   } else if (node.status === 'stale') {
@@ -258,7 +281,7 @@ export function getNodeAlerts(
     alerts.push({
       icon: 'camera',
       level: 'warn',
-      label: `${node.cameras_dropped_count} camara(s) caida(s)`,
+      label: `${node.cameras_dropped_count} cámara(s) caída(s)`,
       category: 'camera'
     });
   }
@@ -273,7 +296,7 @@ export function getNodeAlerts(
     alerts.push({
       icon: 'wifi',
       level: 'warn',
-      label: `Senal debil (${node.rssi} dBm)`,
+      label: `Señal débil (${node.rssi} dBm)`,
       category: 'wifi'
     });
   }

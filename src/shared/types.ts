@@ -154,13 +154,52 @@ export interface HubClassification {
   readonly notes?: string;
 }
 
+export type IpConflictReason = 'active_arp_clash' | 'arp_flip_flop' | 'dhcp_conflict';
+
+export interface IpConflictInfo {
+  readonly ip: string;
+  readonly peer_id: string | null;
+  readonly peer_name: string | null;
+  readonly peer_mac: string | null;
+  readonly reason: IpConflictReason;
+}
+
+export interface IpMacPair {
+  readonly ip: string;
+  readonly mac: string;
+}
+
+export type WolUiState = 'idle' | 'sending' | 'waking' | 'online' | 'timeout' | 'error';
+
+export interface AnchoredPortInfo {
+  readonly switch_id: string;
+  readonly if_index: number;
+  readonly port_label: string;
+  readonly last_fdb_ts: number;
+  readonly last_speed_mbps: number | null;
+  readonly port_status: 'up' | 'down' | 'unknown';
+  readonly port_speed_mbps: number | null;
+}
+
+export interface WolResult {
+  readonly ok: boolean;
+  readonly node_id: string;
+  readonly mac: string;
+  readonly broadcast_addr: string;
+  readonly cooldown_sec: number;
+}
+
 export interface BaseTopologyNode {
   readonly id: string;
   readonly name: string;
   readonly ip?: string | null;
   readonly all_ips?: readonly string[];
+  readonly ip_mac_pairs?: readonly IpMacPair[];
   readonly mac?: string | null;
   readonly linked_macs?: readonly string[];
+  readonly manual_linked_macs?: readonly string[];
+  readonly serial_number?: string | null;
+  readonly ip_conflicts?: readonly IpConflictInfo[];
   readonly vendor?: string | null;
   readonly icon_kind?: DeviceKind | null;
   readonly status?: NodeStatus;
@@ -197,6 +236,9 @@ export interface BaseTopologyNode {
   readonly is_intruder?: boolean;
   readonly last_seen_ts?: number | null;
   readonly delete_at_ts?: number | null;
+  readonly anchored_port?: AnchoredPortInfo | null;
+  readonly wol_enabled?: boolean;
+  readonly wol_standby?: boolean;
 }
 
 export interface WanNode extends BaseTopologyNode {
@@ -313,6 +355,7 @@ export interface TopologyLink {
   readonly tx_mbps?: number | null;
   readonly backhaul?: BackhaulInfo | null;
   readonly synthetic?: boolean;
+  readonly anchored?: boolean;
 }
 
 export interface CollectorStatus {

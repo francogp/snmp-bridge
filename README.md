@@ -9,7 +9,7 @@ Lightweight Node.js 26 / TypeScript bridge (migrated from the legacy FastAPI ref
 - **Rich naming hierarchy (router-first)**: prioritizes `custom_name` → **router DHCP/ARP comment** → **router DHCP hostname** → `parent_tag` (parent port label) → `real_name` (device `sysName` / Linux hostname) → `ip` → `mac` across routers, switches, APs, Wi-Fi clients, and hosts. Tooltip and side panel expose all distinct names and `Otras IPs`.
 - **Disabled ARP badge & aligned `IP · MAC` footer rows**: active local blocks (`disabled=true && invalid=false`) in RouterOS `/ip/arp` render a `fa-ban` badge (`ARP deshabilitado en router (sin internet)`); out-of-subnet entries (`invalid=true`) still contribute their comment without triggering a false `fa-ban`. Card footers show left-aligned IPs and right-aligned full MAC addresses while preserving the left Font Awesome device-icon stripe.
 - **Alternative SNMP ports**: `SNMP_DEFAULT_PORT` and per-host `SNMP_PORT_OVERRIDES` (e.g. `192.168.1.253:1161` when `161/udp` is occupied by OpenCanary).
-- **Windows hosts** (optional, auto-discovered): `windows_exporter v0.32.2` (`:9182`) with `performancecounter` (`Thermal Zone Information`) + optional `:9888` (`HardwareExporterWindows`).
+- **Windows hosts** (optional, auto-discovered): `windows_exporter v0.32.2` (`:9182`) with `dmi` (`windows_dmi_info`) and `performancecounter` (`Thermal Zone Information`).
 - **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, native modular TypeScript port of [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U) / [PyPI](https://pypi.org/project/tplinkrouterc6u/) supporting `TplinkRouterSG`, `AX`, and `classic` dialects), and **multi-router RouterOS v7 REST API** (optional, comma-separated `ROUTER_REST_URL` with shared defaults + optional per-router `ROUTER_REST_CREDENTIALS` JSON overrides for DHCP leases, ARP comments, and per-router Simple Queue hierarchy).
 
 Stores 7-day history in local SQLite (`WAL`), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + 24h charts UI (`/topology?embed=1`).
@@ -160,7 +160,7 @@ Because `windows_exporter v0.32+` removed the legacy `thermalzone` collector, us
 
 ```yaml
 collectors:
-  enabled: 'cpu,memory,logical_disk,net,os,system,performancecounter'
+  enabled: 'cpu,memory,logical_disk,net,os,system,dmi,performancecounter'
 collector:
   performancecounter:
     objects: |-

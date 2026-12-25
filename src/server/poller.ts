@@ -3,7 +3,14 @@
  */
 import { gzipSync } from 'node:zlib';
 
+import { canonicalEndpointId, isEligiblePhysicalMac } from '../shared/deviceIdentity.ts';
 import type { DeviceKind } from '../shared/deviceKinds.ts';
+import {
+  IP_MAC_HISTORY_MAX_PER_IP,
+  IP_MAC_HISTORY_WINDOW_SEC,
+  type DhcpConflictEntry,
+  type IpMacObservation
+} from '../shared/ipConflicts.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import {
   applyThresholdsPatch,
@@ -27,8 +34,10 @@ import {
   type TopologyLink,
   type TopologyNode,
   type TopologyPayload,
-  type WifiBand
+  type WifiBand,
+  type WolResult
 } from '../shared/types.ts';
+import { isManagedInfraId, isNodeWolOnline } from '../shared/wol.ts';
 
 function isWirelessWifiBand(band: WifiBand | undefined): boolean {
   return band === '2.4G' || band === '5G' || band === '6G';
@@ -48,8 +57,19 @@ export function shouldUpdateLastBand(
   return false;
 }
 import { isIpInCidr, type Settings } from './config.ts';
-import type { DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
-import { collectDhcpLeases, type DhcpLeaseEntry } from './dhcpClient.ts';
+import {
+  MAX_AUTO_ANCHOR_AGE_SEC,
+  type DbNodeIdentity,
+  type DbNodeOverride,
+  type DbOfflineNode,
+  type DbPortAnchor,
+  type MetricsDB
+} from './db.ts';
+import {
+  collectDhcpLeasesWithConflicts,
+  type DhcpLeaseEntry,
+  type RawDhcpConflict
+} from './dhcpClient.ts';
 import { collectNvr, type NvrPayload } from './nvrClient.ts';
 import { type OfflineTrackerState, syncOfflineTransitions } from './pollerOffline.ts';
 import {
@@ -88,6 +108,7 @@ import type { SnmpClient } from './snmpClient.ts';
 import type { LldpNeighbor } from './snmpTypes.ts';
 import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
 import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from './topologySnapshot.ts';
+import { DEFAULT_WOL_UDP_PORT, resolveWolBroadcastAddr, sendWakeOnLanUdp } from './wolClient.ts';
 
 const SNAPSHOT_DEBOUNCE_MS = 60_000;
 const LOCAL_ARP_STICKY_TTL_SEC = 600;
@@ -100,15 +121,54 @@ const MAX_EMPTY_TOPO_STREAK = 3;
 const MAX_HOST_SNMP_MISSES = 3;
 
 const HTTP_BAD_REQUEST = 400;
+const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
+const HTTP_CONFLICT = 409;
+const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
+const HTTP_TOO_MANY_REQUESTS = 429;
+const HTTP_BAD_GATEWAY = 502;
+
+const WOL_FAST_PROBE_INTERVAL_MS = 5_000;
+const WOL_FAST_PROBE_WINDOW_MS = 60_000;
+const WOL_GLOBAL_MAX_PER_WINDOW = 5;
+const WOL_GLOBAL_WINDOW_MS = 10_000;
+const ANCHOR_REFRESH_INTERVAL_SEC = 300;
+const SECONDS_PER_HOUR = 3600;
+
+export type NodeMutationStatus =
+  | typeof HTTP_BAD_REQUEST
+  | typeof HTTP_FORBIDDEN
+  | typeof HTTP_NOT_FOUND
+  | typeof HTTP_CONFLICT;
 
 export class NodeMutationError extends Error {
-  public readonly status: typeof HTTP_BAD_REQUEST | typeof HTTP_NOT_FOUND;
+  public readonly status: NodeMutationStatus;
 
-  public constructor(status: typeof HTTP_BAD_REQUEST | typeof HTTP_NOT_FOUND, message: string) {
+  public constructor(status: NodeMutationStatus, message: string) {
     super(message);
     this.name = 'NodeMutationError';
     this.status = status;
+  }
+}
+
+export type WolMutationStatus =
+  | typeof HTTP_BAD_REQUEST
+  | typeof HTTP_FORBIDDEN
+  | typeof HTTP_NOT_FOUND
+  | typeof HTTP_CONFLICT
+  | typeof HTTP_UNSUPPORTED_MEDIA_TYPE
+  | typeof HTTP_TOO_MANY_REQUESTS
+  | typeof HTTP_BAD_GATEWAY;
+
+export class WolMutationError extends Error {
+  public readonly status: WolMutationStatus;
+  public readonly retryAfterSec?: number;
+
+  public constructor(status: WolMutationStatus, message: string, retryAfterSec?: number) {
+    super(message);
+    this.name = 'WolMutationError';
+    this.status = status;
+    if (retryAfterSec !== undefined) this.retryAfterSec = retryAfterSec;
   }
 }
 
@@ -128,6 +188,11 @@ export class BridgeState {
   public lldpById = new Map<string, LldpNeighbor[]>();
   public lastParents = new Map<string, readonly [string, string | null, string | null]>();
   public dhcpLeases = new Map<string, DhcpLeaseEntry>();
+  public dhcpConflicts: DhcpConflictEntry[] = [];
+  public nodeIdentities = new Map<string, DbNodeIdentity>();
+  public ipMacHistory = new Map<string, IpMacObservation[]>();
+  private lastFreshLocalArpRows: Array<{ readonly ip: string; readonly mac: string }> = [];
+  private routerDhcpConflictsByHost = new Map<string, RawDhcpConflict[]>();
   public routerQueuesByHost = new Map<string, SimpleQueueRestEntry[]>();
   public routerWifiByHost = new Map<string, Map<string, RouterWifiClient>>();
   public routerWifiClients = new Map<string, RouterWifiClient>();
@@ -148,7 +213,6 @@ export class BridgeState {
 
   public winHostData = new Map<string, Record<string, unknown>>();
   public winBackoffUntil = new Map<string, number>();
-  public hwBackoffUntil = new Map<string, number>();
   private winPrevCpu = new Map<string, readonly [number, number]>();
   private prevRates = new Map<
     string,
@@ -160,6 +224,12 @@ export class BridgeState {
   private hostSnmpMisses = new Map<string, number>();
   private topoEmptyStreak = new Map<string, number>();
   public nodeOverrides = new Map<string, DbNodeOverride>();
+  public portAnchors = new Map<string, DbPortAnchor>();
+  private readonly wolCooldownByMac = new Map<string, number>();
+  private wolGlobalTimestamps: number[] = [];
+  private readonly wakingTargets = new Map<string, number>();
+  private wolProbeTimer: NodeJS.Timeout | null = null;
+  private wolProbeInFlight = false;
   private offlineNodes = new Map<string, DbOfflineNode>();
   private lastKnownNodes = new Map<string, TopologyNode>();
   private lastKnownLinks = new Map<string, TopologyLink>();
@@ -307,6 +377,11 @@ export class BridgeState {
       clearTimeout(this.snapshotTimer);
       this.snapshotTimer = null;
     }
+    if (this.wolProbeTimer !== null) {
+      clearTimeout(this.wolProbeTimer);
+      this.wolProbeTimer = null;
+    }
+    this.wakingTargets.clear();
     this.flushSnapshot();
     for (const t of this.timers) {
       clearInterval(t);
@@ -883,13 +958,14 @@ export class BridgeState {
     await Promise.allSettled(
       targets.map(async (target) => {
         const [leasesRes, arpRes, queuesRes, wifiRes] = await Promise.allSettled([
-          collectDhcpLeases(target),
+          collectDhcpLeasesWithConflicts(target),
           collectArpComments(target),
           collectSimpleQueuesRest(target),
           collectRouterWifiClients(target)
         ]);
         if (leasesRes.status === 'fulfilled') {
-          this.routerLeasesByHost.set(target.hostname, leasesRes.value);
+          this.routerLeasesByHost.set(target.hostname, leasesRes.value.leases);
+          this.routerDhcpConflictsByHost.set(target.hostname, leasesRes.value.conflicts);
         }
         if (arpRes.status === 'fulfilled') {
           this.routerArpByHost.set(target.hostname, arpRes.value);
@@ -923,6 +999,20 @@ export class BridgeState {
     if (orderedWifiMaps.length > 0) {
       this.routerWifiClients = mergeRouterWifiMaps(orderedWifiMaps);
     }
+    const routerDevices = [...this.devices.values()].filter((d) => d.role === 'router');
+    const singleRouter = routerDevices.length <= 1;
+    const routerIdByIp = new Map<string, string>();
+    for (const r of routerDevices) routerIdByIp.set(r.ip, r.id);
+    const nextConflicts: DhcpConflictEntry[] = [];
+    for (const target of targets) {
+      const rawConflicts = this.routerDhcpConflictsByHost.get(target.hostname);
+      if (!rawConflicts?.length) continue;
+      const scope = singleRouter ? 'lan' : (routerIdByIp.get(target.hostname) ?? target.hostname);
+      for (const c of rawConflicts) {
+        nextConflicts.push({ ...c, scope });
+      }
+    }
+    this.dhcpConflicts = nextConflicts;
   }
 
   public async collectWinOnce(): Promise<void> {
@@ -930,9 +1020,9 @@ export class BridgeState {
       settings: this.s,
       devices: this.devices,
       dhcpLeases: this.dhcpLeases,
+      wifiClients: this.wifiData.clients,
       winHostData: this.winHostData,
       winBackoffUntil: this.winBackoffUntil,
-      hwBackoffUntil: this.hwBackoffUntil,
       winPrevCpu: this.winPrevCpu,
       isInLanCidrs: (ipStr) => this.isInLanCidrs(ipStr)
     });
@@ -1021,10 +1111,117 @@ export class BridgeState {
     );
   }
 
+  private collectManagedInfraMacs(): Set<string> {
+    const out = new Set<string>();
+    for (const d of this.devices.values()) {
+      for (const m of d.macs) out.add(m);
+    }
+    for (const n of this.topologyPayload.nodes) {
+      if (isManagedInfraId(n.id)) {
+        const m = normalizeMac(n.mac);
+        if (m) out.add(m);
+      }
+    }
+    return out;
+  }
+
+  public linkNodeIdentity(
+    nodeId: string,
+    rawMac: string
+  ): { topology: TopologyPayload; etag: string } {
+    const normMac = normalizeMac(rawMac);
+    if (!normMac || !isEligiblePhysicalMac(normMac)) {
+      throw new NodeMutationError(HTTP_BAD_REQUEST, 'Invalid or virtual MAC address');
+    }
+    if (canonicalEndpointId(normMac) === nodeId) {
+      throw new NodeMutationError(HTTP_BAD_REQUEST, 'Cannot link a node MAC to itself');
+    }
+    if (isManagedInfraId(nodeId) || this.collectManagedInfraMacs().has(normMac)) {
+      throw new NodeMutationError(
+        HTTP_FORBIDDEN,
+        'Cannot manually link managed infrastructure nodes or MACs'
+      );
+    }
+    const exists =
+      this.topologyPayload.nodes.some((n) => n.id === nodeId) ||
+      this.nodeOverrides.has(nodeId) ||
+      this.offlineNodes.has(nodeId);
+    if (!exists) {
+      throw new NodeMutationError(HTTP_NOT_FOUND, `Node '${nodeId}' not found`);
+    }
+    const existing = this.nodeIdentities.get(`mac:${normMac}`);
+    if (existing && existing.source === 'manual' && existing.node_id !== nodeId) {
+      throw new NodeMutationError(
+        HTTP_CONFLICT,
+        `MAC '${normMac}' is already manually linked to '${existing.node_id}'`
+      );
+    }
+    const secondaryId = canonicalEndpointId(normMac);
+    for (const ident of this.nodeIdentities.values()) {
+      if (ident.node_id === secondaryId) {
+        throw new NodeMutationError(
+          HTTP_CONFLICT,
+          `Node '${secondaryId}' already owns linked identities`
+        );
+      }
+    }
+    const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    this.db.linkNodeIdentityWithMerge(nodeId, normMac, nowTs);
+    this.reloadNodeIdentities();
+    this.nodeOverrides = this.db.getNodeOverrides();
+    this.offlineNodes = this.db.getOfflineNodes();
+    this.rebuildTopology();
+    this.flushSnapshot();
+    return { topology: this.topologyPayload, etag: this.topologyEtag };
+  }
+
+  public unlinkNodeIdentity(
+    nodeId: string,
+    rawMac: string
+  ): { topology: TopologyPayload; etag: string } {
+    const normMac = normalizeMac(rawMac);
+    if (!normMac) {
+      throw new NodeMutationError(HTTP_BAD_REQUEST, 'Invalid MAC address');
+    }
+    const key = `mac:${normMac}`;
+    const existing = this.nodeIdentities.get(key);
+    if (!existing || existing.node_id !== nodeId) {
+      throw new NodeMutationError(HTTP_NOT_FOUND, `Link (${normMac} -> ${nodeId}) not found`);
+    }
+    if (existing.source === 'auto') {
+      throw new NodeMutationError(
+        HTTP_CONFLICT,
+        'Auto-discovered hardware identities cannot be manually unlinked'
+      );
+    }
+    this.db.deleteNodeIdentity('mac', normMac);
+    this.nodeIdentities.delete(key);
+    this.rebuildTopology();
+    this.flushSnapshot();
+    return { topology: this.topologyPayload, etag: this.topologyEtag };
+  }
+
   public deleteNode(nodeId: string): { topology: TopologyPayload; etag: string } {
     if (this.pollInFlight) this.deletedDuringPoll.add(nodeId);
     this.db.clearOfflineNodes([nodeId]);
     this.db.deleteNodeOverride(nodeId);
+    this.db.deleteNodeIdentitiesForNode(nodeId);
+    for (const [k, ident] of this.nodeIdentities) {
+      if (ident.node_id === nodeId) this.nodeIdentities.delete(k);
+    }
+    if (nodeId.startsWith('dev:')) {
+      const mac = normalizeMac(nodeId.slice('dev:'.length));
+      if (mac) {
+        this.db.deletePortAnchor(mac);
+        this.portAnchors.delete(mac);
+        this.wakingTargets.delete(mac);
+        for (const [k, obs] of this.ipMacHistory) {
+          const filtered = obs.filter((o) => o.mac !== mac);
+          if (filtered.length === 0) this.ipMacHistory.delete(k);
+          else if (filtered.length !== obs.length) this.ipMacHistory.set(k, filtered);
+        }
+      }
+    }
     this.offlineNodes.delete(nodeId);
     this.nodeOverrides.delete(nodeId);
     this.lastKnownNodes.delete(nodeId);
@@ -1103,6 +1300,160 @@ export class BridgeState {
     this.nodeOverrides.set(nextOv.node_id, nextOv);
     this.rebuildTopology();
     return { topology: this.topologyPayload, etag: this.topologyEtag };
+  }
+
+  public setNodeWolEnabled(
+    nodeId: string,
+    wolEnabled: boolean
+  ): { topology: TopologyPayload; etag: string } {
+    if (isManagedInfraId(nodeId)) {
+      throw new WolMutationError(
+        HTTP_FORBIDDEN,
+        'Wake-on-LAN is not allowed on managed infrastructure nodes'
+      );
+    }
+    const { nowTs, liveNode, existingOv } = this.resolveNodeMutationContext(nodeId);
+    const offlineRow = this.offlineNodes.get(nodeId);
+    if (!liveNode && !existingOv && !offlineRow) {
+      throw new WolMutationError(HTTP_NOT_FOUND, `Node '${nodeId}' not found`);
+    }
+    if (wolEnabled) {
+      const rawMac = liveNode?.mac ?? offlineRow?.mac ?? null;
+      const normMac = normalizeMac(rawMac);
+      if (!normMac || !isEligiblePhysicalMac(normMac)) {
+        throw new WolMutationError(
+          HTTP_BAD_REQUEST,
+          'Node does not have an eligible physical MAC address for Wake-on-LAN'
+        );
+      }
+    }
+    const nextOv = this.db.setNodeWolEnabled(nodeId, wolEnabled, nowTs);
+    this.nodeOverrides.set(nextOv.node_id, nextOv);
+    this.rebuildTopology();
+    return { topology: this.topologyPayload, etag: this.topologyEtag };
+  }
+
+  public async sendNodeWol(nodeId: string): Promise<WolResult> {
+    if (isManagedInfraId(nodeId)) {
+      throw new WolMutationError(
+        HTTP_FORBIDDEN,
+        'Wake-on-LAN is not allowed on managed infrastructure nodes'
+      );
+    }
+    const liveNode = this.topologyPayload.nodes.find((n) => n.id === nodeId);
+    const offlineRow = this.offlineNodes.get(nodeId);
+    const existingOv = this.nodeOverrides.get(nodeId);
+    if (!liveNode && !offlineRow) {
+      throw new WolMutationError(HTTP_NOT_FOUND, `Node '${nodeId}' not found`);
+    }
+    if (existingOv?.wol_enabled !== true) {
+      throw new WolMutationError(HTTP_FORBIDDEN, 'Wake-on-LAN is not enabled for this node');
+    }
+    if (liveNode && isNodeWolOnline(liveNode)) {
+      throw new WolMutationError(HTTP_CONFLICT, `Node '${nodeId}' is already online`);
+    }
+    const normMac = normalizeMac(liveNode?.mac ?? offlineRow?.mac ?? null);
+    if (!normMac || !isEligiblePhysicalMac(normMac)) {
+      throw new WolMutationError(
+        HTTP_BAD_REQUEST,
+        'Node does not have an eligible physical MAC address for Wake-on-LAN'
+      );
+    }
+
+    const nowMs = Temporal.Now.instant().epochMilliseconds;
+    const cooldownMs = this.s.wolCooldownSeconds * MS_PER_SECOND;
+    const lastMacTs = this.wolCooldownByMac.get(normMac);
+    if (lastMacTs !== undefined && nowMs - lastMacTs < cooldownMs) {
+      const retryAfter = Math.max(1, Math.ceil((cooldownMs - (nowMs - lastMacTs)) / MS_PER_SECOND));
+      throw new WolMutationError(
+        HTTP_TOO_MANY_REQUESTS,
+        `Wake-on-LAN cooldown active for ${normMac}`,
+        retryAfter
+      );
+    }
+    this.wolGlobalTimestamps = this.wolGlobalTimestamps.filter(
+      (ts) => nowMs - ts < WOL_GLOBAL_WINDOW_MS
+    );
+    if (this.wolGlobalTimestamps.length >= WOL_GLOBAL_MAX_PER_WINDOW) {
+      const oldest = this.wolGlobalTimestamps[0] ?? nowMs;
+      const retryAfter = Math.max(
+        1,
+        Math.ceil((WOL_GLOBAL_WINDOW_MS - (nowMs - oldest)) / MS_PER_SECOND)
+      );
+      throw new WolMutationError(
+        HTTP_TOO_MANY_REQUESTS,
+        'Global Wake-on-LAN rate limit exceeded',
+        retryAfter
+      );
+    }
+
+    const targetIp = liveNode?.ip ?? offlineRow?.ip ?? null;
+    const broadcastAddr = resolveWolBroadcastAddr(targetIp, this.s);
+    try {
+      await sendWakeOnLanUdp(normMac, broadcastAddr, DEFAULT_WOL_UDP_PORT);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new WolMutationError(HTTP_BAD_GATEWAY, `Failed to send Wake-on-LAN packet: ${msg}`);
+    }
+
+    this.wolCooldownByMac.set(normMac, nowMs);
+    this.wolGlobalTimestamps.push(nowMs);
+    this.scheduleWolFastProbe(normMac, nowMs + WOL_FAST_PROBE_WINDOW_MS);
+    return {
+      ok: true,
+      node_id: nodeId,
+      mac: normMac,
+      broadcast_addr: broadcastAddr,
+      cooldown_sec: this.s.wolCooldownSeconds
+    };
+  }
+
+  private scheduleWolFastProbe(mac: string, expiresAtMs: number): void {
+    this.wakingTargets.set(mac, expiresAtMs);
+    if (this.wolProbeTimer !== null) return;
+    this.wolProbeTimer = setTimeout(() => {
+      this.wolProbeTimer = null;
+      void this.runWolFastProbeTick();
+    }, WOL_FAST_PROBE_INTERVAL_MS);
+    this.wolProbeTimer.unref();
+  }
+
+  private async runWolFastProbeTick(): Promise<void> {
+    if (this.wolProbeInFlight || this.wakingTargets.size === 0) return;
+    this.wolProbeInFlight = true;
+    try {
+      const nowMs = Temporal.Now.instant().epochMilliseconds;
+      for (const [mac, expiresAt] of this.wakingTargets) {
+        if (nowMs >= expiresAt) this.wakingTargets.delete(mac);
+      }
+      if (this.wakingTargets.size === 0) return;
+
+      const needsSnmp = [...this.wakingTargets.keys()].some((mac) => {
+        const ip = this.dhcpLeases.get(mac)?.ip;
+        return Boolean(ip && this.hostSnmpStats.has(ip));
+      });
+      await Promise.allSettled([this.collectDhcpOnce(), this.collectWinOnce()]);
+      const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+      const localRows = this.readStickyLocalArp(nowTs);
+      this.rebuildTopology(nowTs, localRows);
+      if (needsSnmp) await this.discoverHostSnmpv3();
+
+      for (const mac of this.wakingTargets.keys()) {
+        const node = this.topologyPayload.nodes.find((n) => normalizeMac(n.mac) === mac);
+        if (node && isNodeWolOnline(node)) {
+          this.wakingTargets.delete(mac);
+        }
+      }
+    } finally {
+      this.wolProbeInFlight = false;
+      if (this.wakingTargets.size > 0 && this.wolProbeTimer === null) {
+        this.wolProbeTimer = setTimeout(() => {
+          this.wolProbeTimer = null;
+          void this.runWolFastProbeTick();
+        }, WOL_FAST_PROBE_INTERVAL_MS);
+        this.wolProbeTimer.unref();
+      }
+    }
   }
 
   private isLiveConnectedNode(nodeId: string): boolean {
@@ -1251,9 +1602,55 @@ export class BridgeState {
     syncOfflineTransitions(this.offlineTracker(), liveConnectedIds, presentIds, nowTs);
   }
 
+  private reloadNodeIdentities(): void {
+    const next = new Map<string, DbNodeIdentity>();
+    for (const row of this.db.getNodeIdentities()) {
+      next.set(`${row.id_type}:${row.id_value}`, row);
+    }
+    this.nodeIdentities = next;
+  }
+
+  private recordFreshArpHistory(
+    freshLocalRows: ReadonlyArray<{ readonly ip: string; readonly mac: string }>,
+    nowTs: number
+  ): void {
+    const routers = [...this.devices.values()].filter((d) => d.role === 'router');
+    const singleRouter = routers.length <= 1;
+    const appendObs = (scope: string, ipRaw: string, macRaw: string): void => {
+      const ip = ipRaw.trim();
+      const mac = normalizeMac(macRaw);
+      if (!ip || !mac || !isEligiblePhysicalMac(mac) || !this.isInLanCidrs(ip)) return;
+      const key = `${scope}|${ip}`;
+      const list = (this.ipMacHistory.get(key) ?? []).filter(
+        (o) => nowTs - o.ts <= IP_MAC_HISTORY_WINDOW_SEC
+      );
+      const prev = list.at(-1);
+      if (!prev || prev.mac !== mac || prev.ts !== nowTs) {
+        list.push({ mac, ts: nowTs, scope });
+      }
+      if (list.length > IP_MAC_HISTORY_MAX_PER_IP) {
+        list.splice(0, list.length - IP_MAC_HISTORY_MAX_PER_IP);
+      }
+      this.ipMacHistory.set(key, list);
+    };
+    for (const r of routers) {
+      const scope = singleRouter ? 'lan' : r.id;
+      for (const row of r.topo?.arp ?? []) appendObs(scope, row.ip, row.mac);
+    }
+    for (const row of freshLocalRows) appendObs('lan', row.ip, row.mac);
+  }
+
+  private rebuildPortAnchorsFromDb(): void {
+    const next = new Map<string, DbPortAnchor>();
+    for (const row of this.db.getPortAnchors()) next.set(row.mac, row);
+    this.portAnchors = next;
+  }
+
   public reloadPersistedState(): void {
     this.nodeOverrides = this.db.getNodeOverrides();
+    this.reloadNodeIdentities();
     this.offlineNodes = this.db.getOfflineNodes();
+    this.rebuildPortAnchorsFromDb();
     for (const [id, off] of this.offlineNodes) {
       if (isWifiBand(off.last_band) && off.last_band !== 'unknown') {
         this.lastKnownBand.set(id, off.last_band);
@@ -1277,9 +1674,23 @@ export class BridgeState {
 
   public runDailyCleanup(nowSec?: number): void {
     const eff = this.getEffectiveRuntimeSettings();
-    this.db.cleanupOld(nowSec, eff.retentionDays);
-    this.db.pruneExpiredOfflineNodes(eff.offlineRetentionHours, nowSec);
+    const nowTs = nowSec ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    this.db.cleanupOld(nowTs, eff.retentionDays);
+    this.db.pruneExpiredOfflineNodes(eff.offlineRetentionHours, nowTs);
     this.offlineNodes = this.db.getOfflineNodes();
+    const protectedMacs = new Set<string>();
+    for (const ov of this.nodeOverrides.values()) {
+      if (!isRetainedState(ov.saved, ov.alert_mode)) continue;
+      if (ov.node_id.startsWith('dev:')) {
+        const m = normalizeMac(ov.node_id.slice('dev:'.length));
+        if (m) protectedMacs.add(m);
+      }
+    }
+    const anchorCutoff =
+      nowTs - Math.max(eff.offlineRetentionHours * SECONDS_PER_HOUR, MAX_AUTO_ANCHOR_AGE_SEC);
+    if (this.db.pruneStalePortAnchors(anchorCutoff, protectedMacs) > 0) {
+      this.rebuildPortAnchorsFromDb();
+    }
     for (const id of this.lastKnownBand.keys()) {
       if (!this.lastKnownNodes.has(id) && !this.offlineNodes.has(id)) {
         this.lastKnownBand.delete(id);
@@ -1294,7 +1705,11 @@ export class BridgeState {
   ): void {
     const nowTs =
       nowTsParam ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
-    const { payload, json, etag } = buildTopologyPayload({
+    if (localArpRowsParam) {
+      this.lastFreshLocalArpRows = [...localArpRowsParam];
+      this.recordFreshArpHistory(localArpRowsParam, nowTs);
+    }
+    const { payload, json, etag, portAnchorMutations } = buildTopologyPayload({
       settings: this.s,
       devices: this.devices,
       lldpById: this.lldpById,
@@ -1304,10 +1719,14 @@ export class BridgeState {
       nvrLastErr: this.nvrLastErr,
       wifiData: this.wifiData,
       dhcpLeases: this.dhcpLeases,
+      dhcpConflicts: this.dhcpConflicts,
+      ipMacHistory: this.ipMacHistory,
       routerWifiClients: this.routerWifiClients,
       hostSnmpStats: this.hostSnmpStats,
       winHostData: this.winHostData,
       nodeOverrides: this.nodeOverrides,
+      nodeIdentities: this.nodeIdentities,
+      portAnchors: this.portAnchors,
       lastKnownNodes: this.lastKnownNodes,
       lastKnownLinks: this.lastKnownLinks,
       offlineNodes: this.offlineNodes,
@@ -1315,6 +1734,7 @@ export class BridgeState {
       offlineRetentionHours: this.getEffectiveRuntimeSettings().offlineRetentionHours,
       nowTs,
       localArpRows: localArpRowsParam ?? this.readStickyLocalArp(nowTs),
+      freshLocalArpRows: localArpRowsParam ?? this.lastFreshLocalArpRows,
       initialDiscoveryDone: this.initialDiscoveryDone,
       discovery: {
         active: this.discoveryInFlight,
@@ -1322,6 +1742,7 @@ export class BridgeState {
         total: this.discoveryTotal
       }
     });
+    this.persistPortAnchorMutations(portAnchorMutations);
     const linkByTarget = new Map<string, TopologyLink>();
     for (const l of payload.links) linkByTarget.set(l.target, l);
     const reconnectedIds: string[] = [];
@@ -1347,6 +1768,33 @@ export class BridgeState {
     this.topologyJson = json;
     this.topologyGzip = gzipSync(json, { level: GZIP_LEVEL });
     this.scheduleSnapshotSave();
+  }
+
+  private persistPortAnchorMutations(mutations: {
+    readonly upserts: readonly DbPortAnchor[];
+    readonly deletes: readonly string[];
+  }): void {
+    for (const mac of mutations.deletes) {
+      this.db.deletePortAnchor(mac);
+      this.portAnchors.delete(mac);
+    }
+    const dirty: DbPortAnchor[] = [];
+    for (const row of mutations.upserts) {
+      if (this.deletedDuringPoll.has(canonicalEndpointId(row.mac))) continue;
+      const prev = this.portAnchors.get(row.mac);
+      const unchanged =
+        prev &&
+        prev.switch_id === row.switch_id &&
+        prev.if_index === row.if_index &&
+        prev.port_label === row.port_label &&
+        prev.last_speed_mbps === row.last_speed_mbps &&
+        row.last_fdb_ts - prev.last_fdb_ts < ANCHOR_REFRESH_INTERVAL_SEC;
+      if (!unchanged) {
+        dirty.push(row);
+        this.portAnchors.set(row.mac, row);
+      }
+    }
+    if (dirty.length > 0) this.db.upsertPortAnchors(dirty);
   }
 
   private scheduleSnapshotSave(): void {

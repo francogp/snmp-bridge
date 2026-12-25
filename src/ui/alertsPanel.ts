@@ -44,6 +44,7 @@ interface NodeAlertEntry {
   readonly title: string;
   readonly alerts: readonly NodeAlert[];
   readonly hasIntruder: boolean;
+  readonly hasIpConflict: boolean;
   readonly hasCrit: boolean;
 }
 
@@ -119,17 +120,26 @@ function collectEntries(
     const alerts = alertsById?.get(node.id) ?? getNodeAlerts(node, thresholdsConfig);
     if (alerts.length === 0) continue;
     const hasIntruder = alerts.some((a) => a.category === 'intruder');
+    const hasIpConflict = alerts.some((a) => a.category === 'ip_conflict');
     const hasCrit = alerts.some((a) => a.level === 'crit');
     if (hasCrit) critNodes += 1;
     else warnNodes += 1;
     for (const alert of alerts) {
       categoryCounts.set(alert.category, (categoryCounts.get(alert.category) ?? 0) + 1);
     }
-    entries.push({ node, title: resolveNodeTitleText(node), alerts, hasIntruder, hasCrit });
+    entries.push({
+      node,
+      title: resolveNodeTitleText(node),
+      alerts,
+      hasIntruder,
+      hasIpConflict,
+      hasCrit
+    });
   }
 
   entries.sort((a, b) => {
     if (a.hasIntruder !== b.hasIntruder) return a.hasIntruder ? -1 : 1;
+    if (a.hasIpConflict !== b.hasIpConflict) return a.hasIpConflict ? -1 : 1;
     if (a.hasCrit !== b.hasCrit) return a.hasCrit ? -1 : 1;
     return a.title.localeCompare(b.title);
   });
@@ -212,6 +222,11 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
   filtersWrap.append(filtersToggle, filtersBody);
 
   const listEl = hEl('div', 'sb-alerts-list');
+  let cachedScrollTop = 0;
+  const onListScroll = (): void => {
+    cachedScrollTop = listEl.scrollTop;
+  };
+  listEl.addEventListener('scroll', onListScroll, { passive: true });
   inner.append(header, filtersWrap, listEl);
   panel.append(collapsedTab, inner);
 
@@ -283,7 +298,6 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     if (sig === lastRenderSignature) return;
     lastRenderSignature = sig;
 
-    const prevScrollTop = listEl.childElementCount > 0 ? listEl.scrollTop : 0;
     const active = globalThis.document.activeElement;
     const focusedKey =
       active instanceof globalThis.HTMLInputElement && panel.contains(active)
@@ -410,7 +424,11 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     filtersToggleMeta.textContent = hasHiddenByFilter
       ? `${String(visibleCount)}/${String(totalNodes)} visibles`
       : `${String(activeChipCount)}/${String(totalChipCount)}`;
-    if (prevScrollTop > 0) listEl.scrollTop = prevScrollTop;
+    if (visibleCount === 0) {
+      cachedScrollTop = 0;
+    } else if (cachedScrollTop > 0) {
+      listEl.scrollTop = cachedScrollTop;
+    }
   };
 
   const onCollapse = (): void => persistAndRender({ ...state, collapsed: true });
@@ -435,6 +453,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     },
     isCollapsed: () => state.collapsed,
     destroy: () => {
+      listEl.removeEventListener('scroll', onListScroll);
       toggleBtn.removeEventListener('click', onCollapse);
       collapsedTab.removeEventListener('click', onExpand);
       filtersToggle.removeEventListener('click', onToggleFilters);

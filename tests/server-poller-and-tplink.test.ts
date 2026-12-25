@@ -741,20 +741,20 @@ describe('server/poller offline transition semantics', () => {
     state.setLocalArpReader(() => currentLocalArp);
 
     state.rebuildTopology(t0);
-    expect(state.topologyPayload.nodes.find((n) => n.id === `arp:${hvMac}`)?.source).toBe(
+    expect(state.topologyPayload.nodes.find((n) => n.id === `dev:${hvMac}`)?.source).toBe(
       'arp_fallback'
     );
 
     // Transient empty local ARP (e.g. STALE neighbor expiration) within 600s keeps live node
     currentLocalArp = [];
     state.rebuildTopology(t0 + 300);
-    expect(state.topologyPayload.nodes.find((n) => n.id === `arp:${hvMac}`)?.source).toBe(
+    expect(state.topologyPayload.nodes.find((n) => n.id === `dev:${hvMac}`)?.source).toBe(
       'arp_fallback'
     );
 
     // Past 600s TTL, expired local ARP entry is pruned
     state.rebuildTopology(t0 + 601);
-    expect(state.topologyPayload.nodes.find((n) => n.id === `arp:${hvMac}`)).toBeUndefined();
+    expect(state.topologyPayload.nodes.find((n) => n.id === `dev:${hvMac}`)).toBeUndefined();
   });
 
   it('warm-seeds hostSnmpStats and sticky local ARP from snapshot so hypervisors stay promoted during startup scans', () => {
@@ -833,10 +833,10 @@ describe('server/poller offline transition semantics', () => {
     expect(state2.loadSnapshotFromDb()).toBe(true);
     state2.rebuildTopology();
 
-    const hv = state2.topologyPayload.nodes.find((n) => n.id === `host:${hvMac}`);
+    const hv = state2.topologyPayload.nodes.find((n) => n.id === `dev:${hvMac}`);
     expect(hv?.is_hypervisor).toBe(true);
     expect(hv?.ip).toBe('192.168.1.176');
-    const vmLink = state2.topologyPayload.links.find((l) => l.target === `host:${vmMac}`);
-    expect(vmLink?.source).toBe(`host:${hvMac}`);
+    const vmLink = state2.topologyPayload.links.find((l) => l.target === `dev:${vmMac}`);
+    expect(vmLink?.source).toBe(`dev:${hvMac}`);
   });
 });

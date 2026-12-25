@@ -3,7 +3,11 @@
  */
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { placePublicHosts, placeWanNodes } from './layoutAnchors.ts';
-import { isInactiveOrArpHost } from './layoutHostState.ts';
+import {
+  ANCHOR_TAB_PROTRUSION_PX,
+  hasBottomAnchorTab,
+  isInactiveOrArpHost
+} from './layoutHostState.ts';
 import { compareRootNodes, compareTopologySiblings } from './layoutSort.ts';
 import { nodeSize } from './nodeGeometry.ts';
 
@@ -196,7 +200,8 @@ function computeBounds(
       const p = positions.get(n.id);
       if (!p) return [];
       const halfH = nodeSize(n).h / DOUBLE;
-      return [p.y - halfH, p.y + halfH];
+      const tabPad = hasBottomAnchorTab(n) ? ANCHOR_TAB_PROTRUSION_PX : 0;
+      return [p.y - halfH, p.y + halfH + tabPad];
     }),
     ...arpSections.flatMap((sec) => [sec.y, sec.y + ARP_HEADER_H])
   ];

@@ -28,7 +28,7 @@ export function appendHypervisorEditor(
   onSave: SaveHypervisorHandler
 ): () => void {
   const wrap = hEl('div', 'sb-dp-alias sb-dp-hv');
-  const label = hEl('label', 'sb-dp-k', 'Hipervisor / Notas VM');
+  const heading = hEl('div', 'sb-dp-k', 'Hipervisor / Notas VM');
   const hvInput = globalThis.document.createElement('input');
   hvInput.type = 'text';
   hvInput.name = 'sb-dp-hv-name';
@@ -93,7 +93,7 @@ export function appendHypervisorEditor(
   saveBtn.addEventListener('click', onSaveClick);
 
   row.appendChild(saveBtn);
-  wrap.appendChild(label);
+  wrap.appendChild(heading);
   wrap.appendChild(hvInput);
   wrap.appendChild(notesInput);
   wrap.appendChild(row);

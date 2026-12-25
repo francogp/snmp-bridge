@@ -62,10 +62,10 @@ test('renders Option C trust pill, Animation 1C halo, intruder filter chip, disa
     'Intruso'
   );
   await expect(
-    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-intruder-halo')
+    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-crit-halo')
   ).toBeVisible();
   await expect(
-    page.locator('[data-node-id="host:intruder"] .sb-trust-pill .sb-intruder-halo')
+    page.locator('[data-node-id="host:intruder"] .sb-trust-pill .sb-crit-halo')
   ).toHaveCount(0);
   await expect(page.locator('[data-node-id="host:intruder"] .sb-intruder-hazard')).toBeVisible();
   await expect(page.locator('[data-node-id="host:saved"] .sb-trust-pill')).toBeVisible();
@@ -107,14 +107,14 @@ test('renders Option C trust pill, Animation 1C halo, intruder filter chip, disa
   await statusEarChk.uncheck();
   await expect(page.locator('[data-node-id="host:intruder"] .sb-rack-ear')).toHaveCount(0);
   await expect(
-    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-intruder-halo')
+    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-crit-halo')
   ).toBeVisible();
 
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('#sb-chk-status-ear')).not.toBeChecked();
   await expect(page.locator('[data-node-id="host:intruder"] .sb-rack-ear')).toHaveCount(0);
   await expect(
-    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-intruder-halo')
+    page.locator('[data-node-id="host:intruder"] .sb-alert-badge .sb-crit-halo')
   ).toBeVisible();
 
   expect(errors).toEqual([]);

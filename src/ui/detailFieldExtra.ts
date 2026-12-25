@@ -6,6 +6,19 @@ import { fmtUptime } from '../shared/format.ts';
 import { normName } from '../shared/normalize.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { VM_VENDOR_LABELS } from '../shared/vmVendor.ts';
+import {
+  buildTechnicalHint,
+  formatDiskStatus,
+  formatIpConflictText,
+  formatMloStatus,
+  formatNodeSource,
+  formatNodeStatus,
+  formatPortStatus,
+  formatReallocatedSectors,
+  formatSmartStatus,
+  formatSyntheticLinkLabel,
+  formatWifiBand
+} from './detailLabels.ts';
 
 const HDD_WARN_TEMP = 48;
 const WEAK_RSSI_DBM = -75;
@@ -13,7 +26,8 @@ const WEAK_RSSI_DBM = -75;
 export type FieldPusher = (
   k: string,
   v: string | number | null | undefined,
-  critical?: boolean
+  critical?: boolean,
+  rawHint?: string
 ) => void;
 
 const DATE_FMT = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 'medium' });
@@ -71,12 +85,17 @@ function isTempHot(tempC: number | null | undefined): boolean {
 function pushNvrSmartFields(node: Extract<TopologyNode, { type: 'nvr' }>, push: FieldPusher): void {
   if (node.cameras_total !== null && node.cameras_total !== undefined) {
     const dropped = node.cameras_dropped_count ?? 0;
-    const extra = dropped > 0 ? ` (${dropped} caida(s))` : '';
-    push('Camaras', `${node.cameras_online ?? 0}/${node.cameras_total} online${extra}`, true);
+    const extra = dropped > 0 ? ` (${dropped} caída(s))` : '';
+    push('Cámaras', `${node.cameras_online ?? 0}/${node.cameras_total} en línea${extra}`, true);
   }
   for (const d of node.details?.drives ?? []) {
     const smartParts: string[] = [];
-    if (d.smart_status) smartParts.push(d.smart_status);
+    let smartHint: string | undefined;
+    if (d.smart_status) {
+      const smartLabel = formatSmartStatus(d.smart_status);
+      smartParts.push(smartLabel);
+      smartHint = buildTechnicalHint(d.smart_status, smartLabel);
+    }
     if (d.temp_c !== null && d.temp_c !== undefined) smartParts.push(`${d.temp_c} °C`);
     if (d.power_on_days !== null && d.power_on_days !== undefined)
       smartParts.push(`${d.power_on_days}d`);
@@ -86,12 +105,13 @@ function pushNvrSmartFields(node: Extract<TopologyNode, { type: 'nvr' }>, push: 
       d.reallocated_sectors !== null &&
       d.reallocated_sectors !== undefined &&
       d.reallocated_sectors > 0;
-    if (hasRealloc) smartParts.push(`realloc=${d.reallocated_sectors}`);
+    if (hasRealloc) smartParts.push(formatReallocatedSectors(d.reallocated_sectors));
     if (smartParts.length) {
       push(
         `SMART HDD ${d.id}`,
         smartParts.join(' · '),
-        isSmartBad(d.smart_status) || hasRealloc || isTempHot(d.temp_c)
+        isSmartBad(d.smart_status) || hasRealloc || isTempHot(d.temp_c),
+        smartHint
       );
     }
   }
@@ -100,15 +120,31 @@ function pushNvrSmartFields(node: Extract<TopologyNode, { type: 'nvr' }>, push: 
 function pushDiskFields(node: TopologyNode, push: FieldPusher): void {
   for (const d of node.hdd?.disks ?? []) {
     const parts: string[] = [];
-    if (d.status) parts.push(d.status);
+    const hints: string[] = [];
+    if (d.status) {
+      const statusLabel = formatDiskStatus(d.status);
+      parts.push(statusLabel);
+      const hint = buildTechnicalHint(d.status, statusLabel);
+      if (hint) hints.push(hint);
+    }
     if (d.temp_c !== null && d.temp_c !== undefined) parts.push(`${d.temp_c} °C`);
-    if (d.smart_status && d.smart_status !== d.status) parts.push(`SMART ${d.smart_status}`);
+    if (d.smart_status && d.smart_status !== d.status) {
+      const smartLabel = formatSmartStatus(d.smart_status);
+      parts.push(`SMART ${smartLabel}`);
+      const hint = buildTechnicalHint(d.smart_status, smartLabel);
+      if (hint) hints.push(hint);
+    }
     if (parts.length) {
       const isBad =
         (d.status !== undefined && d.status !== 'ok') ||
         isSmartBad(d.smart_status) ||
         isTempHot(d.temp_c);
-      push(`HDD ${d.id}`, parts.join(' · '), isBad);
+      push(
+        `HDD ${d.id}`,
+        parts.join(' · '),
+        isBad,
+        hints.length > 0 ? hints.join(' | ') : undefined
+      );
     }
   }
   if (node.type === 'nvr') pushNvrSmartFields(node, push);
@@ -151,21 +187,21 @@ export function pushMetricFields(node: TopologyNode, push: FieldPusher): void {
     push('Ventilador', `${node.fan_rpm} RPM`, true);
   const hddTemp = node.hdd_temp_c ?? node.hdd?.temp_c;
   if (hddTemp !== null && hddTemp !== undefined) push('Temp HDD', `${hddTemp} °C`, true);
-  if (node.hdd?.status) push('Estado HDD', node.hdd.status, true);
+  if (node.hdd?.status) {
+    const hddLabel = formatDiskStatus(node.hdd.status);
+    push('Estado HDD', hddLabel, true, buildTechnicalHint(node.hdd.status, hddLabel));
+  }
   pushDiskFields(node, push);
   if (node.uptime_sec !== null && node.uptime_sec !== undefined)
-    push('Uptime', fmtUptime(node.uptime_sec), true);
+    push('Tiempo activo', fmtUptime(node.uptime_sec), true);
   if (node.type === 'switch' && node.ports_total !== null && node.ports_total !== undefined) {
-    push('Puertos', `${node.ports_up ?? 0}/${node.ports_total} UP`, true);
+    push('Puertos', `${node.ports_up ?? 0}/${node.ports_total} activos`, true);
   }
   pushStorageField(node, push);
   if (node.type === 'ap' && node.details?.mlo) {
-    push(
-      'MLO',
-      `2.4G ${node.details.mlo.mlo_2g ? 'ON' : 'OFF'} · 5G ${node.details.mlo.mlo_5g ? 'ON' : 'OFF'}`
-    );
+    push('MLO', formatMloStatus(node.details.mlo));
   }
-  if (node.sys_descr) push('OS', node.sys_descr);
+  if (node.sys_descr) push('Sistema', node.sys_descr);
 }
 
 export function pushLinkAndWifiFields(
@@ -173,22 +209,64 @@ export function pushLinkAndWifiFields(
   linkInfo: TopologyLink | undefined,
   push: FieldPusher
 ): void {
-  if (linkInfo?.label) push('Enlace', linkInfo.label);
+  if (linkInfo?.label) {
+    const displayLabel = formatSyntheticLinkLabel(linkInfo.label);
+    push('Enlace', displayLabel, false, buildTechnicalHint(linkInfo.label, displayLabel));
+  }
+  if (node.anchored_port) {
+    const ap = node.anchored_port;
+    const statusLabel = formatPortStatus(ap.port_status);
+    push(
+      'Puerto anclado',
+      `${ap.port_label} (${statusLabel})`,
+      false,
+      buildTechnicalHint(ap.port_status, statusLabel)
+    );
+  }
   if (
     (linkInfo?.rx_mbps !== null && linkInfo?.rx_mbps !== undefined) ||
     (linkInfo?.tx_mbps !== null && linkInfo?.tx_mbps !== undefined)
   ) {
-    push('Trafico', `${linkInfo.rx_mbps ?? 0} / ${linkInfo.tx_mbps ?? 0} Mbps`);
+    push('Tráfico', `${linkInfo.rx_mbps ?? 0} / ${linkInfo.tx_mbps ?? 0} Mbps`);
   }
   if (node.type === 'wifi_client' || node.type === 'host') {
-    if (node.band) push('Banda', node.band, node.type === 'wifi_client');
+    if (node.band) {
+      const bandLabel = formatWifiBand(node.band);
+      push(
+        'Banda',
+        bandLabel,
+        node.type === 'wifi_client',
+        buildTechnicalHint(node.band, bandLabel)
+      );
+    }
     if (node.rssi !== null && node.rssi !== undefined) {
-      push('Senal', `${node.rssi} dBm`, node.type === 'wifi_client' || node.rssi <= WEAK_RSSI_DBM);
+      push('Señal', `${node.rssi} dBm`, node.type === 'wifi_client' || node.rssi <= WEAK_RSSI_DBM);
     }
     if (node.tx_rate_mbps !== null && node.tx_rate_mbps !== undefined) {
-      push('Link TX/RX', `${node.tx_rate_mbps} / ${node.rx_rate_mbps ?? '-'} Mbps`);
+      push('Velocidad TX/RX', `${node.tx_rate_mbps} / ${node.rx_rate_mbps ?? '-'} Mbps`);
     }
   }
+}
+
+function formatIpConflictsSummary(conflicts: NonNullable<TopologyNode['ip_conflicts']>): string {
+  return conflicts.map(formatIpConflictText).join(' · ');
+}
+
+function pushNetworkFields(node: TopologyNode, push: FieldPusher): void {
+  if (node.zone === 'public') push('Zona', 'Pública / DMZ', true);
+  push('IP', node.ip, true);
+  if (node.all_ips && node.all_ips.length > 1) {
+    push('Otras IPs', node.all_ips.filter((x) => x !== node.ip).join(', '));
+  }
+  push('MAC', node.mac);
+  if (node.linked_macs?.length) push('MACs vinculadas', node.linked_macs.join(', '));
+  if (node.serial_number) push('Número de serie', node.serial_number);
+  if (node.ip_conflicts?.length) {
+    push('Conflicto de IP', formatIpConflictsSummary(node.ip_conflicts), true);
+  }
+  if (node.last_seen_ts) push('Última vez visto', formatTimestampEs(node.last_seen_ts));
+  if (node.delete_at_ts) push('Eliminación programada', formatTimestampEs(node.delete_at_ts));
+  if (node.vendor) push('Fabricante', node.vendor, true);
 }
 
 export function pushIdentityFields(node: TopologyNode, push: FieldPusher): void {
@@ -210,25 +288,15 @@ export function pushIdentityFields(node: TopologyNode, push: FieldPusher): void 
   if (node.uplink_ports && node.uplink_ports.length > 1) {
     push('Puertos uplink', node.uplink_ports.join(' · '), true);
   }
-  const statusLabel = node.status === 'arp' ? 'En caché ARP, no confirmado' : node.status;
-  push(
-    'Estado',
-    statusLabel,
-    node.status !== null && node.status !== undefined && node.status !== 'up'
-  );
-  if (node.type !== 'hub') {
-    if (node.zone === 'public') push('Zona', 'Pública / DMZ', true);
-    push('IP', node.ip, true);
-    if (node.all_ips && node.all_ips.length > 1) {
-      push('Otras IPs', node.all_ips.filter((x) => x !== node.ip).join(', '));
-    }
-    push('MAC', node.mac);
-    if (node.linked_macs?.length) push('MACs vinculadas (MLO)', node.linked_macs.join(', '));
-    if (node.last_seen_ts) push('Última vez visto', formatTimestampEs(node.last_seen_ts));
-    if (node.delete_at_ts) push('Eliminación programada', formatTimestampEs(node.delete_at_ts));
-    if (node.vendor) push('Fabricante', node.vendor, true);
+  if (node.status !== undefined) {
+    const statusLabel = formatNodeStatus(node.status);
+    push('Estado', statusLabel, node.status !== 'up', buildTechnicalHint(node.status, statusLabel));
   }
-  push('Fuente', node.source);
+  if (node.type !== 'hub') pushNetworkFields(node, push);
+  if (node.source) {
+    const sourceLabel = formatNodeSource(node.source);
+    push('Fuente', sourceLabel, false, buildTechnicalHint(node.source, sourceLabel));
+  }
   if (node.model) push('Modelo', node.model);
   if (node.firmware_version) push('Firmware', node.firmware_version);
 }

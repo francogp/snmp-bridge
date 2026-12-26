@@ -3,6 +3,7 @@
  */
 import { numOrNull } from '../shared/format.ts';
 import { normalizeMac } from '../shared/mac.ts';
+import { formatRouterFallbackLinkLabel } from '../shared/routerFallbackLabels.ts';
 import type {
   AnchoredPortInfo,
   BackhaulInfo,
@@ -1029,15 +1030,7 @@ export function appendArpFallbackHosts(
       source: statsSource ? `arp+${statsSource}` : 'arp_fallback'
     });
     if (pushNode(node)) {
-      const isPub = node.zone === 'public';
-      const statsLabel = statsSource === 'win_exporter' ? 'win_exporter' : 'SNMPv3';
-      const label = isPub
-        ? hasStats
-          ? `WAN / ${statsLabel}`
-          : 'Pública / DMZ'
-        : hasStats
-          ? statsLabel
-          : 'Caché ARP';
+      const label = formatRouterFallbackLinkLabel(statsSource, node.zone === 'public');
       setParentLink(links, {
         source: primaryRouter.id,
         target: nid,

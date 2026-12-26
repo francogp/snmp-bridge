@@ -289,6 +289,140 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
     }
   });
 
+  it('does not promote arp_fallback or anchored+arp printers when miss_count > 0, while keeping anti-flap on live fdb+arp', () => {
+    const { state, db, settings } = createTestState({
+      ROUTER_REST_ENABLED: 'false',
+      PRINTER_SNMP_COMMUNITY: 'ro_prn'
+    });
+    try {
+      const oui = new OuiResolver(db, '', 30, 5, false);
+      const stalePrinterData = new Map<string, PrinterDataEntry>([
+        [
+          '192.0.2.40',
+          {
+            ip: '192.0.2.40',
+            mac: '02:11:22:33:44:40',
+            serial: 'TEST-SN-0001',
+            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c'),
+            last_ok_ts: 1_700_000_000,
+            miss_count: 1,
+            error: 'timeout'
+          }
+        ]
+      ]);
+
+      const buildFor = (
+        routerDev: ManagedDevice,
+        portAnchors?: Parameters<typeof buildTopologyPayload>[0]['portAnchors']
+      ) =>
+        buildTopologyPayload({
+          settings,
+          devices: new Map([['router', routerDev]]),
+          lldpById: new Map(),
+          lastParents: new Map(),
+          oui,
+          nvrData: null,
+          nvrLastErr: null,
+          wifiData: { aps: [], clients: [], stale: false },
+          dhcpLeases: new Map(),
+          ...(portAnchors ? { portAnchors } : {}),
+          printerData: stalePrinterData,
+          nowTs: 1_700_000_050
+        });
+
+      // Case 1: arp_fallback with miss_count = 1 must NOT be promoted to 'up' or stamp last_seen_ts
+      const arpRouter: ManagedDevice = {
+        id: 'router',
+        ip: '192.0.2.1',
+        name: 'Router',
+        role: 'router',
+        version: '3',
+        sys_descr: 'RouterOS',
+        macs: new Set(['02:11:22:33:44:01']),
+        metrics: { cpu_pct: 5, mem_used_pct: 20, interfaces: [] },
+        topo: {
+          router_macs: ['02:11:22:33:44:01'],
+          arp: [{ if_index: 2, ip: '192.0.2.40', mac: '02:11:22:33:44:40' }]
+        },
+        last_ok_ts: 1_700_000_000,
+        miss_count: 0
+      };
+      const arpFallbackRes = buildFor(arpRouter);
+      const arpNode = arpFallbackRes.payload.nodes.find((n) => n.id === 'dev:02:11:22:33:44:40');
+      const arpLink = arpFallbackRes.payload.links.find(
+        (l) => l.target === 'dev:02:11:22:33:44:40'
+      );
+      expect(arpNode?.status).toBe('arp');
+      expect(arpNode?.source).toBe('arp_fallback');
+      expect(arpNode?.printer).toBeUndefined();
+      expect(arpNode?.last_seen_ts).toBeUndefined();
+      expect(arpLink?.status).toBe('arp');
+      expect(arpLink?.label).toBe('Pública / DMZ');
+
+      // Case 2: anchored+arp with miss_count = 1 must NOT be promoted to 'up'
+      const routerWithIface: ManagedDevice = {
+        ...arpRouter,
+        metrics: {
+          cpu_pct: 5,
+          mem_used_pct: 20,
+          interfaces: [
+            {
+              if_index: 2,
+              name: 'ether4-LAN',
+              status: 'up',
+              speed_mbps: 1000,
+              in_octets: 0,
+              out_octets: 0
+            }
+          ]
+        }
+      };
+      const portAnchors = new Map([
+        [
+          '02:11:22:33:44:40',
+          {
+            mac: '02:11:22:33:44:40',
+            switch_id: 'router',
+            if_index: 2,
+            port_label: 'Ether 4',
+            last_fdb_ts: 1_700_000_000,
+            last_speed_mbps: 1000,
+            updated_at: 1_700_000_000
+          }
+        ]
+      ]);
+      const anchoredRes = buildFor(routerWithIface, portAnchors);
+      const anchoredNode = anchoredRes.payload.nodes.find((n) => n.id === 'dev:02:11:22:33:44:40');
+      const anchoredLink = anchoredRes.payload.links.find(
+        (l) => l.target === 'dev:02:11:22:33:44:40'
+      );
+      expect(anchoredNode?.status).toBe('arp');
+      expect(anchoredNode?.source).toBe('anchored+arp');
+      expect(anchoredNode?.printer).toBeUndefined();
+      expect(anchoredNode?.last_seen_ts).toBeUndefined();
+      expect(anchoredLink?.status).toBe('arp');
+      expect(anchoredLink?.anchored).toBe(true);
+
+      // Case 3: live fdb+arp host with miss_count = 1 keeps anti-flap printer telemetry
+      const fdbRouter: ManagedDevice = {
+        ...routerWithIface,
+        topo: {
+          router_macs: ['02:11:22:33:44:01'],
+          arp: [{ if_index: 2, ip: '192.0.2.40', mac: '02:11:22:33:44:40' }],
+          fdb: [{ if_index: 2, mac: '02:11:22:33:44:40', bridge_port: 2, status: 3 }]
+        }
+      };
+      const fdbRes = buildFor(fdbRouter);
+      const fdbNode = fdbRes.payload.nodes.find((n) => n.id === 'dev:02:11:22:33:44:40');
+      expect(fdbNode?.status).toBe('up');
+      expect(fdbNode?.source).toBe('fdb+arp+snmpv2c');
+      expect(fdbNode?.printer?.total_pages).toBe(3759);
+    } finally {
+      state.stop();
+      db.close();
+    }
+  });
+
   it('evicts unreachable printer after MAX_PRINTER_MISSES and respects deletedPrinterKeys', async () => {
     const { state, db, snmp, settings } = createTestState({
       ROUTER_REST_ENABLED: 'false',

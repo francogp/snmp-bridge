@@ -3,22 +3,24 @@
  * Keeps backend, API, and SQLite domain identifiers strictly untouched.
  */
 import type { SettingSource } from '../shared/thresholds.ts';
-import type {
-  AnchoredPortInfo,
-  HubKind,
-  IpConflictInfo,
-  IpConflictReason,
-  MloStatus,
-  NodeStatus,
-  PrinterAlertSeverity,
-  PrinterCoverStatus,
-  PrinterErrorFlag,
-  PrinterHrStatus,
-  PrinterInkColor,
-  PrinterSupplyKind,
-  PrinterSupplyState,
-  WifiBand,
-  WolUiState
+import {
+  type AnchoredPortInfo,
+  type HubKind,
+  type IpConflictInfo,
+  type IpConflictReason,
+  isReceptacleFull,
+  type MloStatus,
+  type NodeStatus,
+  type PrinterAlertSeverity,
+  type PrinterCoverStatus,
+  type PrinterErrorFlag,
+  type PrinterHrStatus,
+  type PrinterInkColor,
+  type PrinterSupply,
+  type PrinterSupplyKind,
+  type PrinterSupplyState,
+  type WifiBand,
+  type WolUiState
 } from '../shared/types.ts';
 
 const NODE_STATUS_LABELS: Readonly<Record<NodeStatus, string>> = {
@@ -348,6 +350,13 @@ export function formatPrinterSupplyKind(kind: PrinterSupplyKind): string {
 
 export function formatPrinterSupplyState(state: PrinterSupplyState): string {
   return PRINTER_SUPPLY_STATE_LABELS[state];
+}
+
+export function formatPrinterSupplyBadgeState(supply: PrinterSupply): string {
+  if (supply.supply_class === 'receptacle') return isReceptacleFull(supply) ? 'Lleno' : 'OK';
+  if (supply.state === 'empty') return 'Agotado';
+  if (supply.state === 'unknown') return 'Desconocido';
+  return 'OK';
 }
 
 export function formatPrinterCoverStatus(status: PrinterCoverStatus): string {

@@ -2,6 +2,7 @@
  * SVG link label rendering helpers for Wi-Fi signal pills, backhaul lines, and port pills.
  */
 import { shortPortLabel } from '../shared/format.ts';
+import { isRouterFallbackLinkLabel } from '../shared/routerFallbackLabels.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { formatSyntheticLinkLabel } from './detailLabels.ts';
 import type { NodePosition } from './layout.ts';
@@ -18,7 +19,6 @@ const FONT_SM = 8.6;
 const FONT_MD = 8.8;
 const FONT_LG = 9.0;
 const BACKHAUL_RE = /^(.*?)\s*(-?\d+)\s*dBm$/i;
-const ROUTER_FALLBACK_LABELS = new Set(['Caché ARP', 'SNMPv3', 'WAN / SNMPv3', 'Pública / DMZ']);
 
 export function isWirelessBand(band: TopologyLink['band']): boolean {
   return band === '2.4G' || band === '5G' || band === '6G';
@@ -143,9 +143,7 @@ function resolveSwitchChildPill(
 }
 
 function isRouterAccessPortLink(srcType: string | undefined, link: TopologyLink): boolean {
-  return (
-    srcType === 'router' && Boolean(link.label) && !ROUTER_FALLBACK_LABELS.has(link.label ?? '')
-  );
+  return srcType === 'router' && Boolean(link.label) && !isRouterFallbackLinkLabel(link.label);
 }
 
 export function drawLinkLabel(

@@ -24,6 +24,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [ipMacPairs.ts](ipMacPairs.ts) — Multi-IP / MAC pair deduplication and primary-first sorting helper.
 - [mac.ts](mac.ts) — Pure MAC address normalization helper.
 - [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
+- [routerFallbackLabels.ts](routerFallbackLabels.ts) — Single source of truth for synthetic router fallback link labels shared between server and UI.
 - [serialSanitizer.ts](serialSanitizer.ts) — OEM serial number and SMBIOS UUID sanitizer rejecting dummy vendor placeholders.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
 - [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults (including descending `printer_supply`), per-`DeviceKind` resolution, and fail-loud validation for runtime settings overrides.

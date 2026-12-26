@@ -25,6 +25,7 @@ import {
   formatPrinterErrorFlag,
   formatPrinterHrStatus,
   formatPrinterInkColor,
+  formatPrinterSupplyBadgeState,
   formatPrinterSupplyKind,
   formatPrinterSupplyState,
   formatSmartStatus,
@@ -387,46 +388,121 @@ function appendPrinterSummary(
   panel.appendChild(summary);
 }
 
+function formatMetricPairs(pairs: ReadonlyArray<readonly [string, number | null]>): string | null {
+  const parts: string[] = [];
+  for (const [label, value] of pairs) {
+    if (value !== null) parts.push(`${label} ${value.toLocaleString('es-AR')}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 function appendBrotherSummaryRows(
   p: NonNullable<TopologyNode['printer']>,
   addRow: (label: string, val: string | null, title?: string) => void
 ): void {
   const b = p.brother?.pages_breakdown;
   if (b) {
-    const parts: string[] = [];
-    if (b.color !== null) parts.push(`Color ${b.color.toLocaleString('es-AR')}`);
-    if (b.bw !== null) parts.push(`B&N ${b.bw.toLocaleString('es-AR')}`);
-    if (parts.length > 0) addRow('Desglose páginas', parts.join(' · '));
-    const sizeParts: string[] = [];
-    if (b.a4_letter !== null) sizeParts.push(`A4/Carta ${b.a4_letter.toLocaleString('es-AR')}`);
-    if (b.photo_10x15 !== null) sizeParts.push(`10x15 ${b.photo_10x15.toLocaleString('es-AR')}`);
-    if (sizeParts.length > 0) addRow('Tamaños', sizeParts.join(' · '));
+    addRow(
+      'Desglose páginas',
+      formatMetricPairs([
+        ['Color', b.color],
+        ['B&N', b.bw]
+      ])
+    );
+    addRow(
+      'Tamaños',
+      formatMetricPairs([
+        ['A4/Carta', b.a4_letter],
+        ['10x15', b.photo_10x15]
+      ])
+    );
   }
   const j = p.brother?.job_breakdown;
   if (j) {
-    const parts: string[] = [];
-    if (j.print_total !== null) parts.push(`Impresión ${j.print_total.toLocaleString('es-AR')}`);
-    if (j.copy_total !== null) parts.push(`Copia ${j.copy_total.toLocaleString('es-AR')}`);
-    if (parts.length > 0) addRow('Trabajos', parts.join(' · '));
+    addRow(
+      'Trabajos',
+      formatMetricPairs([
+        ['Impresión', j.print_total],
+        ['Copia', j.copy_total]
+      ])
+    );
   }
   const sc = p.brother?.scan_counts;
   if (sc) {
-    const parts: string[] = [];
-    if (sc.flatbed !== null) parts.push(`Cama plana ${sc.flatbed.toLocaleString('es-AR')}`);
-    if (sc.adf_or_page_count !== null) {
-      parts.push(`ADF/Págs ${sc.adf_or_page_count.toLocaleString('es-AR')}`);
-    }
-    if (parts.length > 0) addRow('Escaneos', parts.join(' · '));
+    addRow(
+      'Escaneos',
+      formatMetricPairs([
+        ['Cama plana', sc.flatbed],
+        ['ADF/Págs', sc.adf_or_page_count]
+      ])
+    );
   }
   const rf = p.brother?.refill_counts;
   if (rf) {
-    const parts: string[] = [];
-    for (const color of PRINTER_PRIMARY_INK_COLORS) {
-      const cnt = rf[color];
-      if (cnt !== null)
-        parts.push(`${formatPrinterInkColor(color)} ${cnt.toLocaleString('es-AR')}`);
-    }
-    if (parts.length > 0) addRow('Recargas', parts.join(' · '));
+    addRow(
+      'Recargas',
+      formatMetricPairs(PRINTER_PRIMARY_INK_COLORS.map((c) => [formatPrinterInkColor(c), rf[c]]))
+    );
+  }
+}
+
+function buildSupplyLevelCell(
+  s: PrinterSupply,
+  cls: 'sb-up' | 'sb-drop' | 'sb-err',
+  stateLabel: string
+): HTMLTableCellElement {
+  const barTd = hEl('td');
+  if (s.level_pct !== null) {
+    const wrap = hEl('div', 'sb-prn-bar-wrap');
+    const fill = hEl('div', 'sb-prn-bar-fill');
+    fill.classList.add(cls);
+    fill.style.width = `${String(Math.min(100, Math.max(0, s.level_pct)))}%`;
+    wrap.appendChild(fill);
+    barTd.append(wrap, hEl('span', 'sb-prn-bar-lbl', `${String(s.level_pct)}%`));
+  } else {
+    barTd.textContent = 'Sin sensor %';
+    barTd.title = buildTechnicalHint(s.state, stateLabel) ?? s.state;
+  }
+  return barTd;
+}
+
+function appendSupplyRow(
+  tbl: HTMLTableElement,
+  s: PrinterSupply,
+  warnPct: number,
+  critPct: number
+): void {
+  const tr = hEl('tr');
+  tr.appendChild(hEl('td', '', s.name));
+  const kindLabel =
+    s.color !== 'other'
+      ? `${formatPrinterSupplyKind(s.kind)} · ${formatPrinterInkColor(s.color)}`
+      : formatPrinterSupplyKind(s.kind);
+  const kindTd = hEl('td', '', kindLabel);
+  kindTd.title = buildTechnicalHint(`${s.kind}:${s.color}`, kindLabel) ?? `${s.kind}:${s.color}`;
+  tr.appendChild(kindTd);
+  const cls = supplyBadgeClass(s, warnPct, critPct);
+  const stateLabel = formatPrinterSupplyState(s.state);
+  const badgeText = formatPrinterSupplyBadgeState(s);
+  tr.appendChild(buildSupplyLevelCell(s, cls, stateLabel));
+  tr.appendChild(createBadgeCell(cls, badgeText, buildTechnicalHint(s.state, badgeText)));
+  tbl.appendChild(tr);
+}
+
+function appendBrotherInkTankRows(
+  tbl: HTMLTableElement,
+  brother: NonNullable<TopologyNode['printer']>['brother']
+): void {
+  if (!brother) return;
+  for (const color of PRINTER_PRIMARY_INK_COLORS) {
+    const ok = brother.ink_ok_by_color[color];
+    if (ok === undefined) continue;
+    const tr = hEl('tr');
+    tr.appendChild(hEl('td', '', `Sensor tanque ${formatPrinterInkColor(color)}`));
+    tr.appendChild(hEl('td', '', 'Tinta'));
+    tr.appendChild(hEl('td', '', 'Binario'));
+    tr.appendChild(createBadgeCell(ok ? 'sb-up' : 'sb-err', ok ? 'OK' : 'Agotado'));
+    tbl.appendChild(tr);
   }
 }
 
@@ -444,56 +520,8 @@ function appendPrinterSupplies(
   }
   panel.appendChild(hEl('h4', '', 'Consumibles'));
   const tbl = createDetailTable(['Consumible', 'Tipo', 'Nivel', 'Estado']);
-  for (const s of p.supplies) {
-    const tr = hEl('tr');
-    tr.appendChild(hEl('td', '', s.name));
-    const kindLabel =
-      s.color !== 'other'
-        ? `${formatPrinterSupplyKind(s.kind)} · ${formatPrinterInkColor(s.color)}`
-        : formatPrinterSupplyKind(s.kind);
-    const kindTd = hEl('td', '', kindLabel);
-    kindTd.title = buildTechnicalHint(`${s.kind}:${s.color}`, kindLabel) ?? `${s.kind}:${s.color}`;
-    tr.appendChild(kindTd);
-    const barTd = hEl('td');
-    const cls = supplyBadgeClass(s, warnPct, critPct);
-    const stateLabel = formatPrinterSupplyState(s.state);
-    if (s.level_pct !== null) {
-      const wrap = hEl('div', 'sb-prn-bar-wrap');
-      const fill = hEl('div', 'sb-prn-bar-fill');
-      fill.classList.add(cls);
-      fill.style.width = `${String(Math.min(100, Math.max(0, s.level_pct)))}%`;
-      wrap.appendChild(fill);
-      barTd.append(wrap, hEl('span', 'sb-prn-bar-lbl', `${String(s.level_pct)}%`));
-    } else {
-      barTd.textContent = 'Sin sensor %';
-      barTd.title = buildTechnicalHint(s.state, stateLabel) ?? s.state;
-    }
-    tr.appendChild(barTd);
-    const stateText =
-      s.supply_class === 'receptacle'
-        ? isReceptacleFull(s)
-          ? 'Lleno'
-          : 'OK'
-        : s.state === 'empty'
-          ? 'Agotado'
-          : s.state === 'unknown'
-            ? 'Desconocido'
-            : 'OK';
-    tr.appendChild(createBadgeCell(cls, stateText, buildTechnicalHint(s.state, stateLabel)));
-    tbl.appendChild(tr);
-  }
-  if (p.brother) {
-    for (const color of PRINTER_PRIMARY_INK_COLORS) {
-      const ok = p.brother.ink_ok_by_color[color];
-      if (ok === undefined) continue;
-      const tr = hEl('tr');
-      tr.appendChild(hEl('td', '', `Sensor tanque ${formatPrinterInkColor(color)}`));
-      tr.appendChild(hEl('td', '', 'Tinta'));
-      tr.appendChild(hEl('td', '', 'Binario'));
-      tr.appendChild(createBadgeCell(ok ? 'sb-up' : 'sb-err', ok ? 'OK' : 'Agotado'));
-      tbl.appendChild(tr);
-    }
-  }
+  for (const s of p.supplies) appendSupplyRow(tbl, s, warnPct, critPct);
+  appendBrotherInkTankRows(tbl, p.brother);
   panel.appendChild(tbl);
 }
 

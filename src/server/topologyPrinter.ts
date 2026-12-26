@@ -2,6 +2,7 @@
  * Printer telemetry enrichment and ARP-fallback promotion for topology nodes/links.
  */
 import { normalizeMac } from '../shared/mac.ts';
+import { formatRouterFallbackLinkLabel } from '../shared/routerFallbackLabels.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
 
@@ -79,12 +80,12 @@ export function applyPrinterEnrichment(
     const ver = best.telemetry.snmp_version;
     const isArpFallback = node.source === 'arp_fallback';
     const isAnchoredArp = node.source === 'anchored+arp';
+    if ((isArpFallback || isAnchoredArp) && best.miss_count > 0) return node;
     const nextSource = mergePrinterSourceToken(node.source, node.type, ver);
     if (isArpFallback) {
-      const verLabel = `SNMPv${ver}`;
       promotedLinks.set(node.id, {
         status: 'up',
-        label: node.zone === 'public' ? `WAN / ${verLabel}` : verLabel
+        label: formatRouterFallbackLinkLabel(`snmpv${ver}`, node.zone === 'public')
       });
     }
     return {

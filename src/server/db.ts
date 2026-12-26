@@ -13,7 +13,8 @@ import { type DeviceKind, isDeviceKind } from '../shared/deviceKinds.ts';
 import { numOrNull } from '../shared/format.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import { asText, hasControlChar } from '../shared/normalize.ts';
-import { type AlertMode, isAlertMode } from '../shared/types.ts';
+import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
+import { type AlertMode, isAlertMode, type PrinterHrStatus } from '../shared/types.ts';
 import {
   type DbHistoryPayload,
   type HistorySamplePort,
@@ -30,7 +31,21 @@ export type { DbHistoryPayload, HistorySamplePort, HistorySampleRouter, HistoryS
 
 const BUSY_TIMEOUT_MS = 5000;
 const DEFAULT_CLEANUP_CHUNK_SIZE = 5_000;
-export const SCHEMA_VERSION = 6;
+const SCHEMA_V6 = 6;
+export const SCHEMA_VERSION = 7;
+
+export interface PrinterSampleRow {
+  readonly device: string;
+  readonly ts: number;
+  readonly hr_status: PrinterHrStatus;
+  readonly total_pages: number | null;
+  readonly color_pages: number | null;
+  readonly bw_pages: number | null;
+  readonly scan_count: number | null;
+  readonly supplies_json: string;
+  readonly error_flags_json: string;
+  readonly alert_count: number;
+}
 export const MAX_AUTO_ANCHOR_AGE_SEC = 7 * SECONDS_PER_DAY;
 
 export interface DbAuthSession {
@@ -69,6 +84,7 @@ DROP TABLE IF EXISTS interface_samples;
 DROP TABLE IF EXISTS router_samples_hourly;
 DROP TABLE IF EXISTS device_samples_hourly;
 DROP TABLE IF EXISTS interface_samples_hourly;
+DROP TABLE IF EXISTS printer_samples;
 DROP TABLE IF EXISTS nvr_camera_state;
 DROP TABLE IF EXISTS device_samples;
 DROP TABLE IF EXISTS node_overrides;
@@ -380,6 +396,20 @@ CREATE TABLE IF NOT EXISTS interface_samples_hourly (
   PRIMARY KEY (device, if_name, ts_hour)
 );
 CREATE INDEX IF NOT EXISTS idx_if_hourly_ts ON interface_samples_hourly(ts_hour);
+CREATE TABLE IF NOT EXISTS printer_samples (
+  device TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  hr_status TEXT,
+  total_pages INTEGER,
+  color_pages INTEGER,
+  bw_pages INTEGER,
+  scan_count INTEGER,
+  supplies_json TEXT,
+  error_flags_json TEXT,
+  alert_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (device, ts)
+);
+CREATE INDEX IF NOT EXISTS idx_printer_ts ON printer_samples(ts);
 `;
 
 function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
@@ -415,6 +445,7 @@ export class MetricsDB {
   private stmtWriteRouter: ReturnType<Database['prepare']> | null = null;
   private stmtWriteIf: ReturnType<Database['prepare']> | null = null;
   private stmtWriteDevice: ReturnType<Database['prepare']> | null = null;
+  private stmtWritePrinter: ReturnType<Database['prepare']> | null = null;
 
   public constructor(dbPath: string, retentionDays: number) {
     this.dbPath = dbPath;
@@ -469,7 +500,11 @@ export class MetricsDB {
     };
     if (
       hasExistingTables &&
-      (storedVersion === 2 || storedVersion === 3 || storedVersion === 4 || storedVersion === 5)
+      (storedVersion === 2 ||
+        storedVersion === 3 ||
+        storedVersion === 4 ||
+        storedVersion === 5 ||
+        storedVersion === SCHEMA_V6)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -495,7 +530,7 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4 | 5,
+    storedVersion: 2 | 3 | 4 | 5 | 6,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -516,6 +551,9 @@ export class MetricsDB {
       if (storedVersion < 5) {
         this.migrateV4ToV5(db, tables);
       }
+      if (storedVersion < SCHEMA_VERSION) {
+        this.migrateV6ToV7(db);
+      }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`
@@ -523,8 +561,40 @@ export class MetricsDB {
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
+      db.close();
+      this.conn = null;
       throw err;
     }
+  }
+
+  private migrateV6ToV7(db: Database): void {
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'ui_thresholds_v1'").get() as
+      | { value?: string }
+      | undefined;
+    if (!row || typeof row.value !== 'string') return;
+    const parsed: unknown = JSON.parse(row.value);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('Corrupt meta.ui_thresholds_v1 during v6->v7 migration: expected object');
+    }
+    const cfg = parsed as Record<string, unknown>;
+    if (typeof cfg.global !== 'object' || cfg.global === null || Array.isArray(cfg.global)) {
+      throw new Error(
+        'Corrupt meta.ui_thresholds_v1 during v6->v7 migration: expected global object'
+      );
+    }
+    const globalObj = cfg.global as Record<string, unknown>;
+    if (globalObj.printer_supply !== undefined) return;
+    const nextCfg = {
+      ...cfg,
+      global: {
+        ...globalObj,
+        printer_supply: DEFAULT_THRESHOLDS.global.printer_supply
+      }
+    };
+    db.prepare(
+      `INSERT INTO meta (key, value) VALUES ('ui_thresholds_v1', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).run(JSON.stringify(nextCfg));
   }
 
   private sanitizeTempC(raw: number | null | undefined): number | null {
@@ -536,6 +606,7 @@ export class MetricsDB {
     this.stmtWriteRouter = null;
     this.stmtWriteIf = null;
     this.stmtWriteDevice = null;
+    this.stmtWritePrinter = null;
     if (this.conn) {
       this.conn.close();
       this.conn = null;
@@ -599,6 +670,37 @@ export class MetricsDB {
       'INSERT OR REPLACE INTO device_samples (ts, device, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?, ?)'
     );
     this.stmtWriteDevice.run(ts, device, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
+  }
+
+  public writePrinterSamples(rows: readonly PrinterSampleRow[]): void {
+    if (rows.length === 0) return;
+    const db = this.requireConn();
+    this.stmtWritePrinter ??= db.prepare(
+      `INSERT OR REPLACE INTO printer_samples
+         (device, ts, hr_status, total_pages, color_pages, bw_pages, scan_count, supplies_json, error_flags_json, alert_count)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const r of rows) {
+        this.stmtWritePrinter.run(
+          r.device,
+          r.ts,
+          r.hr_status,
+          r.total_pages,
+          r.color_pages,
+          r.bw_pages,
+          r.scan_count,
+          r.supplies_json,
+          r.error_flags_json,
+          r.alert_count
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   private computeCutoffHours(
@@ -689,7 +791,8 @@ export class MetricsDB {
       ['device_samples', 'ts', rawCutoffHour],
       ['router_samples_hourly', 'ts_hour', hourlyCutoffHour],
       ['device_samples_hourly', 'ts_hour', hourlyCutoffHour],
-      ['interface_samples_hourly', 'ts_hour', hourlyCutoffHour]
+      ['interface_samples_hourly', 'ts_hour', hourlyCutoffHour],
+      ['printer_samples', 'ts', hourlyCutoffHour]
     ];
     let total = 0;
     for (const [table, col, cutoff] of targets) {

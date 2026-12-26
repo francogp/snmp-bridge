@@ -11,6 +11,21 @@ const SNMP_SENTINELS = [
 ] as const;
 
 const MIN_SORT_FALLBACK = 999;
+const OID_LINE_START_RE = /^\.\d+\./;
+
+export function unfoldSnmpLines(stdout: string): string {
+  const unfolded: string[] = [];
+  for (const raw of stdout.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (OID_LINE_START_RE.test(trimmed) || unfolded.length === 0) {
+      unfolded.push(trimmed);
+    } else {
+      unfolded[unfolded.length - 1] = `${unfolded[unfolded.length - 1]} ${trimmed}`;
+    }
+  }
+  return unfolded.join('\n');
+}
 
 export function splitKv(lines: string): KvRow[] {
   const out: KvRow[] = [];

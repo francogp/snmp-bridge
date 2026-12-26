@@ -26,8 +26,8 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
 - [serialSanitizer.ts](serialSanitizer.ts) — OEM serial number and SMBIOS UUID sanitizer rejecting dummy vendor placeholders.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
-- [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults, per-`DeviceKind` resolution, and fail-loud validation for runtime settings overrides.
-- [types.ts](types.ts) — Canonical topology, device, alert, history (`hours`, `bucket_seconds`), and API payload TypeScript interfaces (`TopologyPrefs` removed in favor of browser `localStorage`).
+- [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults (including descending `printer_supply`), per-`DeviceKind` resolution, and fail-loud validation for runtime settings overrides.
+- [types.ts](types.ts) — Canonical topology, device, printer (`PrinterTelemetry`, `isPrinterHrStatus`, `isReceptacleFull`, `resolvePrinterTotalPages`, `PRINTER_PRIMARY_INK_COLORS`), alert, history (`hours`, `bucket_seconds`), and API payload TypeScript interfaces (`TopologyPrefs` removed in favor of browser `localStorage`).
 - [vmVendor.ts](vmVendor.ts) — Closed `VmNicVendor` detection and display labels shared by server and UI.
 - [wol.ts](wol.ts) — Pure Wake-on-LAN magic packet builder, IPv4 broadcast calculator, standby port predicate, and online guard.
 

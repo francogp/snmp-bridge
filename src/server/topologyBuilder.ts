@@ -12,6 +12,7 @@ import {
 } from '../shared/ipConflicts.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import {
+  type CollectorStatus,
   type DiscoveryProgress,
   type IpMacPair,
   isRetainedState,
@@ -26,6 +27,7 @@ import type { DbNodeIdentity, DbNodeOverride, DbOfflineNode, DbPortAnchor } from
 import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import { collapseLaaFdbDuplicates, seedExplicitLinkedMacs } from './mloCorrelation.ts';
 import type { NvrPayload } from './nvrClient.ts';
+import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import type { OuiResolver } from './portClassifier.ts';
 import type { RouterWifiClient } from './routerWifi.ts';
@@ -48,6 +50,7 @@ import {
   MAX_STALE_MISSES,
   type PortLinkCtx
 } from './topologyNodes.ts';
+import { applyPrinterEnrichment } from './topologyPrinter.ts';
 import { appendRetainedOfflineNodes } from './topologyRetained.ts';
 import {
   inferMultiDeviceTree,
@@ -77,6 +80,8 @@ export interface TopologyBuildInput {
   readonly routerWifiClients?: ReadonlyMap<string, RouterWifiClient>;
   readonly hostSnmpStats?: ReadonlyMap<string, Record<string, unknown>>;
   readonly winHostData?: ReadonlyMap<string, Record<string, unknown>>;
+  readonly printerData?: ReadonlyMap<string, PrinterDataEntry>;
+  readonly printerCollectorStatus?: CollectorStatus;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
   readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
   readonly portAnchors?: ReadonlyMap<string, DbPortAnchor>;
@@ -340,7 +345,13 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   const cleanLinks = correlated.links.filter(
     (l) => validNodeIds.has(l.source) && validNodeIds.has(l.target)
   );
-  const nodesById = new Map<string, TopologyNode>(enrichedNodes.map((n) => [n.id, n]));
+  const enrichedWithPrinters = applyPrinterEnrichment(
+    enrichedNodes,
+    cleanLinks,
+    input.printerData,
+    input.nowTs ?? null
+  );
+  const nodesById = new Map<string, TopologyNode>(enrichedWithPrinters.nodes.map((n) => [n.id, n]));
   const conflictsByNode = detectIpConflicts({
     nowTs: input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND),
     macsByScopeIp,
@@ -349,11 +360,11 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     nodesById,
     resolveCanonicalNodeId: (mac) => resolveEndpointNodeId(mac, input.nodeIdentities)
   });
-  const withConflicts = enrichedNodes.map((node) => {
+  const withConflicts = enrichedWithPrinters.nodes.map((node) => {
     const conflicts = conflictsByNode.get(node.id);
     return conflicts?.length ? { ...node, ip_conflicts: conflicts } : node;
   });
-  const finalNodes = resolveNearestRouterIntruders(withConflicts, cleanLinks);
+  const finalNodes = resolveNearestRouterIntruders(withConflicts, enrichedWithPrinters.links);
 
   const rOnline = routers.filter(
     (r) => r.last_ok_ts !== null && r.miss_count < MAX_STALE_MISSES
@@ -364,10 +375,11 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
 
   const payload: TopologyPayload = {
     nodes: finalNodes,
-    links: cleanLinks,
+    links: enrichedWithPrinters.links,
     collectors: {
       router: { online: rOnline > 0, online_count: rOnline, total_count: routers.length },
       switch: { online: sOnline > 0, online_count: sOnline, total_count: switches.length },
+      ...(input.printerCollectorStatus ? { printer: input.printerCollectorStatus } : {}),
       ...(input.discovery ? { discovery: input.discovery } : {})
     },
     generated_at:

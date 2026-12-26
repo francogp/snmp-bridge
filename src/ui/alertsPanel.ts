@@ -268,7 +268,9 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
       const temp = 'temp_c' in n ? (n.temp_c ?? '') : '';
       const band = 'band' in n ? (n.band ?? '') : '';
       const rssi = 'rssi' in n ? (n.rssi ?? '') : '';
-      return `${n.id}|${e.title}|${n.ip ?? ''}|${n.mac ?? ''}|${n.status}|${n.source ?? ''}|${String(cpu)}|${String(mem)}|${String(temp)}|${String(band)}|${String(rssi)}|${n.icon_kind ?? ''}|${n.alert_mode ?? ''}|${n.is_intruder ? '1' : '0'}|${n.saved ? '1' : '0'}|${alertsSig}`;
+      const prnStatus = 'printer' in n && n.printer ? n.printer.hr_status : '';
+      const prnPages = 'printer' in n && n.printer ? (n.printer.total_pages ?? '') : '';
+      return `${n.id}|${e.title}|${n.ip ?? ''}|${n.mac ?? ''}|${n.status}|${n.source ?? ''}|${String(cpu)}|${String(mem)}|${String(temp)}|${String(band)}|${String(rssi)}|${prnStatus}|${String(prnPages)}|${n.icon_kind ?? ''}|${n.alert_mode ?? ''}|${n.is_intruder ? '1' : '0'}|${n.saved ? '1' : '0'}|${alertsSig}`;
     });
     const catSig = [...categoryCounts.entries()]
       .sort(([a], [b]) => a.localeCompare(b))

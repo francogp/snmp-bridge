@@ -24,6 +24,7 @@ export interface MetricThresholds {
   readonly disk: ThresholdPair;
   readonly fan: FanThresholds;
   readonly wifi_weak_rssi: number;
+  readonly printer_supply: ThresholdPair;
 }
 
 export type MetricKey = keyof MetricThresholds;
@@ -87,7 +88,8 @@ export const DEFAULT_THRESHOLDS: ThresholdsConfig = {
     hdd_temp: { warn: 48, crit: 55 },
     disk: { warn: 80, crit: 90 },
     fan: { low_warn: 800, high_warn: 6000, high_crit: 7200 },
-    wifi_weak_rssi: -80
+    wifi_weak_rssi: -80,
+    printer_supply: { warn: 15, crit: 5 }
   },
   by_kind: {
     server: { temp: { warn: 78, crit: 90 } },
@@ -111,7 +113,8 @@ const METRIC_BOUNDS = {
   hdd_temp: { min: -20, max: 120 },
   disk: { min: 0, max: 100 },
   fan: { min: 1, max: 30000 },
-  wifi_weak_rssi: { min: -120, max: 0 }
+  wifi_weak_rssi: { min: -120, max: 0 },
+  printer_supply: { min: 0, max: 100 }
 } as const;
 
 const ALL_METRICS: readonly MetricKey[] = [
@@ -121,7 +124,8 @@ const ALL_METRICS: readonly MetricKey[] = [
   'hdd_temp',
   'disk',
   'fan',
-  'wifi_weak_rssi'
+  'wifi_weak_rssi',
+  'printer_supply'
 ];
 
 const RUNTIME_KEYS: readonly RuntimeSettingKey[] = [
@@ -157,7 +161,7 @@ export const METRIC_APPLICABILITY_BY_KIND: Readonly<Record<DeviceKind, readonly 
   gamepad: IOT_WIFI_METRICS,
   iot: IOT_WIFI_METRICS,
   ups: ['temp', 'fan'],
-  printer: ['temp', 'wifi_weak_rssi'],
+  printer: ['temp', 'wifi_weak_rssi', 'printer_supply'],
   camera: ['wifi_weak_rssi'],
   nvr: ['mem', 'hdd_temp', 'disk', 'fan'],
   ap: ['cpu', 'mem', 'temp', 'fan', 'wifi_weak_rssi'],
@@ -179,7 +183,8 @@ export function resolveThresholdsForKind(
     hdd_temp: ov.hdd_temp ?? config.global.hdd_temp,
     disk: ov.disk ?? config.global.disk,
     fan: ov.fan ?? config.global.fan,
-    wifi_weak_rssi: ov.wifi_weak_rssi ?? config.global.wifi_weak_rssi
+    wifi_weak_rssi: ov.wifi_weak_rssi ?? config.global.wifi_weak_rssi,
+    printer_supply: ov.printer_supply ?? config.global.printer_supply
   };
 }
 
@@ -205,10 +210,11 @@ function assertIntegerInRange(value: unknown, min: number, max: number, label: s
   return num;
 }
 
-function validatePair(
+function validateThresholdPair(
   raw: unknown,
   bounds: { readonly min: number; readonly max: number },
-  label: string
+  label: string,
+  direction: 'asc' | 'desc'
 ): ThresholdPair {
   if (!isPlainObject(raw)) {
     throw new Error(`${label} must be an object with warn and crit`);
@@ -220,12 +226,25 @@ function validatePair(
   }
   const warn = assertFiniteInRange(raw.warn, bounds.min, bounds.max, `${label}.warn`);
   const crit = assertFiniteInRange(raw.crit, bounds.min, bounds.max, `${label}.crit`);
-  if (warn >= crit) {
+  if (direction === 'asc' && warn >= crit) {
     throw new Error(
       `${label}.warn (${String(warn)}) must be strictly less than crit (${String(crit)})`
     );
   }
+  if (direction === 'desc' && warn <= crit) {
+    throw new Error(
+      `${label}.warn (${String(warn)}) must be strictly greater than crit (${String(crit)})`
+    );
+  }
   return { warn, crit };
+}
+
+function validatePair(
+  raw: unknown,
+  bounds: { readonly min: number; readonly max: number },
+  label: string
+): ThresholdPair {
+  return validateThresholdPair(raw, bounds, label, 'asc');
 }
 
 function validateFanThresholds(raw: unknown, label: string): FanThresholds {
@@ -247,6 +266,14 @@ function validateFanThresholds(raw: unknown, label: string): FanThresholds {
   return { low_warn: lowWarn, high_warn: highWarn, high_crit: highCrit };
 }
 
+function validateDescendingPair(
+  raw: unknown,
+  bounds: { readonly min: number; readonly max: number },
+  label: string
+): ThresholdPair {
+  return validateThresholdPair(raw, bounds, label, 'desc');
+}
+
 function validateMetricValue<K extends MetricKey>(
   key: K,
   raw: unknown,
@@ -262,6 +289,9 @@ function validateMetricValue<K extends MetricKey>(
       METRIC_BOUNDS.wifi_weak_rssi.max,
       label
     ) as MetricThresholds[K];
+  }
+  if (key === 'printer_supply') {
+    return validateDescendingPair(raw, METRIC_BOUNDS.printer_supply, label) as MetricThresholds[K];
   }
   return validatePair(raw, METRIC_BOUNDS[key], label) as MetricThresholds[K];
 }
@@ -321,6 +351,11 @@ export function validateThresholdsConfig(raw: unknown): ThresholdsConfig {
       METRIC_BOUNDS.wifi_weak_rssi.min,
       METRIC_BOUNDS.wifi_weak_rssi.max,
       'thresholds.global.wifi_weak_rssi'
+    ),
+    printer_supply: validateDescendingPair(
+      raw.global.printer_supply,
+      METRIC_BOUNDS.printer_supply,
+      'thresholds.global.printer_supply'
     )
   };
   const byKind: Partial<Record<DeviceKind, Partial<MetricThresholds>>> = {};

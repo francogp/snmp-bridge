@@ -3,7 +3,15 @@
  * charts, switch selector + search filtering, and reusable node-scoped detail/tooltip views.
  */
 import { formatRangeLabel } from '../shared/auth.ts';
-import type { HistoryPayload, HistoryPoint, TopologyNode } from '../shared/types.ts';
+import type {
+  HistoryPayload,
+  HistoryPoint,
+  PrinterHistoryPoint,
+  PrinterInkColor,
+  PrinterSupplyKind,
+  TopologyNode
+} from '../shared/types.ts';
+import { formatPrinterInkColor, formatPrinterSupplyKind } from './detailLabels.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
 export interface ChartTitle {
@@ -12,24 +20,34 @@ export interface ChartTitle {
   readonly subtitle?: string;
 }
 
-interface ChartSeries {
-  readonly key: keyof HistoryPoint;
+interface ChartSeries<TPoint = HistoryPoint> {
+  readonly key?: keyof TPoint & string;
+  readonly value?: (pt: TPoint) => number | null | undefined;
   readonly label: string;
   readonly color: string;
 }
 
-type ChartCategory = 'device' | 'router' | 'wan' | 'switch_port';
+type ChartCategory = 'device' | 'router' | 'wan' | 'switch_port' | 'printer';
+
+interface ResolvedSeries {
+  readonly label: string;
+  readonly color: string;
+  readonly values: readonly (number | null)[];
+}
 
 interface ChartSpec {
   readonly rawKey: string;
   readonly category: ChartCategory;
   readonly sourceSwitch?: string;
   readonly title: ChartTitle;
-  readonly points: readonly HistoryPoint[];
-  readonly series: readonly ChartSeries[];
+  readonly points: ReadonlyArray<{ readonly ts: number }>;
+  readonly series: readonly ResolvedSeries[];
   readonly unit: string;
   readonly hours?: number;
+  readonly fixedMax?: number;
 }
+
+type AnyChartSpec = ChartSpec;
 
 const CHART_EMPTY_X = 200;
 const CHART_EMPTY_Y = 68;
@@ -69,7 +87,7 @@ function formatChartAxisTimestamp(tsSec: number, hours: number): string {
 
 function appendChartXAxis(
   svg: SVGSVGElement,
-  points: readonly HistoryPoint[],
+  points: ReadonlyArray<{ readonly ts: number }>,
   hours: number
 ): void {
   const first = points[0];
@@ -154,34 +172,52 @@ function buildChartHeading(title: ChartTitle): HTMLElement {
   return h3;
 }
 
-function collectSeriesValues(
-  points: readonly HistoryPoint[],
-  series: readonly ChartSeries[]
-): number[] {
+function readSeriesValue<TPoint extends { readonly ts: number }>(
+  pt: TPoint,
+  s: ChartSeries<TPoint>
+): number | null {
+  if (s.value) {
+    const v = s.value(pt);
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
+  if (!s.key) return null;
+  const v = (pt as Record<string, unknown>)[s.key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function resolveSeriesValues<TPoint extends { readonly ts: number }>(
+  points: readonly TPoint[],
+  series: readonly ChartSeries<TPoint>[]
+): ResolvedSeries[] {
+  return series.map((s) => ({
+    label: s.label,
+    color: s.color,
+    values: points.map((pt) => readSeriesValue(pt, s))
+  }));
+}
+
+function collectSeriesValues(series: readonly ResolvedSeries[]): number[] {
   const values: number[] = [];
-  for (const pt of points) {
-    for (const s of series) {
-      const val = pt[s.key];
-      if (typeof val === 'number') values.push(val);
+  for (const s of series) {
+    for (const val of s.values) {
+      if (val !== null) values.push(val);
     }
   }
   return values;
 }
 
 function buildSeriesCoords(
-  points: readonly HistoryPoint[],
-  key: keyof HistoryPoint,
+  values: readonly (number | null)[],
   maxVal: number,
   xOffset: number,
   plotW: number,
   bottomY: number,
   plotH: number
 ): Array<readonly [number, number]> {
-  const stepX = points.length > 1 ? plotW / (points.length - 1) : 0;
+  const stepX = values.length > 1 ? plotW / (values.length - 1) : 0;
   const coords: Array<readonly [number, number]> = [];
-  points.forEach((pt, i) => {
-    const v = pt[key];
-    if (typeof v !== 'number') return;
+  values.forEach((v, i) => {
+    if (v === null) return;
     const x = xOffset + i * stepX;
     const y = bottomY - (v / maxVal) * plotH;
     coords.push([x, y]);
@@ -272,7 +308,7 @@ function pushDeviceHistorySpecs(
         category: 'device',
         title: { primary: displayName },
         points: pts,
-        series,
+        series: resolveSeriesValues(pts, series),
         unit: '%'
       });
     }
@@ -282,7 +318,7 @@ function pushDeviceHistorySpecs(
         category: 'device',
         title: { primary: displayName },
         points: pts,
-        series: TEMP_SERIES,
+        series: resolveSeriesValues(pts, TEMP_SERIES),
         unit: '°C'
       });
     }
@@ -303,7 +339,7 @@ function pushRouterHistorySpecs(
     category: 'router',
     title: { primary: titlePrimary },
     points: data.router,
-    series: ROUTER_CPU_SERIES,
+    series: resolveSeriesValues(data.router, ROUTER_CPU_SERIES),
     unit: '%'
   });
   if (hasPositiveTemp(data.router)) {
@@ -312,7 +348,7 @@ function pushRouterHistorySpecs(
       category: 'router',
       title: { primary: titlePrimary },
       points: data.router,
-      series: TEMP_SERIES,
+      series: resolveSeriesValues(data.router, TEMP_SERIES),
       unit: '°C'
     });
   }
@@ -334,7 +370,7 @@ function pushSwitchPortHistorySpecs(
           sourceSwitch: swName,
           title: { primary: displaySw, subtitle: portDisplay },
           points: pts,
-          series: SWITCH_PORT_SERIES,
+          series: resolveSeriesValues(pts, SWITCH_PORT_SERIES),
           unit: 'Mbps'
         });
       }
@@ -352,9 +388,153 @@ function pushSwitchPortHistorySpecs(
         ? { primary: displayOwner, subtitle: portName }
         : splitPortChartTitle(portName),
       points: pts,
-      series: SWITCH_PORT_SERIES,
+      series: resolveSeriesValues(pts, SWITCH_PORT_SERIES),
       unit: 'Mbps'
     });
+  }
+}
+
+const SUPPLY_COLOR_PALETTE: ReadonlyMap<string, string> = new Map([
+  ['black', '#cbd5e1'],
+  ['cyan', '#22d3ee'],
+  ['magenta', '#e879f9'],
+  ['yellow', '#facc15']
+]);
+const SUPPLY_FALLBACK_COLORS = ['#38bdf8', '#34d399', '#fb923c', '#a78bfa'] as const;
+
+export function computeResetSafePageDelta(points: readonly PrinterHistoryPoint[]): number | null {
+  let prev: number | null = null;
+  let nonNullCount = 0;
+  let delta = 0;
+  for (const pt of points) {
+    if (pt.total_pages === null) continue;
+    nonNullCount += 1;
+    if (prev !== null && pt.total_pages > prev) {
+      delta += pt.total_pages - prev;
+    }
+    prev = pt.total_pages;
+  }
+  return nonNullCount >= 2 ? delta : null;
+}
+
+const PRINTER_SUPPLY_KINDS: ReadonlySet<string> = new Set<PrinterSupplyKind>([
+  'toner',
+  'ink',
+  'drum',
+  'fuser',
+  'waste',
+  'maintenance',
+  'other'
+]);
+const PRINTER_INK_COLORS: ReadonlySet<string> = new Set<PrinterInkColor>([
+  'black',
+  'cyan',
+  'magenta',
+  'yellow',
+  'other'
+]);
+
+function formatSupplySeriesLabel(supplyKey: string): string {
+  const parts = supplyKey.split(':');
+  const rawKind = parts[1];
+  const rawColor = parts[2];
+  if (!rawKind) return supplyKey;
+  const kindLabel = PRINTER_SUPPLY_KINDS.has(rawKind)
+    ? formatPrinterSupplyKind(rawKind as PrinterSupplyKind)
+    : rawKind;
+  if (!rawColor || rawColor === 'other') return kindLabel;
+  const colorLabel = PRINTER_INK_COLORS.has(rawColor)
+    ? formatPrinterInkColor(rawColor as PrinterInkColor)
+    : rawColor;
+  return `${kindLabel} ${colorLabel}`;
+}
+
+function pushPrinterHistorySpecs(
+  specs: ChartSpec[],
+  data: HistoryPayload,
+  labelMap: ReadonlyMap<string, string>
+): void {
+  const printers = data.printers;
+  if (!printers) return;
+  for (const [rawKey, entry] of Object.entries(printers)) {
+    const pts = entry.points;
+    if (!pts.length) continue;
+    const label = labelMap.get(rawKey.toLowerCase()) ?? entry.label;
+    const delta = computeResetSafePageDelta(pts);
+    specs.push({
+      rawKey,
+      category: 'printer',
+      title: {
+        primary: label,
+        subtitle:
+          delta !== null
+            ? `Páginas · Delta en período: +${delta.toLocaleString('es-AR')} págs`
+            : 'Páginas'
+      },
+      points: pts,
+      series: resolveSeriesValues(pts, [
+        { key: 'total_pages', label: 'Totales', color: '#38bdf8' },
+        { key: 'color_pages', label: 'Color', color: '#f59e0b' },
+        { key: 'bw_pages', label: 'B&N', color: '#94a3b8' }
+      ]),
+      unit: 'págs'
+    });
+
+    const supplyKeys = new Set<string>();
+    for (const pt of pts) {
+      for (const k of Object.keys(pt.supplies_pct)) supplyKeys.add(k);
+    }
+    if (supplyKeys.size > 0) {
+      const sortedKeys = [...supplyKeys].sort();
+      const series: ChartSeries<PrinterHistoryPoint>[] = sortedKeys.map((sk, idx) => {
+        const parts = sk.split(':');
+        const colorName = parts[2] ?? 'other';
+        const color =
+          SUPPLY_COLOR_PALETTE.get(colorName) ??
+          SUPPLY_FALLBACK_COLORS[idx % SUPPLY_FALLBACK_COLORS.length] ??
+          '#38bdf8';
+        return {
+          label: formatSupplySeriesLabel(sk),
+          color,
+          value: (pt) => pt.supplies_pct[sk]
+        };
+      });
+      specs.push({
+        rawKey,
+        category: 'printer',
+        title: { primary: label, subtitle: 'Consumibles' },
+        points: pts,
+        series: resolveSeriesValues(pts, series),
+        unit: '%',
+        fixedMax: 100
+      });
+    }
+
+    if (pts.some((pt) => pt.scan_count !== null)) {
+      specs.push({
+        rawKey,
+        category: 'printer',
+        title: { primary: label, subtitle: 'Escaneos' },
+        points: pts,
+        series: resolveSeriesValues(pts, [
+          { key: 'scan_count', label: 'Escaneos', color: '#34d399' }
+        ]),
+        unit: 'esc.'
+      });
+    }
+
+    if (pts.some((pt) => pt.alert_count > 0)) {
+      specs.push({
+        rawKey,
+        category: 'printer',
+        title: { primary: label, subtitle: 'Alertas' },
+        points: pts,
+        series: resolveSeriesValues(pts, [
+          { key: 'alert_count', label: 'Alertas', color: '#f87171' }
+        ]),
+        unit: 'alertas'
+      });
+    }
   }
 }
 
@@ -370,16 +550,17 @@ function collectHistorySpecs(data: HistoryPayload, nodes?: readonly TopologyNode
       category: 'wan',
       title: { primary: resolveNodeLabel(ifName, labelMap) },
       points: pts,
-      series: WAN_SERIES,
+      series: resolveSeriesValues(pts, WAN_SERIES),
       unit: 'Mbps'
     });
   }
   pushSwitchPortHistorySpecs(specs, data, labelMap);
+  pushPrinterHistorySpecs(specs, data, labelMap);
   const hours = data.hours ?? DEFAULT_HISTORY_HOURS;
   return specs.map((s) => ({ ...s, hours }));
 }
 
-function renderChartCard(spec: ChartSpec): HTMLElement {
+function renderChartCard(spec: AnyChartSpec): HTMLElement {
   const card = hEl('div', 'sb-chart-card');
   card.appendChild(buildChartHeading(spec.title));
   const svg = svgEl('svg', { class: 'sb-chart-svg', viewBox: '0 0 400 136' });
@@ -401,7 +582,7 @@ function renderChartCard(spec: ChartSpec): HTMLElement {
     return card;
   }
 
-  const maxVal = Math.max(1, ...collectSeriesValues(spec.points, spec.series));
+  const maxVal = spec.fixedMax ?? Math.max(1, ...collectSeriesValues(spec.series));
   svg.appendChild(
     svgEl(
       'text',
@@ -411,8 +592,7 @@ function renderChartCard(spec: ChartSpec): HTMLElement {
   );
   for (const s of spec.series) {
     const coords = buildSeriesCoords(
-      spec.points,
-      s.key,
+      s.values,
       maxVal,
       CHART_PLOT_X_OFFSET,
       CHART_PLOT_W,
@@ -437,9 +617,9 @@ function renderChartCard(spec: ChartSpec): HTMLElement {
   return card;
 }
 
-function renderSparklineCard(spec: ChartSpec): HTMLElement {
+function renderSparklineCard(spec: AnyChartSpec): HTMLElement {
   const wrap = hEl('div', 'sb-tooltip-sparkline');
-  const maxVal = Math.max(1, ...collectSeriesValues(spec.points, spec.series));
+  const maxVal = spec.fixedMax ?? Math.max(1, ...collectSeriesValues(spec.series));
 
   const head = hEl('div', 'sb-tooltip-sparkline-head');
   const titleEl = hEl('strong', 'sb-tooltip-sparkline-title');
@@ -454,8 +634,7 @@ function renderSparklineCard(spec: ChartSpec): HTMLElement {
   });
   for (const s of spec.series) {
     const coords = buildSeriesCoords(
-      spec.points,
-      s.key,
+      s.values,
       maxVal,
       SPARK_PAD,
       SPARK_W - SPARK_PAD * 2,
@@ -478,7 +657,7 @@ function renderSparklineCard(spec: ChartSpec): HTMLElement {
   return wrap;
 }
 
-function matchesFilter(spec: ChartSpec, needle: string, selectedDevice: string): boolean {
+function matchesFilter(spec: AnyChartSpec, needle: string, selectedDevice: string): boolean {
   if (selectedDevice) {
     const matchDevice =
       spec.sourceSwitch === selectedDevice ||
@@ -500,7 +679,7 @@ function matchesFilter(spec: ChartSpec, needle: string, selectedDevice: string):
   return hay.includes(needle);
 }
 
-function findNodeHistorySpecs(node: TopologyNode, data: HistoryPayload): ChartSpec[] {
+function findNodeHistorySpecs(node: TopologyNode, data: HistoryPayload): AnyChartSpec[] {
   const tokens = new Set<string>();
   const addToken = (val: string | null | undefined): void => {
     if (typeof val === 'string' && val.trim().length > 0) tokens.add(val.trim().toLowerCase());

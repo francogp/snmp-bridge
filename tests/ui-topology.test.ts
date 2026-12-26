@@ -611,7 +611,7 @@ describe('ui/plugin', () => {
     const panel = createAlertsPanel('http://all-cats.local', { onSelectNode: vi.fn() });
     panel.update([base]);
     const catLabels = [...panel.element.querySelectorAll('.sb-alert-chk-cat')];
-    expect(catLabels).toHaveLength(10);
+    expect(catLabels).toHaveLength(11);
     expect(catLabels.every((el) => el.classList.contains('sb-alert-chk-empty'))).toBe(true);
     panel.destroy();
   });

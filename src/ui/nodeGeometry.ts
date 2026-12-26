@@ -6,6 +6,8 @@ import { iconStripeWidth } from './deviceIcons.ts';
 import { nodeGauges } from './gauges.ts';
 import { computeMultiIpChipLayout } from './nodeIpChips.ts';
 import {
+  hasPrinterInkStrip,
+  hasPrinterLine,
   hasVendorLine,
   hasVmLine,
   INFRA_W,
@@ -22,16 +24,19 @@ const GAUGE_ROW_H = 13;
 const INFRA_H = 52;
 const DEFAULT_H = 34;
 const VENDOR_LINE_H = 11;
+const PRINTER_INK_STRIP_H = 16;
 const MULTI_IP_SIDE_MARGIN = 22;
 
 export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: number } {
   const isCam = node.type === 'camera';
   const isWan = node.type === 'wan';
+  const gauges = isCam || isWan ? [] : nodeGauges(node);
   const showVendor = hasVendorLine(node) && !(isCam && node.status !== 'up');
-  const vendorH = (showVendor ? VENDOR_LINE_H : 0) + (hasVmLine(node) ? VENDOR_LINE_H : 0);
+  const showExtraLine = hasVmLine(node) || (gauges.length === 0 && hasPrinterLine(node));
+  const inkStripH = gauges.length === 0 && hasPrinterInkStrip(node) ? PRINTER_INK_STRIP_H : 0;
+  const vendorH = (showVendor ? VENDOR_LINE_H : 0) + (showExtraLine ? VENDOR_LINE_H : 0);
   const chip = computeMultiIpChipLayout(node);
   const stripeW = iconStripeWidth(node);
-  const gauges = isCam || isWan ? [] : nodeGauges(node);
   const q = queueSizing(node);
   const baseW = resolveBaseInnerW(node.type, {
     hasGauges: gauges.length > 0,
@@ -53,5 +58,8 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
     };
   }
   const baseH = baseW === INFRA_W ? INFRA_H : DEFAULT_H;
-  return { w, h: baseH + extraH + vendorH + multiIpH + (baseW === INFRA_W ? q.extraH : 0) };
+  return {
+    w,
+    h: baseH + extraH + vendorH + inkStripH + multiIpH + (baseW === INFRA_W ? q.extraH : 0)
+  };
 }

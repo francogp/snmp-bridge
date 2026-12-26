@@ -306,6 +306,7 @@ const API_GET_ROUTES = new Map<string, (state: BridgeState, url: URL, s: Setting
   ['/api/switches', (state) => state.getSwitchesPayload()],
   ['/api/wifi', (state) => state.getWifiPayload()],
   ['/api/nvr', (state) => state.getNvrPayload()],
+  ['/api/printers', (state) => state.getPrintersPayload()],
   ['/api/topology', (state) => state.getTopologyPayload()]
 ]);
 
@@ -1070,9 +1071,10 @@ export async function startServer(): Promise<void> {
     shuttingDown = true;
     state.stop();
     await state.waitForPendingCleanup();
+    await state.waitForPrinterPoll();
     await historyExecutor.close();
     await tplink.shutdown();
-    snmp.cleanup();
+    await snmp.cleanup();
     db.close();
     server.close();
   };

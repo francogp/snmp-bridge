@@ -18,7 +18,11 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 ## Key Files
 
 - [auth.test.ts](auth.test.ts) — Unit/integration tests for auth config validation, SQLite `v5 → v6` migration, hourly rollups, chunked abortable cleanup, and `AuthService` sliding sessions/revocation.
-- [db-migration-v4.test.ts](db-migration-v4.test.ts) — SQLite `v3 → v4 → v5 → v6` migration, `node_identities`, and snapshot v2 compatibility tests.
+- [db-migration-v4.test.ts](db-migration-v4.test.ts) — SQLite `v3 → v4 → v5 → v6 → v7` migration, `node_identities`, and snapshot compatibility tests.
+- [db-migration-v7.test.ts](db-migration-v7.test.ts) — SQLite `v6 → v7` `printer_samples` migration, `ui_thresholds_v1` backfill, and retention tests.
+- [printer-config-and-poller.test.ts](printer-config-and-poller.test.ts) — Periodic `collectDhcpOnce()`, printer collector backoff/eviction, topology enrichment, and `GET /api/printers` tests.
+- [printer-snmp-parsers.test.ts](printer-snmp-parsers.test.ts) — Pure unit tests for OID denylist, `printerConfig.ts`, RFC 2790/3805/IANA-PRINTER-MIB, and Brother 2435 parsers.
+- [ui-printer.test.ts](ui-printer.test.ts) — UI tests for printer icon resolution, alert dedup, Spanish formatters, geometry, and reset-safe page delta.
 - [history-worker.test.ts](history-worker.test.ts) — Worker URL resolution, OUI worker parsing, and real WAL `WorkerHistoryExecutor` single-flight/LRU/invalidation tests.
 - [http-auth.test.ts](http-auth.test.ts) — End-to-end HTTP authentication, RBAC (`401`/`403`), CSRF, `X-Forwarded-Proto: https` cookie, and rate-limit tests.
 - [device-identity.test.ts](device-identity.test.ts) — Canonical `dev:<MAC>` identity, serial sanitization, and multi-IP pair consolidation tests.

@@ -16,12 +16,8 @@ import {
 } from '../shared/ipConflicts.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import {
-  applyThresholdsPatch,
   DEFAULT_THRESHOLDS,
-  type RuntimeSettingKey,
   type RuntimeSettingsOverrides,
-  type RuntimeSettingsValues,
-  type SettingSource,
   type SettingsApiPayload,
   type SettingsUpdatePatch,
   type ThresholdsConfig,
@@ -30,6 +26,7 @@ import {
 } from '../shared/thresholds.ts';
 import {
   type AlertMode,
+  type CollectorStatus,
   isRetainedState,
   isWifiBand,
   type MeshAp,
@@ -42,6 +39,20 @@ import {
 } from '../shared/types.ts';
 import { isManagedInfraId, isNodeWolOnline } from '../shared/wol.ts';
 import type { HistoryFormatInput } from './historyQueries.ts';
+import { collectDhcpBatch } from './pollerDhcpCollector.ts';
+import { collectAllPrinters, type PrinterDataEntry } from './pollerPrinterCollector.ts';
+import {
+  buildPrinterCollectorStatus,
+  buildPrintersApiPayload,
+  collectPrinterCandidateLanIps,
+  type PrintersApiPayload,
+  resolvePrinterMacByIp
+} from './pollerPrinterHelpers.ts';
+import {
+  buildSettingsApiPayload,
+  computeNextSettingsState,
+  resolveEffectiveRuntimeSettings
+} from './pollerSettings.ts';
 
 function isWirelessWifiBand(band: WifiBand | undefined): boolean {
   return band === '2.4G' || band === '5G' || band === '6G';
@@ -69,11 +80,7 @@ import {
   type DbPortAnchor,
   type MetricsDB
 } from './db.ts';
-import {
-  collectDhcpLeasesWithConflicts,
-  type DhcpLeaseEntry,
-  type RawDhcpConflict
-} from './dhcpClient.ts';
+import type { DhcpLeaseEntry, RawDhcpConflict } from './dhcpClient.ts';
 import { isMacLinkedToOtherNode } from './nodeIdentityGuard.ts';
 import { collectNvr, type NvrPayload } from './nvrClient.ts';
 import { type OfflineTrackerState, syncOfflineTransitions } from './pollerOffline.ts';
@@ -94,21 +101,8 @@ import {
 } from './pollerUtils.ts';
 import { collectAllWinHosts } from './pollerWinCollector.ts';
 import { OuiResolver } from './portClassifier.ts';
-import {
-  collectArpComments,
-  mergeMultiRouterNameEntries,
-  mergeRouterNameEntries
-} from './routerArpComments.ts';
-import {
-  collectSimpleQueuesRest,
-  mergeQueueHierarchy,
-  type SimpleQueueRestEntry
-} from './routerQueues.ts';
-import {
-  collectRouterWifiClients,
-  mergeRouterWifiMaps,
-  type RouterWifiClient
-} from './routerWifi.ts';
+import { mergeQueueHierarchy, type SimpleQueueRestEntry } from './routerQueues.ts';
+import type { RouterWifiClient } from './routerWifi.ts';
 import type { SnmpClient } from './snmpClient.ts';
 import type { LldpNeighbor } from './snmpTypes.ts';
 import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
@@ -204,6 +198,8 @@ export class BridgeState {
   private routerLeasesByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
   private routerArpByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
   private routerNamesByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
+  private dhcpInFlight: Promise<void> | null = null;
+  private lastDhcpFingerprint = '';
   public nvrData: NvrPayload | null = null;
   public nvrLastOkTs: number | null = null;
   public nvrLastErr: string | null = null;
@@ -218,6 +214,14 @@ export class BridgeState {
 
   public winHostData = new Map<string, Record<string, unknown>>();
   public winBackoffUntil = new Map<string, number>();
+  public printerData = new Map<string, PrinterDataEntry>();
+  private readonly printerBackoffUntil = new Map<string, number>();
+  private readonly printerNegBackoffUntil = new Map<string, number>();
+  private readonly printerNegFails = new Map<string, number>();
+  private readonly deletedPrinterKeys = new Set<string>();
+  private printerInFlight: Promise<void> | null = null;
+  private printerLastCollectedAt: number | null = null;
+  private printerLastError: string | null = null;
   private winPrevCpu = new Map<string, readonly [number, number]>();
   private prevRates = new Map<
     string,
@@ -353,6 +357,22 @@ export class BridgeState {
       this.timers.push(nvrTimer);
     }
 
+    if (this.s.routerRestEnabled && this.s.routerRestTargets.length > 0) {
+      const dhcpTimer = setInterval(() => {
+        void this.collectDhcpOnce();
+      }, this.s.snmpTopoInterval * MS_PER_SECOND);
+      dhcpTimer.unref();
+      this.timers.push(dhcpTimer);
+    }
+
+    if (this.s.printerEnabled) {
+      const printerTimer = setInterval(() => {
+        void this.collectPrintersOnce();
+      }, this.s.printerPollInterval * MS_PER_SECOND);
+      printerTimer.unref();
+      this.timers.push(printerTimer);
+    }
+
     this.scheduleTopologyGzip(this.topologyJson, this.topologyEtag);
     this.rescheduleDailyCleanup();
   }
@@ -449,10 +469,13 @@ export class BridgeState {
         this.collectTopoOnce(skipOpts),
         this.collectWifiOnce(skipOpts),
         this.collectNvrOnce(skipOpts),
-        this.collectDhcpOnce()
+        this.collectDhcpOnce(skipOpts)
       ]);
       await this.collectWinOnce();
       this.rebuildTopology();
+      if (this.s.printerEnabled && !this.stopped) {
+        void this.collectPrintersOnce();
+      }
     } finally {
       this.deletedDuringPoll.clear();
       this.pollInFlight = false;
@@ -1005,67 +1028,118 @@ export class BridgeState {
     }
   }
 
-  public async collectDhcpOnce(): Promise<void> {
+  public async collectDhcpOnce(opts?: { readonly skipRebuild?: boolean }): Promise<void> {
+    if (this.dhcpInFlight) {
+      await this.dhcpInFlight;
+      return;
+    }
     const targets = this.s.routerRestTargets;
     if (!this.s.routerRestEnabled || !targets.length) return;
-    await Promise.allSettled(
-      targets.map(async (target) => {
-        const [leasesRes, arpRes, queuesRes, wifiRes] = await Promise.allSettled([
-          collectDhcpLeasesWithConflicts(target),
-          collectArpComments(target),
-          collectSimpleQueuesRest(target),
-          collectRouterWifiClients(target)
-        ]);
-        if (leasesRes.status === 'fulfilled') {
-          this.routerLeasesByHost.set(target.hostname, leasesRes.value.leases);
-          this.routerDhcpConflictsByHost.set(target.hostname, leasesRes.value.conflicts);
-        }
-        if (arpRes.status === 'fulfilled') {
-          this.routerArpByHost.set(target.hostname, arpRes.value);
-        }
-        if (leasesRes.status === 'fulfilled' || arpRes.status === 'fulfilled') {
-          const leases =
-            this.routerLeasesByHost.get(target.hostname) ?? new Map<string, DhcpLeaseEntry>();
-          const arpComments =
-            this.routerArpByHost.get(target.hostname) ?? new Map<string, DhcpLeaseEntry>();
-          this.routerNamesByHost.set(target.hostname, mergeRouterNameEntries(leases, arpComments));
-        }
-        if (queuesRes.status === 'fulfilled') {
-          this.routerQueuesByHost.set(target.hostname, queuesRes.value);
-        }
-        if (wifiRes.status === 'fulfilled') {
-          this.routerWifiByHost.set(target.hostname, wifiRes.value);
+    const prevFp = this.lastDhcpFingerprint;
+    const batchState = {
+      targets,
+      devices: this.devices,
+      routerLeasesByHost: this.routerLeasesByHost,
+      routerDhcpConflictsByHost: this.routerDhcpConflictsByHost,
+      routerArpByHost: this.routerArpByHost,
+      routerNamesByHost: this.routerNamesByHost,
+      routerQueuesByHost: this.routerQueuesByHost,
+      routerWifiByHost: this.routerWifiByHost,
+      dhcpLeases: this.dhcpLeases,
+      routerWifiClients: this.routerWifiClients,
+      dhcpConflicts: this.dhcpConflicts
+    };
+    const p = collectDhcpBatch(batchState)
+      .then((nextFp) => {
+        this.dhcpLeases = batchState.dhcpLeases;
+        this.routerWifiClients = batchState.routerWifiClients;
+        this.dhcpConflicts = batchState.dhcpConflicts;
+        this.lastDhcpFingerprint = nextFp;
+        if (nextFp !== prevFp && !opts?.skipRebuild && !this.pollInFlight && !this.stopped) {
+          this.rebuildTopology();
         }
       })
+      .finally(() => {
+        this.dhcpInFlight = null;
+      });
+    this.dhcpInFlight = p;
+    await p;
+  }
+
+  public async waitForPrinterPoll(): Promise<void> {
+    if (this.printerInFlight) await this.printerInFlight;
+  }
+
+  private collectPrinterCandidateLanIps(): string[] {
+    const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    return collectPrinterCandidateLanIps(
+      this.devices,
+      this.dhcpLeases,
+      this.wifiData.clients,
+      this.routerWifiClients,
+      this.readStickyLocalArp(nowTs)
     );
-    const orderedMaps: ReadonlyMap<string, DhcpLeaseEntry>[] = [];
-    const orderedWifiMaps: ReadonlyMap<string, RouterWifiClient>[] = [];
-    for (const target of targets) {
-      const m = this.routerNamesByHost.get(target.hostname);
-      if (m) orderedMaps.push(m);
-      const wm = this.routerWifiByHost.get(target.hostname);
-      if (wm) orderedWifiMaps.push(wm);
+  }
+
+  private resolvePrinterMacByIp(ip: string): string | null {
+    return resolvePrinterMacByIp(
+      ip,
+      this.devices,
+      this.dhcpLeases,
+      this.wifiData.clients,
+      this.routerWifiClients
+    );
+  }
+
+  private buildPrinterCollectorStatus(): CollectorStatus | undefined {
+    const nowSec = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    return buildPrinterCollectorStatus(
+      this.s,
+      this.printerData,
+      this.printerLastCollectedAt,
+      this.printerLastError,
+      nowSec
+    );
+  }
+
+  public async collectPrintersOnce(): Promise<void> {
+    if (!this.s.printerEnabled) return;
+    if (this.printerInFlight) {
+      await this.printerInFlight;
+      return;
     }
-    if (orderedMaps.length > 0) {
-      this.dhcpLeases = mergeMultiRouterNameEntries(orderedMaps);
-    }
-    if (orderedWifiMaps.length > 0) {
-      this.routerWifiClients = mergeRouterWifiMaps(orderedWifiMaps);
-    }
-    const routerDevices = [...this.devices.values()].filter((d) => d.role === 'router');
-    const singleRouter = routerDevices.length <= 1;
-    const routerIdByIp = new Map<string, string>();
-    for (const r of routerDevices) routerIdByIp.set(r.ip, r.id);
-    const nextConflicts: DhcpConflictEntry[] = [];
-    for (const target of targets) {
-      const rawConflicts = this.routerDhcpConflictsByHost.get(target.hostname);
-      if (!rawConflicts?.length) continue;
-      const scope = singleRouter ? 'lan' : (routerIdByIp.get(target.hostname) ?? target.hostname);
-      for (const c of rawConflicts) {
-        nextConflicts.push({ ...c, scope });
+    const run = async (): Promise<void> => {
+      const res = await collectAllPrinters({
+        settings: this.s,
+        snmp: this.snmp,
+        printerData: this.printerData,
+        printerBackoffUntil: this.printerBackoffUntil,
+        printerNegBackoffUntil: this.printerNegBackoffUntil,
+        printerNegFails: this.printerNegFails,
+        deletedPrinterKeys: this.deletedPrinterKeys,
+        candidateLanIps: this.collectPrinterCandidateLanIps(),
+        isInLanCidrs: (ip) => this.isInLanCidrs(ip),
+        isStopped: () => this.stopped,
+        resolveMacByIp: (ip) => this.resolvePrinterMacByIp(ip),
+        onSamples: (rows) => {
+          if (this.stopped || rows.length === 0) return;
+          this.db.writePrinterSamples(rows);
+          this.historyVersion += 1;
+        }
+      });
+      if (this.stopped) return;
+      this.printerLastCollectedAt = res.collectedAt;
+      this.printerLastError = res.lastError;
+      if (res.changed) {
+        this.rebuildTopology();
       }
-    }
-    this.dhcpConflicts = nextConflicts;
+    };
+    const p = run().finally(() => {
+      this.deletedPrinterKeys.clear();
+      this.printerInFlight = null;
+    });
+    this.printerInFlight = p;
+    await p;
   }
 
   public async collectWinOnce(): Promise<void> {
@@ -1095,6 +1169,9 @@ export class BridgeState {
     this.lastRefreshMono = monoNow;
     this.historyVersion += 1;
     this.negCache.clear();
+    this.printerBackoffUntil.clear();
+    for (const h of this.s.printerHosts) this.printerNegBackoffUntil.delete(h);
+    for (const t of this.s.printerTargets) this.printerNegBackoffUntil.delete(t.host);
     this.reloadPersistedState();
     await this.refreshDeviceIdentities();
     await this.pollAllOnce();
@@ -1257,6 +1334,38 @@ export class BridgeState {
     return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
 
+  private purgeDeletedMacAndPrinterState(nodeId: string): void {
+    const nodeMac = nodeId.startsWith('dev:') ? normalizeMac(nodeId.slice('dev:'.length)) : null;
+    if (nodeMac) {
+      this.db.deletePortAnchor(nodeMac);
+      this.portAnchors.delete(nodeMac);
+      this.wakingTargets.delete(nodeMac);
+      for (const [k, obs] of this.ipMacHistory) {
+        const filtered = obs.filter((o) => o.mac !== nodeMac);
+        if (filtered.length === 0) this.ipMacHistory.delete(k);
+        else if (filtered.length !== obs.length) this.ipMacHistory.set(k, filtered);
+      }
+    }
+    const liveNode = this.topologyPayload.nodes.find((n) => n.id === nodeId);
+    const offlineRow = this.offlineNodes.get(nodeId);
+    const lastNode = this.lastKnownNodes.get(nodeId);
+    const nodeIp = liveNode?.ip ?? offlineRow?.ip ?? lastNode?.ip ?? null;
+    if (this.printerInFlight !== null) {
+      this.deletedPrinterKeys.add(nodeId);
+      if (nodeMac) this.deletedPrinterKeys.add(nodeMac);
+      if (nodeIp) this.deletedPrinterKeys.add(nodeIp);
+    }
+    for (const [ip, entry] of this.printerData.entries()) {
+      if ((nodeMac && entry.mac === nodeMac) || (nodeIp && ip === nodeIp)) {
+        this.printerData.delete(ip);
+        this.printerBackoffUntil.delete(ip);
+        this.printerNegBackoffUntil.delete(ip);
+        this.printerNegFails.delete(ip);
+        if (this.printerInFlight !== null) this.deletedPrinterKeys.add(ip);
+      }
+    }
+  }
+
   public deleteNode(nodeId: string): { topology: TopologyPayload; etag: string } {
     if (this.pollInFlight) this.deletedDuringPoll.add(nodeId);
     this.db.clearOfflineNodes([nodeId]);
@@ -1265,19 +1374,7 @@ export class BridgeState {
     for (const [k, ident] of this.nodeIdentities) {
       if (ident.node_id === nodeId) this.nodeIdentities.delete(k);
     }
-    if (nodeId.startsWith('dev:')) {
-      const mac = normalizeMac(nodeId.slice('dev:'.length));
-      if (mac) {
-        this.db.deletePortAnchor(mac);
-        this.portAnchors.delete(mac);
-        this.wakingTargets.delete(mac);
-        for (const [k, obs] of this.ipMacHistory) {
-          const filtered = obs.filter((o) => o.mac !== mac);
-          if (filtered.length === 0) this.ipMacHistory.delete(k);
-          else if (filtered.length !== obs.length) this.ipMacHistory.set(k, filtered);
-        }
-      }
-    }
+    this.purgeDeletedMacAndPrinterState(nodeId);
     this.offlineNodes.delete(nodeId);
     this.nodeOverrides.delete(nodeId);
     this.evictLastKnownNode(nodeId);
@@ -1485,7 +1582,10 @@ export class BridgeState {
         const ip = this.dhcpLeases.get(mac)?.ip;
         return Boolean(ip && this.hostSnmpStats.has(ip));
       });
-      await Promise.allSettled([this.collectDhcpOnce(), this.collectWinOnce()]);
+      await Promise.allSettled([
+        this.collectDhcpOnce({ skipRebuild: true }),
+        this.collectWinOnce()
+      ]);
       const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
       const localRows = this.readStickyLocalArp(nowTs);
       this.rebuildTopology(nowTs, localRows);
@@ -1520,90 +1620,22 @@ export class BridgeState {
     readonly retentionDays: number;
     readonly dbCleanupHour: number;
   } {
-    return {
-      siteName: this.runtimeOverrides.site_name ?? this.s.siteName,
-      topologyUiRefresh:
-        this.runtimeOverrides.topology_ui_refresh_seconds ?? this.s.topologyUiRefresh,
-      offlineRetentionHours:
-        this.runtimeOverrides.offline_retention_hours ?? this.s.offlineRetentionHours,
-      retentionDays: this.runtimeOverrides.retention_days ?? this.s.retentionDays,
-      dbCleanupHour: this.runtimeOverrides.db_cleanup_hour ?? this.s.dbCleanupHour
-    };
+    return resolveEffectiveRuntimeSettings(this.s, this.runtimeOverrides);
   }
 
   public getSettingsPayload(): SettingsApiPayload {
-    const eff = this.getEffectiveRuntimeSettings();
-    const defaultsRuntime: RuntimeSettingsValues = {
-      site_name: this.s.siteName,
-      topology_ui_refresh_seconds: this.s.topologyUiRefresh,
-      offline_retention_hours: this.s.offlineRetentionHours,
-      retention_days: this.s.retentionDays,
-      db_cleanup_hour: this.s.dbCleanupHour
-    };
-    const runtime: RuntimeSettingsValues = {
-      site_name: eff.siteName,
-      topology_ui_refresh_seconds: eff.topologyUiRefresh,
-      offline_retention_hours: eff.offlineRetentionHours,
-      retention_days: eff.retentionDays,
-      db_cleanup_hour: eff.dbCleanupHour
-    };
-    const runtimeSources: Record<RuntimeSettingKey, SettingSource> = {
-      site_name:
-        this.runtimeOverrides.site_name !== undefined ? 'db' : this.s.runtimeSources.site_name,
-      topology_ui_refresh_seconds:
-        this.runtimeOverrides.topology_ui_refresh_seconds !== undefined
-          ? 'db'
-          : this.s.runtimeSources.topology_ui_refresh_seconds,
-      offline_retention_hours:
-        this.runtimeOverrides.offline_retention_hours !== undefined
-          ? 'db'
-          : this.s.runtimeSources.offline_retention_hours,
-      retention_days:
-        this.runtimeOverrides.retention_days !== undefined
-          ? 'db'
-          : this.s.runtimeSources.retention_days,
-      db_cleanup_hour:
-        this.runtimeOverrides.db_cleanup_hour !== undefined
-          ? 'db'
-          : this.s.runtimeSources.db_cleanup_hour
-    };
-    return {
-      thresholds: this.thresholdsConfig,
-      defaults: {
-        thresholds: DEFAULT_THRESHOLDS,
-        runtime: defaultsRuntime
-      },
-      runtime,
-      runtime_sources: runtimeSources
-    };
+    return buildSettingsApiPayload(this.s, this.thresholdsConfig, this.runtimeOverrides);
   }
 
   public applySettingsPatch(patch: SettingsUpdatePatch): SettingsApiPayload {
     const prevCleanupHour = this.getEffectiveRuntimeSettings().dbCleanupHour;
-    const nextThresholds = patch.thresholds
-      ? applyThresholdsPatch(this.thresholdsConfig, patch.thresholds)
-      : this.thresholdsConfig;
-    const nextRuntimeMutable: Partial<Record<RuntimeSettingKey, string | number>> = {
-      ...this.runtimeOverrides
-    };
-    if (patch.runtime) {
-      for (const key of Object.keys(patch.runtime) as RuntimeSettingKey[]) {
-        const val = patch.runtime[key];
-        if (val === null) delete nextRuntimeMutable[key];
-        else if (val !== undefined) nextRuntimeMutable[key] = val;
-      }
-    }
-    const nextRuntime: RuntimeSettingsOverrides = nextRuntimeMutable as RuntimeSettingsOverrides;
-    const entries: Array<readonly [string, string | null]> = [];
-    if (patch.thresholds) {
-      entries.push([BridgeState.THRESHOLDS_META_KEY, JSON.stringify(nextThresholds)]);
-    }
-    if (patch.runtime) {
-      entries.push([
-        BridgeState.RUNTIME_SETTINGS_META_KEY,
-        Object.keys(nextRuntime).length > 0 ? JSON.stringify(nextRuntime) : null
-      ]);
-    }
+    const { nextThresholds, nextRuntime, entries } = computeNextSettingsState(
+      this.thresholdsConfig,
+      this.runtimeOverrides,
+      patch,
+      BridgeState.THRESHOLDS_META_KEY,
+      BridgeState.RUNTIME_SETTINGS_META_KEY
+    );
     // Commit to SQLite BEFORE updating in-memory state so failures never diverge.
     this.db.setMetaBatch(entries);
     this.thresholdsConfig = nextThresholds;
@@ -1798,6 +1830,12 @@ export class BridgeState {
     for (const id of nameIds) {
       deviceDisplayNames.push([id, this.getDeviceDisplayName(id)]);
     }
+    const printerLabels: Array<[string, string]> = [];
+    for (const n of this.topologyPayload.nodes) {
+      if ('printer' in n && n.printer) {
+        printerLabels.push([n.id, n.alias || n.custom_name || n.real_name || n.name]);
+      }
+    }
     return {
       hours,
       nowSec,
@@ -1808,7 +1846,8 @@ export class BridgeState {
       switchIds: this.getSwitchDeviceIds(),
       switchPortLabels: [...this.getSwitchPortLabels().entries()],
       allSwitchPortLabels,
-      deviceDisplayNames
+      deviceDisplayNames,
+      printerLabels
     };
   }
 
@@ -1837,6 +1876,8 @@ export class BridgeState {
       routerWifiClients: this.routerWifiClients,
       hostSnmpStats: this.hostSnmpStats,
       winHostData: this.winHostData,
+      printerData: this.printerData,
+      printerCollectorStatus: this.buildPrinterCollectorStatus(),
       nodeOverrides: this.nodeOverrides,
       nodeIdentities: this.nodeIdentities,
       portAnchors: this.portAnchors,
@@ -1950,6 +1991,18 @@ export class BridgeState {
 
   private seedWarmHostStateFromSnapshot(nodes: readonly TopologyNode[], nowTs: number): void {
     for (const n of nodes) {
+      if (n.ip && 'printer' in n && n.printer) {
+        const pMac = normalizeMac(n.mac);
+        this.printerData.set(n.ip, {
+          ip: n.ip,
+          mac: pMac,
+          serial: n.printer.serial_number,
+          telemetry: n.printer,
+          last_ok_ts: n.printer.polled_at,
+          miss_count: 0,
+          error: null
+        });
+      }
       if (n.type !== 'host' || !n.ip) continue;
       const mac = normalizeMac(n.mac);
       if (mac && this.isInLanCidrs(n.ip)) {
@@ -2081,6 +2134,16 @@ export class BridgeState {
       error: this.nvrLastErr,
       ...this.nvrData
     };
+  }
+
+  public getPrintersPayload(): PrintersApiPayload {
+    return buildPrintersApiPayload(
+      this.s.printerEnabled,
+      this.topologyPayload.nodes,
+      this.printerData,
+      this.printerLastCollectedAt,
+      this.printerLastError
+    );
   }
 
   public getTopologyPayload(): TopologyPayload {

@@ -71,3 +71,51 @@ export const OID_QNAP_VOL_FS = '.1.3.6.1.4.1.24681.1.3.17.1.3';
 export const OID_QNAP_VOL_TOTAL_KB = '.1.3.6.1.4.1.24681.1.3.17.1.4';
 export const OID_QNAP_VOL_FREE_KB = '.1.3.6.1.4.1.24681.1.3.17.1.5';
 export const OID_QNAP_VOL_STATUS = '.1.3.6.1.4.1.24681.1.3.17.1.6';
+
+export const OID_SYS_OBJECT_ID = '.1.3.6.1.2.1.1.2.0';
+export const OID_SYS_LOCATION = '.1.3.6.1.2.1.1.6.0';
+export const OID_HR_DEVICE_DESCR_COL = '.1.3.6.1.2.1.25.3.2.1.3';
+export const OID_HR_PRINTER_STATUS_COL = '.1.3.6.1.2.1.25.3.5.1.1';
+export const OID_HR_PRINTER_ERROR_STATE_COL = '.1.3.6.1.2.1.25.3.5.1.2';
+export const OID_PRT_GENERAL_NAME_COL = '.1.3.6.1.2.1.43.5.1.1.16';
+export const OID_PRT_GENERAL_SERIAL_COL = '.1.3.6.1.2.1.43.5.1.1.17';
+export const OID_PRT_MARKER_LIFE_COUNT_COL = '.1.3.6.1.2.1.43.10.2.1.4';
+export const OID_PRT_MARKER_POWER_ON_COUNT_COL = '.1.3.6.1.2.1.43.10.2.1.5';
+export const OID_PRT_CONSOLE_DISPLAY_TABLE = '.1.3.6.1.2.1.43.16.5.1.2';
+export const OID_PRT_COVER_TABLE = '.1.3.6.1.2.1.43.6.1.1';
+export const OID_PRT_INPUT_TABLE = '.1.3.6.1.2.1.43.8.2.1';
+export const OID_PRT_OUTPUT_TABLE = '.1.3.6.1.2.1.43.9.2.1';
+export const OID_PRT_SUPPLIES_TABLE = '.1.3.6.1.2.1.43.11.1.1';
+export const OID_PRT_COLORANT_TABLE = '.1.3.6.1.2.1.43.12.1.1';
+export const OID_PRT_INTERPRETER_TABLE = '.1.3.6.1.2.1.43.14.1.1';
+export const OID_PRT_ALERT_TABLE = '.1.3.6.1.2.1.43.18.1.1';
+
+export const OID_BROTHER_STATUS_CODE = '.1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.6.0';
+export const OID_BROTHER_INK_STATUS = '.1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.8.0';
+export const OID_BROTHER_PAGE_COUNTER = '.1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.10.0';
+export const OID_BROTHER_ERROR_HISTORY_TABLE = '.1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.51.2.1';
+export const OID_BROTHER_PAGES_TABLE = '.1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.52.1.1';
+export const OID_BROTHER_JOBS_TABLE = '.1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.52.21.1';
+export const OID_BROTHER_MEDIA_TABLE = '.1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.52.31.1';
+export const OID_BROTHER_SCANS_TABLE = '.1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.54.2.2.1';
+
+// Security denylist (no leading dots): Port Monitor MIB (plaintext RO community leak) + JOB-MONITORING-MIB (PII)
+export const DENIED_SNMP_OID_PREFIXES = [
+  '1.3.6.1.4.1.2699.1.2.1.2.1.1.7',
+  '1.3.6.1.4.1.2699.1.1'
+] as const;
+
+const STRICT_NUMERIC_OID_RE = /^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))*$/;
+
+export function assertAllowedOid(oid: string): void {
+  const norm = oid.trim().replace(/^\./, '');
+  if (!STRICT_NUMERIC_OID_RE.test(norm)) {
+    throw new Error(`Invalid numeric SNMP OID: ${oid}`);
+  }
+  for (const rawPrefix of DENIED_SNMP_OID_PREFIXES) {
+    const p = rawPrefix.replace(/^\./, '');
+    if (norm === p || norm.startsWith(`${p}.`) || p.startsWith(`${norm}.`)) {
+      throw new Error(`Blocked SNMP OID by security denylist: ${norm}`);
+    }
+  }
+}

@@ -187,8 +187,8 @@ describe('SQLite v6 migration, rollups, and chunked cleanup', () => {
     const db = new MetricsDB(dbPath, 30);
     db.open();
     openDbs.push(db);
-    expect(SCHEMA_VERSION).toBe(6);
-    expect(db.getMeta('schema_version')).toBe('6');
+    expect(SCHEMA_VERSION).toBe(7);
+    expect(db.getMeta('schema_version')).toBe('7');
     expect(db.getNodeOverrides().get('dev:AA:BB:CC:DD:EE:FF')?.display_name).toBe('NAS');
     expect(db.getNodeOverrides().get('dev:AA:BB:CC:DD:EE:FF')?.wol_enabled).toBe(true);
   });

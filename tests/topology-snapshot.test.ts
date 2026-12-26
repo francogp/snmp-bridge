@@ -149,7 +149,7 @@ describe('topologySnapshot serialization and validation', () => {
     expect(serialized).not.toContain('super-secret-value');
 
     const malformedRaw = JSON.stringify({
-      version: 2,
+      version: 3,
       saved_at: Number.NaN,
       site_name: 'CEVT',
       devices: [
@@ -201,7 +201,7 @@ describe('topologySnapshot serialization and validation', () => {
     expect(restored?.routerQueuesRest.length).toBe(1);
 
     const badNestedRaw = JSON.stringify({
-      version: 2,
+      version: 3,
       saved_at: 1700000010,
       site_name: 'CEVT',
       devices: [

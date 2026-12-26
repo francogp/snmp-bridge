@@ -368,6 +368,7 @@ export function mountTopologyWidget(
 
   const showTopoTab = (): void => {
     activeTab = 'topo';
+    pendingHistDeviceId = null;
     tabTopo.classList.add('sb-active');
     tabHist.classList.remove('sb-active');
     tabSettings.classList.remove('sb-active');
@@ -394,7 +395,7 @@ export function mountTopologyWidget(
     topoView.style.display = 'none';
     histView.style.display = 'block';
     settingsPanel.element.style.display = 'none';
-    if (lastHistory && renderedHistoryRef !== lastHistory) {
+    if (lastHistory && (renderedHistoryRef !== lastHistory || pendingHistDeviceId !== null)) {
       renderHistoryViewIfVisible(lastHistory);
     }
     void fetchHistory();
@@ -402,6 +403,7 @@ export function mountTopologyWidget(
 
   const showSettingsTab = (): void => {
     activeTab = 'settings';
+    pendingHistDeviceId = null;
     closeDetailPanel();
     tooltip.style.display = 'none';
     tabSettings.classList.add('sb-active');
@@ -1048,7 +1050,12 @@ export function mountTopologyWidget(
         readOnly: !admin,
         wolState: wolStates.get(node.id),
         onSaveWolEnabled: admin ? saveNodeWolEnabled : undefined,
-        onWakeNode: admin ? handleWakeNode : undefined
+        onWakeNode: admin ? handleWakeNode : undefined,
+        onOpenHistory: (target) => {
+          histFilter.value = '';
+          pendingHistDeviceId = target.id;
+          showHistTab();
+        }
       }
     );
   };
@@ -1201,6 +1208,7 @@ export function mountTopologyWidget(
   let historyFetchSeq = 0;
   let lastData: TopologyPayload | null = null;
   let lastHistory: HistoryPayload | null = null;
+  let pendingHistDeviceId: string | null = null;
   let selectedNodeId: string | null = null;
   const DEFAULT_VB_X = -400;
   const DEFAULT_VB_W = 1320;
@@ -1449,7 +1457,7 @@ export function mountTopologyWidget(
 
   const renderHistoryViewIfVisible = (data: HistoryPayload): void => {
     if (activeTab !== 'hist') return;
-    const prevSw = histSwitchSelect.value;
+    const prevSw = pendingHistDeviceId ?? histSwitchSelect.value;
     histSwitchSelect.textContent = '';
     histSwitchSelect.appendChild(makeAllDevicesOption());
     for (const item of listHistoryFilterOptions(data, lastData?.nodes)) {
@@ -1458,8 +1466,12 @@ export function mountTopologyWidget(
       opt.textContent = item.label;
       histSwitchSelect.appendChild(opt);
     }
-    if ([...histSwitchSelect.options].some((o) => o.value === prevSw)) {
-      histSwitchSelect.value = prevSw;
+    const matched = [...histSwitchSelect.options].find(
+      (o) => o.value.toLowerCase() === prevSw.toLowerCase()
+    );
+    if (matched) {
+      histSwitchSelect.value = matched.value;
+      if (pendingHistDeviceId !== null) pendingHistDeviceId = null;
     }
     renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value, lastData?.nodes);
     renderedHistoryRef = data;
@@ -1535,6 +1547,7 @@ export function mountTopologyWidget(
     }, HIST_FILTER_DEBOUNCE_MS);
   });
   bind(histSwitchSelect, 'change', () => {
+    pendingHistDeviceId = null;
     if (lastHistory) {
       renderHistoryCharts(
         charts,

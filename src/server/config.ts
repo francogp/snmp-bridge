@@ -12,7 +12,16 @@ import {
 } from '../shared/auth.ts';
 import { hasControlChar } from '../shared/normalize.ts';
 import { RUNTIME_SETTING_BOUNDS, type RuntimeSettingKey } from '../shared/thresholds.ts';
+import {
+  assertSafeSnmpConfValue,
+  parseOptionalStrictBool,
+  parsePrinterCredentials,
+  parsePrinterHosts,
+  type PrinterSnmpTarget
+} from './printerConfig.ts';
 import { parseRouterRestTargets, type RouterRestTarget } from './routerRestConfig.ts';
+
+export type { PrinterSnmpCredential, PrinterSnmpTarget } from './printerConfig.ts';
 
 export type { RouterRestTarget };
 
@@ -147,6 +156,13 @@ export interface Settings {
 
   readonly routerRestEnabled: boolean;
   readonly routerRestTargets: readonly RouterRestTarget[];
+
+  readonly printerEnabled: boolean;
+  readonly printerPollInterval: number;
+  readonly printerHosts: readonly string[];
+  readonly printerSnmpCommunity: string;
+  readonly printerTargets: readonly PrinterSnmpTarget[];
+  readonly printerTimeout: number;
 
   readonly winExporterEnabled: boolean;
   readonly winExporterPort: number;
@@ -510,6 +526,26 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     rawCredentials: readStr(env, 'ROUTER_REST_CREDENTIALS', '')
   });
 
+  const printerRawEnabled = parseOptionalStrictBool(env.PRINTER_ENABLED, 'PRINTER_ENABLED');
+  const printerSnmpCommunityRaw = readStr(env, 'PRINTER_SNMP_COMMUNITY', '');
+  const printerSnmpCommunity = printerSnmpCommunityRaw
+    ? assertSafeSnmpConfValue(printerSnmpCommunityRaw, 'PRINTER_SNMP_COMMUNITY')
+    : '';
+  const printerTargets = parsePrinterCredentials(readStr(env, 'PRINTER_SNMP_CREDENTIALS', ''));
+  const printerHosts = parsePrinterHosts(readStr(env, 'PRINTER_HOSTS', ''));
+  const hasPrinterCreds = Boolean(printerSnmpCommunity) || printerTargets.length > 0;
+  if (printerRawEnabled === true && !hasPrinterCreds) {
+    throw new Error(
+      'PRINTER_ENABLED=true requires PRINTER_SNMP_COMMUNITY or PRINTER_SNMP_CREDENTIALS'
+    );
+  }
+  const printerEnabled = printerRawEnabled ?? hasPrinterCreds;
+  const printerPollInterval = Math.min(
+    86_400,
+    readInt(env, 'PRINTER_POLL_INTERVAL_SECONDS', 300, 60)
+  );
+  const printerTimeout = Math.min(30, readInt(env, 'PRINTER_TIMEOUT_SECONDS', 5, 1));
+
   const hasEnvValue = (name: string): 'default' | 'env' => {
     const raw = env[name];
     return raw !== undefined && raw.trim() !== '' ? 'env' : 'default';
@@ -640,6 +676,13 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
 
     routerRestEnabled,
     routerRestTargets,
+
+    printerEnabled,
+    printerPollInterval,
+    printerHosts,
+    printerSnmpCommunity,
+    printerTargets,
+    printerTimeout,
 
     winExporterEnabled: readBool(env, 'WIN_EXPORTER_ENABLED', true),
     winExporterPort: readInt(env, 'WIN_EXPORTER_PORT', DEFAULT_WIN_EXP_PORT, 1),

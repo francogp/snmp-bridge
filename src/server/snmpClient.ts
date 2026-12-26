@@ -1,22 +1,49 @@
 /**
  * Safe net-snmp CLI wrapper using execFile, 0700 temp dirs, 0600 snmp.conf, and scrubbed env.
  */
-import { execFile } from 'node:child_process';
+import { type ChildProcess, execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { isEligiblePhysicalMac, sanitizeSerialNumber } from '../shared/deviceIdentity.ts';
 import { normalizeMac } from '../shared/mac.ts';
-import type { HddDisk, StorageVolume } from '../shared/types.ts';
+import type { HddDisk, PrinterTelemetry, StorageVolume } from '../shared/types.ts';
 import { snmpPortFor, type Settings } from './config.ts';
+import type { PrinterSnmpCredential } from './printerConfig.ts';
+import {
+  buildBrotherMetrics,
+  decodeHrPrinterErrorState,
+  decodeSnmpText,
+  isBrotherPrinter,
+  parseHrPrinterStatus,
+  parsePrinterAlerts,
+  parsePrinterCovers,
+  parsePrinterInputTrays,
+  parsePrinterLanguages,
+  parsePrinterOutputTrays,
+  parsePrinterSupplies,
+  stripColPrefix,
+  sumPrinterNetOctets
+} from './printerSnmpParsers.ts';
 import { parseLldpRemRows, parseSimpleQueues } from './snmpNeighborParsers.ts';
 import {
+  assertAllowedOid,
   OID_ARP_PHYS_ADDR,
   OID_ARP_TYPE,
   OID_BASE_PORT_IFINDEX,
   OID_BRIDGE_ADDR,
   OID_BRIDGE_NUM_PORTS,
+  OID_BROTHER_ERROR_HISTORY_TABLE,
+  OID_BROTHER_INK_STATUS,
+  OID_BROTHER_JOBS_TABLE,
+  OID_BROTHER_MEDIA_TABLE,
+  OID_BROTHER_PAGE_COUNTER,
+  OID_BROTHER_PAGES_TABLE,
+  OID_BROTHER_SCANS_TABLE,
+  OID_BROTHER_STATUS_CODE,
   OID_CIDR_ROUTE_IFINDEX,
   OID_ENT_PHYSICAL_CLASS,
   OID_ENT_PHYSICAL_SERIAL,
@@ -25,6 +52,9 @@ import {
   OID_FDB_ADDR,
   OID_FDB_PORT,
   OID_FDB_STATUS,
+  OID_HR_DEVICE_DESCR_COL,
+  OID_HR_PRINTER_ERROR_STATE_COL,
+  OID_HR_PRINTER_STATUS_COL,
   OID_HR_PROCESSOR_LOAD,
   OID_HR_STORAGE_ALLOC_UNITS,
   OID_HR_STORAGE_DESCR,
@@ -43,6 +73,20 @@ import {
   OID_IF_TYPE,
   OID_IP_FORWARDING,
   OID_MT_SERIAL_NUMBER,
+  OID_PRT_ALERT_TABLE,
+  OID_PRT_COLORANT_TABLE,
+  OID_PRT_CONSOLE_DISPLAY_TABLE,
+  OID_PRT_COVER_TABLE,
+  OID_PRT_GENERAL_NAME_COL,
+  OID_PRT_GENERAL_SERIAL_COL,
+  OID_PRT_INPUT_TABLE,
+  OID_PRT_INTERPRETER_TABLE,
+  OID_PRT_MARKER_LIFE_COUNT_COL,
+  OID_PRT_MARKER_POWER_ON_COUNT_COL,
+  OID_PRT_OUTPUT_TABLE,
+  OID_PRT_SUPPLIES_TABLE,
+  OID_SYS_LOCATION,
+  OID_SYS_OBJECT_ID,
   OID_LLDP_LOC_PORT_DESC,
   OID_LLDP_REM_CHASSIS_ID,
   OID_LLDP_REM_PORT_ID,
@@ -85,7 +129,8 @@ import {
   readInterfaceRowFields,
   rowsToMap,
   sortNumericIds,
-  splitKv
+  splitKv,
+  unfoldSnmpLines
 } from './snmpTableParsers.ts';
 import type {
   KvRow,
@@ -100,6 +145,8 @@ import type {
 const KB_PER_GIB = 1024 ** 2;
 const MAX_SNMP_STDOUT_BYTES = 10 * 1024 * 1024;
 const DEFAULT_SNMP_PORT = 161;
+const IPV6_FAMILY = 6;
+const PRINTER_LANG_CACHE_TTL_SEC = 21_600;
 const MS_PER_SECOND = 1000;
 const MIN_OUTER_TIMEOUT_SEC = 15;
 const TIMEOUT_PAD_SEC = 2;
@@ -116,9 +163,15 @@ const MAX_DIRECT_TEMP = 150;
 const MAX_HDD_TEMP = 100;
 const ARP_TYPE_INVALID = 2;
 const IF_TYPE_ETHERNET = 6;
+const IF_TYPE_ISO_CSMACD = 7;
 const IF_TYPE_IEEE80211 = 71;
 const IF_TYPE_IEEE8023AD_LAG = 161;
-const PHYSICAL_IF_TYPES = new Set([IF_TYPE_ETHERNET, IF_TYPE_IEEE80211, IF_TYPE_IEEE8023AD_LAG]);
+const PHYSICAL_IF_TYPES = new Set([
+  IF_TYPE_ETHERNET,
+  IF_TYPE_ISO_CSMACD,
+  IF_TYPE_IEEE80211,
+  IF_TYPE_IEEE8023AD_LAG
+]);
 const ENT_CLASS_CHASSIS = 3;
 
 function collectRouterOwnMacs(macRows: ReadonlyArray<readonly [string, string]>): string[] {
@@ -277,6 +330,13 @@ export class SnmpClient {
   private readonly s: Settings;
   private v3Dir: string | null = null;
   private v2Dir: string | null = null;
+  private readonly printerConfDirs = new Map<string, string>();
+  private readonly printerVersionCache = new Map<string, '2c' | '1'>();
+  private readonly printerLangCache = new Map<string, { langs: string[]; expiresAt: number }>();
+  private readonly activeProcs = new Set<ChildProcess>();
+  private readonly activeExitPromises = new Set<Promise<void>>();
+  private closing = false;
+  private readonly registeredSecrets = new Set<string>();
   private readonly pollSem: Semaphore;
   private readonly discSem: Semaphore;
   private readonly sensorNoneHosts = new Set<string>();
@@ -286,6 +346,79 @@ export class SnmpClient {
     this.s = settings;
     this.pollSem = new Semaphore(settings.snmpPollConcurrency);
     this.discSem = new Semaphore(settings.snmpDiscoveryConcurrency);
+    for (const sec of [
+      settings.routerSnmpAuthPass,
+      settings.routerSnmpPrivPass,
+      settings.switchSnmpCommunity,
+      settings.printerSnmpCommunity
+    ]) {
+      if (sec) this.registeredSecrets.add(sec);
+    }
+    for (const t of settings.printerTargets) {
+      if (t.credential.version === '3') {
+        this.registeredSecrets.add(t.credential.authPass);
+        this.registeredSecrets.add(t.credential.privPass);
+      } else {
+        this.registeredSecrets.add(t.credential.community);
+      }
+    }
+  }
+
+  private createTempConfDir(prefix: string, lines: readonly string[]): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    try {
+      chmodSync(dir, DIR_MODE_OWNER_ONLY);
+      writeFileSync(join(dir, 'snmp.conf'), [...lines, ''].join('\n'), {
+        mode: FILE_MODE_OWNER_RW,
+        encoding: 'utf8'
+      });
+      return dir;
+    } catch (err) {
+      rmSync(dir, { recursive: true, force: true });
+      throw err;
+    }
+  }
+
+  private getOrCreatePrinterConfDir(cred: PrinterSnmpCredential): string {
+    const keyPayload =
+      cred.version === '3'
+        ? ['3', cred.user, cred.authProto, cred.authPass, cred.privProto, cred.privPass]
+        : [cred.version, cred.community];
+    const cacheKey = createHash('sha256').update(JSON.stringify(keyPayload)).digest('hex');
+    const existing = this.printerConfDirs.get(cacheKey);
+    if (existing) return existing;
+    const lines =
+      cred.version === '3'
+        ? [
+            'defVersion 3',
+            'defSecurityLevel authPriv',
+            `defSecurityName ${cred.user}`,
+            `defAuthType ${cred.authProto}`,
+            `defAuthPassphrase ${cred.authPass}`,
+            `defPrivType ${cred.privProto}`,
+            `defPrivPassphrase ${cred.privPass}`
+          ]
+        : [`defVersion ${cred.version}`, `defCommunity ${cred.community}`];
+    const dir = this.createTempConfDir('snmpprn_', lines);
+    this.printerConfDirs.set(cacheKey, dir);
+    return dir;
+  }
+
+  public evictPrinterVersionCache(ip: string): void {
+    this.printerVersionCache.delete(ip);
+    this.printerLangCache.delete(ip);
+  }
+
+  private redactSecrets(raw: string): string {
+    let out = raw;
+    const secrets = [...this.registeredSecrets].sort((a, b) => b.length - a.length);
+    for (const s of secrets) {
+      if (s.length > 0) out = out.replaceAll(s, '[REDACTED]');
+    }
+    for (const d of [this.v3Dir, this.v2Dir, ...this.printerConfDirs.values()]) {
+      if (d) out = out.replaceAll(d, '[CONFDIR]');
+    }
+    return out;
   }
 
   public setup(): void {
@@ -303,58 +436,57 @@ export class SnmpClient {
       ] as const) {
         if (/[\r\n]/.test(v)) throw new Error(`Invalid newline in SNMP config: ${k}`);
       }
-      const dir = mkdtempSync(join(tmpdir(), 'snmpv3_'));
-      chmodSync(dir, DIR_MODE_OWNER_ONLY);
-      writeFileSync(
-        join(dir, 'snmp.conf'),
-        [
-          'defVersion 3',
-          'defSecurityLevel authPriv',
-          `defSecurityName ${this.s.routerSnmpUser}`,
-          `defAuthType ${this.s.routerSnmpAuthProto}`,
-          `defAuthPassphrase ${this.s.routerSnmpAuthPass}`,
-          `defPrivType ${this.s.routerSnmpPrivProto}`,
-          `defPrivPassphrase ${this.s.routerSnmpPrivPass}`,
-          ''
-        ].join('\n'),
-        { mode: FILE_MODE_OWNER_RW, encoding: 'utf8' }
-      );
-      this.v3Dir = dir;
+      this.v3Dir = this.createTempConfDir('snmpv3_', [
+        'defVersion 3',
+        'defSecurityLevel authPriv',
+        `defSecurityName ${this.s.routerSnmpUser}`,
+        `defAuthType ${this.s.routerSnmpAuthProto}`,
+        `defAuthPassphrase ${this.s.routerSnmpAuthPass}`,
+        `defPrivType ${this.s.routerSnmpPrivProto}`,
+        `defPrivPassphrase ${this.s.routerSnmpPrivPass}`
+      ]);
     }
     if (hasV2) {
       if (/[\r\n]/.test(this.s.switchSnmpCommunity)) {
         throw new Error('Invalid newline in SNMP config: SWITCH_SNMP_COMMUNITY');
       }
-      const dir = mkdtempSync(join(tmpdir(), 'snmpv2_'));
-      chmodSync(dir, DIR_MODE_OWNER_ONLY);
-      writeFileSync(
-        join(dir, 'snmp.conf'),
-        ['defVersion 2c', `defCommunity ${this.s.switchSnmpCommunity}`, ''].join('\n'),
-        { mode: FILE_MODE_OWNER_RW, encoding: 'utf8' }
-      );
-      this.v2Dir = dir;
+      this.v2Dir = this.createTempConfDir('snmpv2_', [
+        'defVersion 2c',
+        `defCommunity ${this.s.switchSnmpCommunity}`
+      ]);
     }
   }
 
-  public cleanup(): void {
-    for (const dir of [this.v3Dir, this.v2Dir]) {
+  public async cleanup(): Promise<void> {
+    this.closing = true;
+    for (const proc of this.activeProcs) {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // Already exited
+      }
+    }
+    await Promise.allSettled(this.activeExitPromises);
+    for (const dir of [this.v3Dir, this.v2Dir, ...this.printerConfDirs.values()]) {
       if (dir) rmSync(dir, { recursive: true, force: true });
     }
     this.v3Dir = null;
     this.v2Dir = null;
+    this.printerConfDirs.clear();
   }
 
-  private targetSpec(host: string): string {
+  private targetSpec(host: string, portOverride?: number): string {
     const trimmed = host.trim();
     if (!trimmed || trimmed.startsWith('-') || /\s/.test(trimmed)) {
-      throw new Error(`Invalid SNMP target host: ${host}`);
+      throw new Error('Invalid SNMP target host');
     }
-    const port = snmpPortFor(this.s, trimmed);
-    if (port === DEFAULT_SNMP_PORT) return trimmed;
-    if (trimmed.includes(':') && !trimmed.startsWith('[')) {
-      return `[${trimmed}]:${String(port)}`;
+    const bare = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+    const port = portOverride ?? snmpPortFor(this.s, bare);
+    if (isIP(bare) === IPV6_FAMILY) {
+      return port === DEFAULT_SNMP_PORT ? `udp6:[${bare}]` : `udp6:[${bare}]:${String(port)}`;
     }
-    return `${trimmed}:${String(port)}`;
+    if (port === DEFAULT_SNMP_PORT) return bare;
+    return `${bare}:${String(port)}`;
   }
 
   private async runCmd(
@@ -377,48 +509,65 @@ export class SnmpClient {
       SNMPCONFPATH: confDir
     };
     const activeSem = sem ?? this.pollSem;
-    return activeSem.run(
-      () =>
-        new Promise<string>((resolve, reject) => {
-          execFile(
-            bin,
-            [...args],
-            {
-              env,
-              timeout: outerMs,
-              killSignal: 'SIGKILL',
-              maxBuffer: MAX_SNMP_STDOUT_BYTES,
-              encoding: 'utf8'
-            },
-            (err, stdout, stderr) => {
-              if (err) {
-                const msg = (stderr || err.message || 'SNMP command failed')
-                  .replaceAll(/\s+/g, ' ')
-                  .trim()
-                  .slice(0, MAX_ERR_MSG_LEN);
-                reject(new Error(`SNMP error: ${msg}`));
-                return;
-              }
-              resolve(stdout);
+    return activeSem.run(() => {
+      if (this.closing) {
+        return Promise.reject(new Error('SnmpClient is closing'));
+      }
+      return new Promise<string>((resolve, reject) => {
+        const proc = execFile(
+          bin,
+          [...args],
+          {
+            env,
+            timeout: outerMs,
+            killSignal: 'SIGKILL',
+            maxBuffer: MAX_SNMP_STDOUT_BYTES,
+            encoding: 'utf8'
+          },
+          (err, stdout, stderr) => {
+            if (err) {
+              const rawMsg = (stderr || err.message || 'SNMP command failed')
+                .replaceAll(/\s+/g, ' ')
+                .trim();
+              const msg = this.redactSecrets(rawMsg).slice(0, MAX_ERR_MSG_LEN);
+              const timedOut =
+                Boolean((err as { killed?: boolean }).killed) ||
+                /timeout|no response/i.test(rawMsg);
+              const outErr = new Error(`SNMP error: ${msg}`);
+              if (timedOut) (outErr as { code?: string }).code = 'SNMP_TIMEOUT';
+              reject(outErr);
+              return;
             }
-          );
-        })
-    );
+            resolve(stdout);
+          }
+        );
+        this.activeProcs.add(proc);
+        const exitPromise = new Promise<void>((resolveExit) => {
+          const done = (): void => {
+            this.activeProcs.delete(proc);
+            this.activeExitPromises.delete(exitPromise);
+            resolveExit();
+          };
+          proc.once('close', done);
+          proc.once('error', done);
+        });
+        this.activeExitPromises.add(exitPromise);
+      });
+    });
   }
 
-  private async getOne(
-    version: '3' | '2c',
-    confDir: string,
+  private buildSnmpGetArgs(
+    version: '3' | '2c' | '1',
     host: string,
-    oid: string,
-    extra: readonly string[] = [],
+    oids: readonly string[],
+    extra: readonly string[],
     timeoutSec?: number,
     retries?: number,
-    sem?: Semaphore
-  ): Promise<string> {
+    portOverride?: number
+  ): string[] {
     const t = timeoutSec ?? this.s.snmpTimeout;
     const r = retries ?? this.s.snmpRetries;
-    const args = [
+    return [
       '-v',
       version,
       '-t',
@@ -428,44 +577,65 @@ export class SnmpClient {
       '-On',
       '-Oq',
       ...extra,
-      this.targetSpec(host),
-      oid
+      this.targetSpec(host, portOverride),
+      ...oids
     ];
+  }
+
+  private async getOne(
+    version: '3' | '2c' | '1',
+    confDir: string,
+    host: string,
+    oid: string,
+    extra: readonly string[] = [],
+    timeoutSec?: number,
+    retries?: number,
+    sem?: Semaphore,
+    portOverride?: number
+  ): Promise<string> {
+    assertAllowedOid(oid);
+    const args = this.buildSnmpGetArgs(
+      version,
+      host,
+      [oid],
+      extra,
+      timeoutSec,
+      retries,
+      portOverride
+    );
     const out = await this.runCmd('snmpget', args, confDir, timeoutSec, retries, sem);
-    return splitKv(out)[0]?.[1] ?? '';
+    return splitKv(unfoldSnmpLines(out))[0]?.[1] ?? '';
   }
 
   private async getMulti(
-    version: '3' | '2c',
+    version: '3' | '2c' | '1',
     confDir: string,
     host: string,
     oids: readonly string[],
     timeoutSec?: number,
     retries?: number,
-    sem?: Semaphore
+    sem?: Semaphore,
+    extra: readonly string[] = [],
+    portOverride?: number
   ): Promise<Map<string, string>> {
-    const t = timeoutSec ?? this.s.snmpTimeout;
-    const r = retries ?? this.s.snmpRetries;
-    const args = [
-      '-v',
+    for (const oid of oids) assertAllowedOid(oid);
+    const args = this.buildSnmpGetArgs(
       version,
-      '-t',
-      String(t),
-      '-r',
-      String(r),
-      '-On',
-      '-Oq',
-      this.targetSpec(host),
-      ...oids
-    ];
+      host,
+      oids,
+      extra,
+      timeoutSec,
+      retries,
+      portOverride
+    );
     const out = await this.runCmd('snmpget', args, confDir, timeoutSec, retries, sem);
     const map = new Map<string, string>();
-    for (const [k, v] of splitKv(out)) map.set(k, v);
+    for (const [k, v] of splitKv(unfoldSnmpLines(out))) map.set(k, v);
     return map;
   }
 
   private async walk(
-    version: '3' | '2c',
+    version: '3' | '2c' | '1',
     confDir: string,
     host: string,
     oid: string,
@@ -473,35 +643,42 @@ export class SnmpClient {
     extra: readonly string[] = [],
     timeoutSec?: number,
     retries?: number,
-    sem?: Semaphore
+    sem?: Semaphore,
+    portOverride?: number
   ): Promise<KvRow[]> {
+    assertAllowedOid(oid);
     const t = timeoutSec ?? this.s.snmpTimeout;
     const r = retries ?? this.s.snmpRetries;
     const base = ['-v', version, '-t', String(t), '-r', String(r), '-On', '-Oq', ...extra];
-    if (useBulk) {
+    if (useBulk && version !== '1') {
       try {
         const out = await this.runCmd(
           'snmpbulkwalk',
-          [`-Cr${String(this.s.snmpBulkMaxRep)}`, ...base, this.targetSpec(host), oid],
+          [
+            `-Cr${String(this.s.snmpBulkMaxRep)}`,
+            ...base,
+            this.targetSpec(host, portOverride),
+            oid
+          ],
           confDir,
           timeoutSec,
           retries,
           sem
         );
-        return splitKv(out);
+        return splitKv(unfoldSnmpLines(out));
       } catch (err) {
         if (version !== '2c') throw err;
       }
     }
     const out = await this.runCmd(
       'snmpwalk',
-      [...base, this.targetSpec(host), oid],
+      [...base, this.targetSpec(host, portOverride), oid],
       confDir,
       timeoutSec,
       retries,
       sem
     );
-    return splitKv(out);
+    return splitKv(unfoldSnmpLines(out));
   }
 
   private async safeGetInt(
@@ -1193,5 +1370,343 @@ export class SnmpClient {
         ? { storage, storage_used_pct: storageUsedPct }
         : {})
     };
+  }
+
+  private async safePrinterWalk(
+    version: '3' | '2c' | '1',
+    confDir: string,
+    host: string,
+    oid: string,
+    port: number,
+    extra: readonly string[] = []
+  ): Promise<KvRow[]> {
+    try {
+      return await this.walk(
+        version,
+        confDir,
+        host,
+        oid,
+        false,
+        extra,
+        this.s.printerTimeout,
+        this.s.snmpRetries,
+        this.pollSem,
+        port
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  private resolvePrinterConfDir(
+    cred: PrinterSnmpCredential,
+    ver: '3' | '2c' | '1'
+  ): { confDir: string; port: number } {
+    const effectiveCred: PrinterSnmpCredential =
+      cred.version === '3' ? cred : { ...cred, version: ver as '2c' | '1' };
+    return {
+      confDir: this.getOrCreatePrinterConfDir(effectiveCred),
+      port: effectiveCred.port
+    };
+  }
+
+  private async tryProbePrinterVersion(
+    host: string,
+    cred: PrinterSnmpCredential,
+    ver: '3' | '2c' | '1',
+    allowV1Fallback: boolean
+  ): Promise<{ result: { version: '3' | '2c' | '1'; hrDevIdx: string } | null; fatal: boolean }> {
+    const { confDir, port } = this.resolvePrinterConfDir(cred, ver);
+    try {
+      const statusRows = await this.walk(
+        ver,
+        confDir,
+        host,
+        OID_HR_PRINTER_STATUS_COL,
+        false,
+        [],
+        this.s.snmpDiscoveryTimeout,
+        this.s.snmpDiscoveryRetries,
+        this.discSem,
+        port
+      );
+      const statusMap = rowsToMap(statusRows, (v) => v);
+      if (statusMap.size > 0) {
+        const hrDevIdx = statusMap.has('1') ? '1' : (sortNumericIds(statusMap.keys())[0] ?? '1');
+        if (allowV1Fallback && (ver === '2c' || ver === '1')) {
+          this.printerVersionCache.set(host, ver);
+        }
+        return { result: { version: ver, hrDevIdx }, fatal: false };
+      }
+      return { result: null, fatal: false };
+    } catch (err) {
+      const isTimeout =
+        (err as { code?: string }).code === 'SNMP_TIMEOUT' ||
+        /timeout|no response/i.test(err instanceof Error ? err.message : '');
+      return { result: null, fatal: !isTimeout };
+    }
+  }
+
+  public async probePrinter(
+    host: string,
+    cred: PrinterSnmpCredential,
+    allowV1Fallback = false
+  ): Promise<{ version: '3' | '2c' | '1'; hrDevIdx: string } | null> {
+    const cachedVer = allowV1Fallback ? this.printerVersionCache.get(host) : undefined;
+    const tryVersions: ReadonlyArray<'3' | '2c' | '1'> = cachedVer
+      ? [cachedVer]
+      : cred.version === '3'
+        ? ['3']
+        : allowV1Fallback && cred.version === '2c'
+          ? ['2c', '1']
+          : [cred.version];
+
+    for (const ver of tryVersions) {
+      const outcome = await this.tryProbePrinterVersion(host, cred, ver, allowV1Fallback);
+      if (outcome.result) return outcome.result;
+      if (outcome.fatal) return null;
+    }
+    return null;
+  }
+
+  public async collectPrinter(
+    host: string,
+    cred: PrinterSnmpCredential,
+    allowV1Fallback = false
+  ): Promise<{ telemetry: PrinterTelemetry; mac: string | null } | null> {
+    const probe = await this.probePrinter(host, cred, allowV1Fallback);
+    if (!probe) return null;
+    const ver = probe.version;
+    const hrDevIdx = probe.hrDevIdx;
+    const { confDir, port } = this.resolvePrinterConfDir(cred, ver);
+
+    let baseMap: Map<string, string>;
+    try {
+      baseMap = await this.getMulti(
+        ver,
+        confDir,
+        host,
+        [
+          OID_SYS_DESCR,
+          OID_SYS_OBJECT_ID,
+          OID_SYS_NAME,
+          OID_SYS_LOCATION,
+          `${OID_HR_DEVICE_DESCR_COL}.${hrDevIdx}`,
+          `${OID_HR_PRINTER_STATUS_COL}.${hrDevIdx}`,
+          `${OID_PRT_GENERAL_NAME_COL}.${hrDevIdx}`,
+          `${OID_PRT_GENERAL_SERIAL_COL}.${hrDevIdx}`
+        ],
+        this.s.printerTimeout,
+        this.s.snmpRetries,
+        this.pollSem,
+        [],
+        port
+      );
+    } catch {
+      return null;
+    }
+
+    const uptimeRaw = await this.getOne(
+      ver,
+      confDir,
+      host,
+      OID_SYS_UPTIME,
+      ['-Ot'],
+      this.s.printerTimeout,
+      this.s.snmpRetries,
+      this.pollSem,
+      port
+    ).catch(() => '');
+    const errStateRaw = await this.getOne(
+      ver,
+      confDir,
+      host,
+      `${OID_HR_PRINTER_ERROR_STATE_COL}.${hrDevIdx}`,
+      ['-Ox'],
+      this.s.printerTimeout,
+      this.s.snmpRetries,
+      this.pollSem,
+      port
+    ).catch(() => '');
+
+    const sysDescr = decodeSnmpText(baseMap.get(OID_SYS_DESCR));
+    const sysObjectId = decodeSnmpText(baseMap.get(OID_SYS_OBJECT_ID));
+    const nowSec = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+
+    const [
+      lifeRows,
+      powerRows,
+      displayRows,
+      supplyRows,
+      colorantRows,
+      inputRows,
+      outputRows,
+      coverRows,
+      alertRows,
+      ifTypeRows,
+      ifMacRows,
+      hcInRows,
+      hcOutRows,
+      legInRows,
+      legOutRows
+    ] = await Promise.all([
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_MARKER_LIFE_COUNT_COL, port),
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_MARKER_POWER_ON_COUNT_COL, port),
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_CONSOLE_DISPLAY_TABLE, port),
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_SUPPLIES_TABLE, port),
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_COLORANT_TABLE, port),
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_INPUT_TABLE, port),
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_OUTPUT_TABLE, port),
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_COVER_TABLE, port),
+      this.safePrinterWalk(ver, confDir, host, OID_PRT_ALERT_TABLE, port),
+      this.safePrinterWalk(ver, confDir, host, OID_IF_TYPE, port),
+      this.safePrinterWalk(ver, confDir, host, OID_IF_PHYS_ADDR, port, ['-Ox']),
+      this.safePrinterWalk(ver, confDir, host, OID_IF_HC_IN_OCTETS, port),
+      this.safePrinterWalk(ver, confDir, host, OID_IF_HC_OUT_OCTETS, port),
+      this.safePrinterWalk(ver, confDir, host, OID_IF_IN_OCTETS_LEGACY, port),
+      this.safePrinterWalk(ver, confDir, host, OID_IF_OUT_OCTETS_LEGACY, port)
+    ]);
+
+    const langCache = this.printerLangCache.get(host);
+    let languages: string[];
+    if (langCache && langCache.expiresAt > nowSec) {
+      languages = langCache.langs;
+    } else {
+      const langRows = await this.safePrinterWalk(
+        ver,
+        confDir,
+        host,
+        OID_PRT_INTERPRETER_TABLE,
+        port
+      );
+      languages = parsePrinterLanguages(OID_PRT_INTERPRETER_TABLE, langRows);
+      this.printerLangCache.set(host, {
+        langs: languages,
+        expiresAt: nowSec + PRINTER_LANG_CACHE_TTL_SEC
+      });
+    }
+
+    const selectRowKey = (map: ReadonlyMap<string, string>): string | undefined =>
+      map.has(`${hrDevIdx}.1`)
+        ? `${hrDevIdx}.1`
+        : [...map.keys()].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))[0];
+    const lifeMap = stripColPrefix(OID_PRT_MARKER_LIFE_COUNT_COL, lifeRows);
+    const lifeKey = selectRowKey(lifeMap);
+    const powerMap = stripColPrefix(OID_PRT_MARKER_POWER_ON_COUNT_COL, powerRows);
+    const powerKey = selectRowKey(powerMap);
+    const displayMap = stripColPrefix(OID_PRT_CONSOLE_DISPLAY_TABLE, displayRows);
+    const displayKey = selectRowKey(displayMap);
+
+    const octets = sumPrinterNetOctets(
+      rowsToMap(ifTypeRows, parseIntVal),
+      rowsToMap(hcInRows, parseIntVal),
+      rowsToMap(hcOutRows, parseIntVal),
+      rowsToMap(legInRows, parseIntVal),
+      rowsToMap(legOutRows, parseIntVal)
+    );
+    const macs = filterPhysicalMacs(ifMacRows, ifTypeRows);
+
+    let brother = null;
+    if (isBrotherPrinter(sysObjectId, sysDescr)) {
+      const [
+        statusRaw,
+        inkRaw,
+        pageCounterRaw,
+        errorRows,
+        pagesRows,
+        jobsRows,
+        mediaRows,
+        scansRows
+      ] = await Promise.all([
+        this.getOne(
+          ver,
+          confDir,
+          host,
+          OID_BROTHER_STATUS_CODE,
+          [],
+          this.s.printerTimeout,
+          this.s.snmpRetries,
+          this.pollSem,
+          port
+        ).catch(() => ''),
+        this.getOne(
+          ver,
+          confDir,
+          host,
+          OID_BROTHER_INK_STATUS,
+          ['-Ox'],
+          this.s.printerTimeout,
+          this.s.snmpRetries,
+          this.pollSem,
+          port
+        ).catch(() => ''),
+        this.getOne(
+          ver,
+          confDir,
+          host,
+          OID_BROTHER_PAGE_COUNTER,
+          ['-Ox'],
+          this.s.printerTimeout,
+          this.s.snmpRetries,
+          this.pollSem,
+          port
+        ).catch(() => ''),
+        this.safePrinterWalk(ver, confDir, host, OID_BROTHER_ERROR_HISTORY_TABLE, port),
+        this.safePrinterWalk(ver, confDir, host, OID_BROTHER_PAGES_TABLE, port),
+        this.safePrinterWalk(ver, confDir, host, OID_BROTHER_JOBS_TABLE, port),
+        this.safePrinterWalk(ver, confDir, host, OID_BROTHER_MEDIA_TABLE, port),
+        this.safePrinterWalk(ver, confDir, host, OID_BROTHER_SCANS_TABLE, port)
+      ]);
+      brother = buildBrotherMetrics({
+        statusRaw,
+        inkRaw,
+        pageCounterRaw,
+        errorTableOid: OID_BROTHER_ERROR_HISTORY_TABLE,
+        errorRows,
+        pagesTableOid: OID_BROTHER_PAGES_TABLE,
+        pagesRows,
+        jobsTableOid: OID_BROTHER_JOBS_TABLE,
+        jobsRows,
+        mediaTableOid: OID_BROTHER_MEDIA_TABLE,
+        mediaRows,
+        scansTableOid: OID_BROTHER_SCANS_TABLE,
+        scansRows
+      });
+    }
+
+    const serialRaw = decodeSnmpText(baseMap.get(`${OID_PRT_GENERAL_SERIAL_COL}.${hrDevIdx}`));
+    const telemetry: PrinterTelemetry = {
+      snmp_version: ver,
+      ip: host,
+      sys_descr: sysDescr,
+      sys_object_id: sysObjectId,
+      sys_name: decodeSnmpText(baseMap.get(OID_SYS_NAME)),
+      location: decodeSnmpText(baseMap.get(OID_SYS_LOCATION)),
+      uptime_sec: parseTimeticksSec(uptimeRaw),
+      model: decodeSnmpText(baseMap.get(`${OID_HR_DEVICE_DESCR_COL}.${hrDevIdx}`)),
+      serial_number: serialRaw ? sanitizeSerialNumber(serialRaw) : null,
+      printer_name: decodeSnmpText(baseMap.get(`${OID_PRT_GENERAL_NAME_COL}.${hrDevIdx}`)),
+      hr_status: parseHrPrinterStatus(baseMap.get(`${OID_HR_PRINTER_STATUS_COL}.${hrDevIdx}`)),
+      error_flags: decodeHrPrinterErrorState(errStateRaw),
+      display_text: displayKey ? decodeSnmpText(displayMap.get(displayKey)) : null,
+      total_pages: lifeKey ? parseIntVal(lifeMap.get(lifeKey) ?? '') : null,
+      power_on_pages: powerKey ? parseIntVal(powerMap.get(powerKey) ?? '') : null,
+      supplies: parsePrinterSupplies(
+        OID_PRT_SUPPLIES_TABLE,
+        supplyRows,
+        OID_PRT_COLORANT_TABLE,
+        colorantRows
+      ),
+      input_trays: parsePrinterInputTrays(OID_PRT_INPUT_TABLE, inputRows),
+      output_trays: parsePrinterOutputTrays(OID_PRT_OUTPUT_TABLE, outputRows),
+      covers: parsePrinterCovers(OID_PRT_COVER_TABLE, coverRows),
+      alerts: parsePrinterAlerts(OID_PRT_ALERT_TABLE, alertRows),
+      languages,
+      net_rx_bytes: octets.rx,
+      net_tx_bytes: octets.tx,
+      polled_at: nowSec,
+      brother
+    };
+    return { telemetry, mac: macs[0] ?? null };
   }
 }

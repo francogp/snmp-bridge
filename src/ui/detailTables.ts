@@ -2,21 +2,41 @@
  * Table section builders for the topology node detail panel.
  */
 import { cleanDiskName, fmtGb } from '../shared/diskFormat.ts';
-import type { TopologyNode } from '../shared/types.ts';
+import {
+  DEFAULT_THRESHOLDS,
+  resolveThresholdsForKind,
+  type ThresholdsConfig
+} from '../shared/thresholds.ts';
+import {
+  isReceptacleFull,
+  PRINTER_PRIMARY_INK_COLORS,
+  type PrinterSupply,
+  resolvePrinterTotalPages,
+  type TopologyNode
+} from '../shared/types.ts';
 import {
   buildTechnicalHint,
   formatCameraStatus,
   formatDiskStatus,
   formatDuplex,
   formatPortStatus,
+  formatPrinterAlertSeverity,
+  formatPrinterCoverStatus,
+  formatPrinterErrorFlag,
+  formatPrinterHrStatus,
+  formatPrinterInkColor,
+  formatPrinterSupplyKind,
+  formatPrinterSupplyState,
   formatSmartStatus,
   isHealthyDiskStatus,
   isHealthySmartStatus
 } from './detailLabels.ts';
+import { resolveDeviceKind } from './deviceIcons.ts';
 import { QUEUE_MAX_DEPTH } from './gauges.ts';
 import { hEl } from './svgDom.ts';
 
 const MB_PER_GB = 1024;
+const BYTES_PER_KB = 1024;
 const SLOW_PORT_MBPS = 1000;
 const DISK_WARN_PCT = 80;
 const DISK_CRIT_PCT = 90;
@@ -288,13 +308,309 @@ function appendStorageSection(panel: HTMLElement, node: TopologyNode): void {
   panel.appendChild(tbl);
 }
 
-export function appendDetailSections(panel: HTMLElement, node: TopologyNode): void {
+function formatPrinterBytes(bytes: number | null): string {
+  if (bytes === null) return '—';
+  if (bytes >= BYTES_PER_KB * BYTES_PER_KB * BYTES_PER_KB) {
+    return `${(bytes / (BYTES_PER_KB * BYTES_PER_KB * BYTES_PER_KB)).toFixed(2)} GB`;
+  }
+  if (bytes >= BYTES_PER_KB * BYTES_PER_KB) {
+    return `${(bytes / (BYTES_PER_KB * BYTES_PER_KB)).toFixed(1)} MB`;
+  }
+  if (bytes >= BYTES_PER_KB) return `${(bytes / BYTES_PER_KB).toFixed(1)} KB`;
+  return `${String(bytes)} B`;
+}
+
+function supplyBadgeClass(
+  supply: PrinterSupply,
+  warnPct: number,
+  critPct: number
+): 'sb-up' | 'sb-drop' | 'sb-err' {
+  if (supply.supply_class === 'receptacle') {
+    return isReceptacleFull(supply) ? 'sb-err' : 'sb-up';
+  }
+  if (supply.state === 'empty') return 'sb-err';
+  if (supply.level_pct !== null) {
+    if (supply.level_pct <= critPct) return 'sb-err';
+    if (supply.level_pct <= warnPct) return 'sb-drop';
+  }
+  return 'sb-up';
+}
+
+function appendPrinterSummary(
+  panel: HTMLElement,
+  node: TopologyNode,
+  p: NonNullable<TopologyNode['printer']>,
+  onOpenHistory?: (node: TopologyNode) => void
+): void {
+  const head = hEl('div', 'sb-dp-section-head');
+  head.appendChild(hEl('h4', '', 'Impresora'));
+  if (onOpenHistory) {
+    const btn = hEl('button', 'sb-btn sb-dp-hist-btn', 'Ver histórico');
+    btn.type = 'button';
+    btn.onclick = (): void => {
+      onOpenHistory(node);
+    };
+    head.appendChild(btn);
+  }
+  panel.appendChild(head);
+
+  const summary = createDetailTable(['Campo', 'Valor']);
+  const addRow = (label: string, val: string | null, title?: string): void => {
+    if (val === null || val === '') return;
+    const tr = hEl('tr');
+    tr.appendChild(hEl('td', '', label));
+    const td = hEl('td', '', val);
+    if (title) td.title = title;
+    tr.appendChild(td);
+    summary.appendChild(tr);
+  };
+  const statusLabel = formatPrinterHrStatus(p.hr_status);
+  addRow('Estado', statusLabel, buildTechnicalHint(p.hr_status, statusLabel));
+  if (p.display_text) addRow('Pantalla', p.display_text);
+  if (p.error_flags.length > 0) {
+    addRow(
+      'Indicadores activos',
+      p.error_flags.map((f) => formatPrinterErrorFlag(f)).join(' · '),
+      p.error_flags.join(', ')
+    );
+  }
+  const totalPages = resolvePrinterTotalPages(p);
+  if (totalPages !== null) addRow('Páginas totales', totalPages.toLocaleString('es-AR'));
+  appendBrotherSummaryRows(p, addRow);
+  if (p.net_rx_bytes !== null || p.net_tx_bytes !== null) {
+    addRow(
+      'Tráfico de red',
+      `RX ${formatPrinterBytes(p.net_rx_bytes)} · TX ${formatPrinterBytes(p.net_tx_bytes)}`
+    );
+  }
+  if (p.languages.length > 0) addRow('Lenguajes (PDL)', p.languages.join(', '));
+  panel.appendChild(summary);
+}
+
+function appendBrotherSummaryRows(
+  p: NonNullable<TopologyNode['printer']>,
+  addRow: (label: string, val: string | null, title?: string) => void
+): void {
+  const b = p.brother?.pages_breakdown;
+  if (b) {
+    const parts: string[] = [];
+    if (b.color !== null) parts.push(`Color ${b.color.toLocaleString('es-AR')}`);
+    if (b.bw !== null) parts.push(`B&N ${b.bw.toLocaleString('es-AR')}`);
+    if (parts.length > 0) addRow('Desglose páginas', parts.join(' · '));
+    const sizeParts: string[] = [];
+    if (b.a4_letter !== null) sizeParts.push(`A4/Carta ${b.a4_letter.toLocaleString('es-AR')}`);
+    if (b.photo_10x15 !== null) sizeParts.push(`10x15 ${b.photo_10x15.toLocaleString('es-AR')}`);
+    if (sizeParts.length > 0) addRow('Tamaños', sizeParts.join(' · '));
+  }
+  const j = p.brother?.job_breakdown;
+  if (j) {
+    const parts: string[] = [];
+    if (j.print_total !== null) parts.push(`Impresión ${j.print_total.toLocaleString('es-AR')}`);
+    if (j.copy_total !== null) parts.push(`Copia ${j.copy_total.toLocaleString('es-AR')}`);
+    if (parts.length > 0) addRow('Trabajos', parts.join(' · '));
+  }
+  const sc = p.brother?.scan_counts;
+  if (sc) {
+    const parts: string[] = [];
+    if (sc.flatbed !== null) parts.push(`Cama plana ${sc.flatbed.toLocaleString('es-AR')}`);
+    if (sc.adf_or_page_count !== null) {
+      parts.push(`ADF/Págs ${sc.adf_or_page_count.toLocaleString('es-AR')}`);
+    }
+    if (parts.length > 0) addRow('Escaneos', parts.join(' · '));
+  }
+  const rf = p.brother?.refill_counts;
+  if (rf) {
+    const parts: string[] = [];
+    for (const color of PRINTER_PRIMARY_INK_COLORS) {
+      const cnt = rf[color];
+      if (cnt !== null)
+        parts.push(`${formatPrinterInkColor(color)} ${cnt.toLocaleString('es-AR')}`);
+    }
+    if (parts.length > 0) addRow('Recargas', parts.join(' · '));
+  }
+}
+
+function appendPrinterSupplies(
+  panel: HTMLElement,
+  p: NonNullable<TopologyNode['printer']>,
+  warnPct: number,
+  critPct: number
+): void {
+  if (
+    p.supplies.length === 0 &&
+    !(p.brother && Object.keys(p.brother.ink_ok_by_color).length > 0)
+  ) {
+    return;
+  }
+  panel.appendChild(hEl('h4', '', 'Consumibles'));
+  const tbl = createDetailTable(['Consumible', 'Tipo', 'Nivel', 'Estado']);
+  for (const s of p.supplies) {
+    const tr = hEl('tr');
+    tr.appendChild(hEl('td', '', s.name));
+    const kindLabel =
+      s.color !== 'other'
+        ? `${formatPrinterSupplyKind(s.kind)} · ${formatPrinterInkColor(s.color)}`
+        : formatPrinterSupplyKind(s.kind);
+    const kindTd = hEl('td', '', kindLabel);
+    kindTd.title = buildTechnicalHint(`${s.kind}:${s.color}`, kindLabel) ?? `${s.kind}:${s.color}`;
+    tr.appendChild(kindTd);
+    const barTd = hEl('td');
+    const cls = supplyBadgeClass(s, warnPct, critPct);
+    const stateLabel = formatPrinterSupplyState(s.state);
+    if (s.level_pct !== null) {
+      const wrap = hEl('div', 'sb-prn-bar-wrap');
+      const fill = hEl('div', 'sb-prn-bar-fill');
+      fill.classList.add(cls);
+      fill.style.width = `${String(Math.min(100, Math.max(0, s.level_pct)))}%`;
+      wrap.appendChild(fill);
+      barTd.append(wrap, hEl('span', 'sb-prn-bar-lbl', `${String(s.level_pct)}%`));
+    } else {
+      barTd.textContent = 'Sin sensor %';
+      barTd.title = buildTechnicalHint(s.state, stateLabel) ?? s.state;
+    }
+    tr.appendChild(barTd);
+    const stateText =
+      s.supply_class === 'receptacle'
+        ? isReceptacleFull(s)
+          ? 'Lleno'
+          : 'OK'
+        : s.state === 'empty'
+          ? 'Agotado'
+          : s.state === 'unknown'
+            ? 'Desconocido'
+            : 'OK';
+    tr.appendChild(createBadgeCell(cls, stateText, buildTechnicalHint(s.state, stateLabel)));
+    tbl.appendChild(tr);
+  }
+  if (p.brother) {
+    for (const color of PRINTER_PRIMARY_INK_COLORS) {
+      const ok = p.brother.ink_ok_by_color[color];
+      if (ok === undefined) continue;
+      const tr = hEl('tr');
+      tr.appendChild(hEl('td', '', `Sensor tanque ${formatPrinterInkColor(color)}`));
+      tr.appendChild(hEl('td', '', 'Tinta'));
+      tr.appendChild(hEl('td', '', 'Binario'));
+      tr.appendChild(createBadgeCell(ok ? 'sb-up' : 'sb-err', ok ? 'OK' : 'Agotado'));
+      tbl.appendChild(tr);
+    }
+  }
+  panel.appendChild(tbl);
+}
+
+function appendPrinterTrays(panel: HTMLElement, p: NonNullable<TopologyNode['printer']>): void {
+  const allTrays = [
+    ...p.input_trays.map((t) => ({ dir: 'Entrada', tray: t })),
+    ...p.output_trays.map((t) => ({ dir: 'Salida', tray: t }))
+  ];
+  if (allTrays.length === 0) return;
+  panel.appendChild(hEl('h4', '', 'Bandejas'));
+  const tbl = createDetailTable(['Bandeja', 'Tipo', 'Papel', 'Capacidad']);
+  for (const { dir, tray } of allTrays) {
+    const tr = hEl('tr');
+    tr.appendChild(hEl('td', '', tray.name));
+    tr.appendChild(hEl('td', '', dir));
+    tr.appendChild(hEl('td', '', tray.media_name ?? '—'));
+    const cap =
+      tray.max_capacity !== null && tray.max_capacity > 0
+        ? tray.current_or_remaining !== null && tray.current_or_remaining >= 0
+          ? `${String(tray.current_or_remaining)} / ${String(tray.max_capacity)}`
+          : String(tray.max_capacity)
+        : '—';
+    tr.appendChild(hEl('td', '', cap));
+    tbl.appendChild(tr);
+  }
+  panel.appendChild(tbl);
+}
+
+function appendPrinterCoversAndAlerts(
+  panel: HTMLElement,
+  p: NonNullable<TopologyNode['printer']>
+): void {
+  if (p.covers.length > 0) {
+    panel.appendChild(hEl('h4', '', 'Cubiertas'));
+    const tbl = createDetailTable(['Cubierta', 'Estado']);
+    for (const c of p.covers) {
+      const tr = hEl('tr');
+      tr.appendChild(hEl('td', '', c.descr));
+      const isOpen = c.status === 'open' || c.status === 'interlockOpen';
+      tr.appendChild(
+        createBadgeCell(
+          isOpen ? 'sb-err' : 'sb-up',
+          formatPrinterCoverStatus(c.status),
+          buildTechnicalHint(c.status, formatPrinterCoverStatus(c.status))
+        )
+      );
+      tbl.appendChild(tr);
+    }
+    panel.appendChild(tbl);
+  }
+  if (p.alerts.length > 0) {
+    panel.appendChild(hEl('h4', '', 'Alertas activas RFC 3805'));
+    const tbl = createDetailTable(['Severidad', 'Descripción']);
+    for (const a of p.alerts) {
+      const tr = hEl('tr');
+      const cls =
+        a.severity === 'critical'
+          ? 'sb-err'
+          : a.severity === 'warning' || a.severity === 'warningBinaryChangeEvent'
+            ? 'sb-drop'
+            : 'sb-up';
+      tr.appendChild(
+        createBadgeCell(
+          cls,
+          formatPrinterAlertSeverity(a.severity),
+          buildTechnicalHint(a.severity, formatPrinterAlertSeverity(a.severity))
+        )
+      );
+      tr.appendChild(hEl('td', '', a.description || '—'));
+      tbl.appendChild(tr);
+    }
+    panel.appendChild(tbl);
+  }
+  if (p.brother && p.brother.recent_errors.length > 0) {
+    panel.appendChild(hEl('h4', '', 'Últimos errores Brother'));
+    const tbl = createDetailTable(['Error', 'Página']);
+    for (const e of p.brother.recent_errors) {
+      const tr = hEl('tr');
+      tr.appendChild(hEl('td', '', e.message));
+      tr.appendChild(hEl('td', '', e.page !== null ? e.page.toLocaleString('es-AR') : '—'));
+      tbl.appendChild(tr);
+    }
+    panel.appendChild(tbl);
+  }
+}
+
+function appendPrinterSections(
+  panel: HTMLElement,
+  node: TopologyNode,
+  onOpenHistory?: (node: TopologyNode) => void,
+  thresholdsConfig?: ThresholdsConfig
+): void {
+  if (!('printer' in node) || !node.printer) return;
+  const p = node.printer;
+  const th = resolveThresholdsForKind(
+    resolveDeviceKind(node),
+    thresholdsConfig ?? DEFAULT_THRESHOLDS
+  ).printer_supply;
+  appendPrinterSummary(panel, node, p, onOpenHistory);
+  appendPrinterSupplies(panel, p, th.warn, th.crit);
+  appendPrinterTrays(panel, p);
+  appendPrinterCoversAndAlerts(panel, p);
+}
+
+export function appendDetailSections(
+  panel: HTMLElement,
+  node: TopologyNode,
+  onOpenHistory?: (node: TopologyNode) => void,
+  thresholdsConfig?: ThresholdsConfig
+): void {
   if (node.type === 'nvr' && node.details) appendNvrSections(panel, node);
   else if (node.type === 'switch') appendSwitchPorts(panel, node);
   else if (node.type === 'router') {
     appendRouterInterfaces(panel, node);
     appendRouterQueues(panel, node);
   } else if (node.type === 'ap') appendApPorts(panel, node);
+  appendPrinterSections(panel, node, onOpenHistory, thresholdsConfig);
   appendHddSection(panel, node);
   appendStorageSection(panel, node);
 }

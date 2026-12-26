@@ -4,6 +4,7 @@
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type {
   CollectorsMap,
+  CollectorStatus,
   HistoryPayload,
   TopologyLink,
   TopologyNode,
@@ -28,37 +29,46 @@ import { hEl, svgEl } from './svgDom.ts';
 const TOOLTIP_OFFSET = 12;
 const TOOLTIP_PAD = 8;
 
+function formatFleetLabel(info: CollectorStatus, singular: string, plural: string): string {
+  return info.total_count && info.total_count > 1
+    ? `${plural} ${info.online_count ?? 0}/${info.total_count}`
+    : singular;
+}
+
+function resolveOnlineStaleStatus(info: CollectorStatus): 'up' | 'stale' | 'down' {
+  return info.online ? (info.stale ? 'stale' : 'up') : 'down';
+}
+
 function collectStatusItems(
   collectors: CollectorsMap
 ): Array<{ label: string; status: 'up' | 'stale' | 'down'; age?: number | null }> {
   const items: Array<{ label: string; status: 'up' | 'stale' | 'down'; age?: number | null }> = [];
-  const { router: rInfo, switch: sInfo, wifi, nvr } = collectors;
+  const { router: rInfo, switch: sInfo, wifi, nvr, printer } = collectors;
   if (rInfo) {
-    const label =
-      rInfo.total_count && rInfo.total_count > 1
-        ? `Routers ${rInfo.online_count ?? 0}/${rInfo.total_count}`
-        : 'Router';
-    items.push({ label, status: rInfo.online ? 'up' : 'down', age: rInfo.age_seconds });
-  }
-  if (sInfo) {
-    const label =
-      sInfo.total_count && sInfo.total_count > 1
-        ? `Switches ${sInfo.online_count ?? 0}/${sInfo.total_count}`
-        : 'Switch';
-    items.push({ label, status: sInfo.online ? 'up' : 'down', age: sInfo.age_seconds });
-  }
-  if (wifi) {
     items.push({
-      label: 'Wi-Fi',
-      status: wifi.online ? (wifi.stale ? 'stale' : 'up') : 'down',
-      age: wifi.age_seconds
+      label: formatFleetLabel(rInfo, 'Router', 'Routers'),
+      status: rInfo.online ? 'up' : 'down',
+      age: rInfo.age_seconds
     });
   }
-  if (nvr) {
+  if (sInfo) {
     items.push({
-      label: 'NVR',
-      status: nvr.online ? (nvr.stale ? 'stale' : 'up') : 'down',
-      age: nvr.age_seconds
+      label: formatFleetLabel(sInfo, 'Switch', 'Switches'),
+      status: sInfo.online ? 'up' : 'down',
+      age: sInfo.age_seconds
+    });
+  }
+  if (wifi) {
+    items.push({ label: 'Wi-Fi', status: resolveOnlineStaleStatus(wifi), age: wifi.age_seconds });
+  }
+  if (nvr) {
+    items.push({ label: 'NVR', status: resolveOnlineStaleStatus(nvr), age: nvr.age_seconds });
+  }
+  if (printer) {
+    items.push({
+      label: formatFleetLabel(printer, 'Impresora', 'Impresoras'),
+      status: resolveOnlineStaleStatus(printer),
+      age: printer.age_seconds
     });
   }
   return items;

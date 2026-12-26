@@ -8,7 +8,11 @@ import {
   type DeviceKind,
   isDeviceKind
 } from '../shared/deviceKinds.ts';
-import type { ThresholdsConfig } from '../shared/thresholds.ts';
+import {
+  DEFAULT_THRESHOLDS,
+  resolveThresholdsForKind,
+  type ThresholdsConfig
+} from '../shared/thresholds.ts';
 import {
   type AlertMode,
   isAlertMode,
@@ -150,6 +154,7 @@ export interface DetailPanelOptions {
   readonly wolState?: WolUiState;
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
   readonly onWakeNode?: WakeNodeHandler;
+  readonly onOpenHistory?: (node: TopologyNode) => void;
 }
 
 interface DetailPanelSession {
@@ -1021,6 +1026,7 @@ interface DetailCallbacks {
   readonly onUnlinkNodeMac?: UnlinkNodeMacHandler;
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
   readonly onWakeNode?: WakeNodeHandler;
+  readonly onOpenHistory?: (node: TopologyNode) => void;
 }
 
 function computeDetailSignatures(
@@ -1060,7 +1066,11 @@ function computeDetailSignatures(
     'hdd' in node ? node.hdd : null,
     'ports' in node ? node.ports : null,
     'interfaces' in node ? node.interfaces : null,
-    'cameras' in node ? node.cameras : null
+    'cameras' in node ? node.cameras : null,
+    'printer' in node ? node.printer : null,
+    thresholdsConfig
+      ? resolveThresholdsForKind(resolveDeviceKind(node), thresholdsConfig).printer_supply
+      : DEFAULT_THRESHOLDS.global.printer_supply
   ]);
   const deleteSig = JSON.stringify([node.id, node.name]);
   const globalSig = JSON.stringify([
@@ -1176,7 +1186,7 @@ function updateDetailSession(
   }
   if (existing.sectionsSig !== sigs.sectionsSig) {
     existing.sectionsHost.textContent = '';
-    appendDetailSections(existing.sectionsHost, node);
+    appendDetailSections(existing.sectionsHost, node, cbs.onOpenHistory, thresholdsConfig);
     existing.sectionsSig = sigs.sectionsSig;
   }
   if (cbs.onDeleteNode && existing.deleteSig !== sigs.deleteSig) {
@@ -1218,6 +1228,7 @@ export function renderDetailPanel(
   const effUnlinkNodeMac = readOnly ? undefined : onUnlinkNodeMac;
   const effSaveWolEnabled = readOnly ? undefined : panelOptions?.onSaveWolEnabled;
   const effWakeNode = readOnly ? undefined : panelOptions?.onWakeNode;
+  const onOpenHistory = panelOptions?.onOpenHistory;
   const wolState = panelOptions?.wolState;
 
   const sigs = computeDetailSignatures(
@@ -1246,7 +1257,8 @@ export function renderDetailPanel(
         onLinkNodeMac: effLinkNodeMac,
         onUnlinkNodeMac: effUnlinkNodeMac,
         onSaveWolEnabled: effSaveWolEnabled,
-        onWakeNode: effWakeNode
+        onWakeNode: effWakeNode,
+        onOpenHistory
       },
       unsavedDescendantCount,
       thresholdsConfig,
@@ -1323,7 +1335,7 @@ export function renderDetailPanel(
       ? appendWolSection(wolHost, node, wolState, effSaveWolEnabled, effWakeNode)
       : null;
   renderKvFields(kvHost, node, linkInfo, thresholdsConfig);
-  appendDetailSections(sectionsHost, node);
+  appendDetailSections(sectionsHost, node, onOpenHistory, thresholdsConfig);
   const deleteCleanup = effDeleteNode
     ? appendDeleteSection(deleteHost, panel, node, effDeleteNode, onClose)
     : null;

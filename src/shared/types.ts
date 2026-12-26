@@ -189,6 +189,199 @@ export interface WolResult {
   readonly cooldown_sec: number;
 }
 
+export type PrinterSnmpVersion = '3' | '2c' | '1';
+export type PrinterHrStatus = 'other' | 'unknown' | 'idle' | 'printing' | 'warmup';
+const PRINTER_HR_STATUSES: ReadonlySet<string> = new Set<PrinterHrStatus>([
+  'other',
+  'unknown',
+  'idle',
+  'printing',
+  'warmup'
+]);
+
+export function isPrinterHrStatus(value: unknown): value is PrinterHrStatus {
+  return typeof value === 'string' && PRINTER_HR_STATUSES.has(value);
+}
+export type PrinterErrorFlag =
+  | 'lowPaper'
+  | 'noPaper'
+  | 'lowToner'
+  | 'noToner'
+  | 'doorOpen'
+  | 'jammed'
+  | 'offline'
+  | 'serviceRequested'
+  | 'inputTrayMissing'
+  | 'outputTrayMissing'
+  | 'markerSupplyMissing'
+  | 'outputNearFull'
+  | 'outputFull'
+  | 'inputTrayEmpty'
+  | 'overduePreventiveMaint';
+export type PrinterSupplyClass = 'other' | 'consumed' | 'receptacle';
+export type PrinterSupplyKind =
+  | 'toner'
+  | 'ink'
+  | 'drum'
+  | 'fuser'
+  | 'waste'
+  | 'maintenance'
+  | 'other';
+export type PrinterSupplyState = 'ok' | 'empty' | 'unknown' | 'some_remaining';
+export type PrinterInkColor = 'black' | 'cyan' | 'magenta' | 'yellow' | 'other';
+export type PrinterPrimaryInkColor = Exclude<PrinterInkColor, 'other'>;
+export const PRINTER_PRIMARY_INK_COLORS: readonly PrinterPrimaryInkColor[] = [
+  'black',
+  'cyan',
+  'magenta',
+  'yellow'
+];
+export type PrinterCoverStatus =
+  | 'other'
+  | 'unknown'
+  | 'open'
+  | 'closed'
+  | 'interlockOpen'
+  | 'interlockClosed';
+export type PrinterAlertSeverity = 'other' | 'critical' | 'warning' | 'warningBinaryChangeEvent';
+
+export interface PrinterSupply {
+  readonly index: number;
+  readonly key: string;
+  readonly name: string;
+  readonly supply_class: PrinterSupplyClass;
+  readonly kind: PrinterSupplyKind;
+  readonly color: PrinterInkColor;
+  readonly raw_level: number;
+  readonly max_capacity: number;
+  readonly level_pct: number | null;
+  readonly unit: string | null;
+  readonly state: PrinterSupplyState;
+}
+
+export interface PrinterTray {
+  readonly index: number;
+  readonly name: string;
+  readonly media_name: string | null;
+  readonly max_capacity: number | null;
+  readonly current_or_remaining: number | null;
+  readonly status_code: number | null;
+}
+
+export interface PrinterCover {
+  readonly index: number;
+  readonly descr: string;
+  readonly status: PrinterCoverStatus;
+}
+
+export interface PrinterAlertEntry {
+  readonly index: number;
+  readonly severity: PrinterAlertSeverity;
+  readonly group: number | null;
+  readonly code: number | null;
+  readonly description: string;
+}
+
+export interface PrinterErrorLogEntry {
+  readonly index: number;
+  readonly message: string;
+  readonly page: number | null;
+}
+
+export function isReceptacleFull(supply: PrinterSupply): boolean {
+  return (
+    supply.supply_class === 'receptacle' &&
+    supply.max_capacity > 0 &&
+    supply.raw_level >= supply.max_capacity
+  );
+}
+
+export function resolvePrinterTotalPages(p: {
+  readonly total_pages: number | null;
+  readonly brother: {
+    readonly page_counter: number | null;
+    readonly pages_breakdown: { readonly total: number | null } | null;
+  } | null;
+}): number | null {
+  return p.total_pages ?? p.brother?.page_counter ?? p.brother?.pages_breakdown?.total ?? null;
+}
+
+export interface BrotherPrinterMetrics {
+  readonly status_code: number | null;
+  readonly ink_ok_by_color: Readonly<Partial<Record<PrinterPrimaryInkColor, boolean>>>;
+  readonly page_counter: number | null;
+  readonly pages_breakdown: {
+    readonly total: number | null;
+    readonly color: number | null;
+    readonly bw: number | null;
+    readonly a4_letter: number | null;
+    readonly photo_10x15: number | null;
+  } | null;
+  readonly job_breakdown: {
+    readonly print_total: number | null;
+    readonly print_color: number | null;
+    readonly print_bw: number | null;
+    readonly copy_total: number | null;
+    readonly copy_color: number | null;
+    readonly copy_bw: number | null;
+  } | null;
+  readonly media_breakdown: {
+    readonly plain: number | null;
+    readonly glossy: number | null;
+    readonly inkjet: number | null;
+  } | null;
+  readonly scan_counts: {
+    readonly flatbed: number | null;
+    readonly adf_or_page_count: number | null;
+  } | null;
+  readonly refill_counts: {
+    readonly cyan: number | null;
+    readonly magenta: number | null;
+    readonly yellow: number | null;
+    readonly black: number | null;
+  } | null;
+  readonly recent_errors: readonly PrinterErrorLogEntry[];
+}
+
+export interface PrinterTelemetry {
+  readonly snmp_version: PrinterSnmpVersion;
+  readonly ip: string;
+  readonly sys_descr: string | null;
+  readonly sys_object_id: string | null;
+  readonly sys_name: string | null;
+  readonly location: string | null;
+  readonly uptime_sec: number | null;
+  readonly model: string | null;
+  readonly serial_number: string | null;
+  readonly printer_name: string | null;
+  readonly hr_status: PrinterHrStatus;
+  readonly error_flags: readonly PrinterErrorFlag[];
+  readonly display_text: string | null;
+  readonly total_pages: number | null;
+  readonly power_on_pages: number | null;
+  readonly supplies: readonly PrinterSupply[];
+  readonly input_trays: readonly PrinterTray[];
+  readonly output_trays: readonly PrinterTray[];
+  readonly covers: readonly PrinterCover[];
+  readonly alerts: readonly PrinterAlertEntry[];
+  readonly languages: readonly string[];
+  readonly net_rx_bytes: number | null;
+  readonly net_tx_bytes: number | null;
+  readonly polled_at: number;
+  readonly brother: BrotherPrinterMetrics | null;
+}
+
+export interface PrinterHistoryPoint {
+  readonly ts: number;
+  readonly hr_status: PrinterHrStatus | null;
+  readonly total_pages: number | null;
+  readonly color_pages: number | null;
+  readonly bw_pages: number | null;
+  readonly scan_count: number | null;
+  readonly supplies_pct: Readonly<Record<HistorySeriesKey, number>>;
+  readonly alert_count: number;
+}
+
 export interface BaseTopologyNode {
   readonly id: string;
   readonly name: string;
@@ -239,6 +432,7 @@ export interface BaseTopologyNode {
   readonly anchored_port?: AnchoredPortInfo | null;
   readonly wol_enabled?: boolean;
   readonly wol_standby?: boolean;
+  readonly printer?: PrinterTelemetry;
 }
 
 export interface WanNode extends BaseTopologyNode {
@@ -381,6 +575,7 @@ export interface CollectorsMap {
   readonly switch?: CollectorStatus;
   readonly wifi?: CollectorStatus;
   readonly nvr?: CollectorStatus;
+  readonly printer?: CollectorStatus;
   readonly discovery?: DiscoveryProgress;
 }
 
@@ -413,6 +608,12 @@ export interface HistoryPayload {
     Record<HistorySeriesKey, Readonly<Record<HistorySeriesKey, readonly HistoryPoint[]>>>
   >;
   readonly switch_name?: string;
+  readonly printers?: Readonly<
+    Record<
+      HistorySeriesKey,
+      { readonly label: string; readonly points: readonly PrinterHistoryPoint[] }
+    >
+  >;
 }
 
 export interface NodeOverride {

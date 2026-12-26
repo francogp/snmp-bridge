@@ -264,4 +264,27 @@ describe('db cleanup override & /topology/settings HTTP API', () => {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
+
+  it('validates descending printer_supply thresholds (warn > crit, 0..100)', () => {
+    expect(DEFAULT_THRESHOLDS.global.printer_supply).toEqual({ warn: 15, crit: 5 });
+    const okPatch = validateSettingsUpdatePatch({
+      thresholds: { global: { printer_supply: { warn: 20, crit: 5 } } }
+    });
+    expect(okPatch.thresholds?.global?.printer_supply).toEqual({ warn: 20, crit: 5 });
+    expect(() =>
+      validateSettingsUpdatePatch({
+        thresholds: { global: { printer_supply: { warn: 5, crit: 15 } } }
+      })
+    ).toThrow(/strictly greater than crit/i);
+    expect(() =>
+      validateSettingsUpdatePatch({
+        thresholds: { global: { printer_supply: { warn: 10, crit: 10 } } }
+      })
+    ).toThrow(/strictly greater than crit/i);
+    expect(() =>
+      validateSettingsUpdatePatch({
+        thresholds: { global: { printer_supply: { warn: 105, crit: 5 } } }
+      })
+    ).toThrow(/between 0 and 100/i);
+  });
 });

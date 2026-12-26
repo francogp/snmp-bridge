@@ -2,10 +2,21 @@
  * SVG node card, gauge bar, alert badge, and host-expand pill rendering helpers.
  */
 import { fmtUptime } from '../shared/format.ts';
-import type { ThresholdsConfig } from '../shared/thresholds.ts';
-import type { TopologyLink, TopologyNode, WolUiState } from '../shared/types.ts';
+import {
+  DEFAULT_THRESHOLDS,
+  resolveThresholdsForKind,
+  type ThresholdsConfig
+} from '../shared/thresholds.ts';
+import {
+  PRINTER_PRIMARY_INK_COLORS,
+  type PrinterInkColor,
+  resolvePrinterTotalPages,
+  type TopologyLink,
+  type TopologyNode,
+  type WolUiState
+} from '../shared/types.ts';
 import { isNodeWolOnline } from '../shared/wol.ts';
-import { formatHubKind } from './detailLabels.ts';
+import { formatHubKind, formatPrinterHrStatus } from './detailLabels.ts';
 import {
   createFaIconSvg,
   FA_ALERT_ICONS,
@@ -39,6 +50,7 @@ import {
   IP_CHIP_ROW_STEP,
   ipChipRowHeight
 } from './nodeIpChips.ts';
+import { hasPrinterInkStrip } from './nodeSizeParts.ts';
 import { resolveNodeTitleText, titleLineHeight, wrapNodeTitle } from './nodeTitle.ts';
 import { svgEl, type SvgAttrKey } from './svgDom.ts';
 
@@ -127,7 +139,25 @@ function vmHostLine(node: TopologyNode): string {
   return '';
 }
 
-function gaugeSubtitle(node: TopologyNode): string {
+function formatPrinterCardSubtitle(
+  node: TopologyNode,
+  alerts?: readonly NodeAlert[]
+): string | null {
+  if (!('printer' in node) || !node.printer) return null;
+  const p = node.printer;
+  const topAlert =
+    alerts?.find((a) => a.category === 'printer' && a.level === 'crit') ??
+    alerts?.find((a) => a.category === 'printer');
+  const rawLabel = topAlert ? topAlert.label : formatPrinterHrStatus(p.hr_status);
+  const label =
+    rawLabel.length > MAX_VM_CARD_LINE_LEN
+      ? `${rawLabel.slice(0, MAX_VM_CARD_LINE_LEN - 1)}…`
+      : rawLabel;
+  const pages = resolvePrinterTotalPages(p);
+  return pages !== null ? `${label} · ${pages.toLocaleString('es-AR')} págs` : label;
+}
+
+function gaugeSubtitle(node: TopologyNode, alerts?: readonly NodeAlert[]): string {
   const parts: string[] = [];
   if (node.is_hypervisor) parts.push('Hipervisor');
   if (node.type === 'router' && node.uptime_sec !== null && node.uptime_sec !== undefined) {
@@ -137,6 +167,8 @@ function gaugeSubtitle(node: TopologyNode): string {
     parts.push(`${node.cameras_online ?? 0}/${node.cameras_total} cám.`);
   }
   if (node.type === 'ap' && node.location) parts.push(node.location);
+  const prnLine = formatPrinterCardSubtitle(node, alerts);
+  if (prnLine) parts.push(prnLine);
   const vmLine = vmHostLine(node);
   if (vmLine) parts.push(vmLine);
   if (
@@ -180,7 +212,7 @@ function shortVendor(vendor: string | null | undefined, innerW?: number): string
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
-function cardLine(node: TopologyNode): string {
+function cardLine(node: TopologyNode, alerts?: readonly NodeAlert[]): string {
   if (node.type === 'wan') return 'WAN';
   if (node.type === 'switch') return formatSwitchCardLine(node);
   if (node.type === 'camera') {
@@ -191,6 +223,8 @@ function cardLine(node: TopologyNode): string {
     const kind = node.hub_kind !== undefined ? formatHubKind(node.hub_kind) : 'No administrable';
     return `${kind} · ${node.mac_count ?? 0} MACs`;
   }
+  const prnLine = formatPrinterCardSubtitle(node, alerts);
+  if (prnLine) return prnLine;
   const vmLine = vmHostLine(node);
   if (node.status === 'arp') return vmLine ? `ARP · ${vmLine}` : 'ARP';
   if (vmLine) return vmLine;
@@ -227,7 +261,8 @@ function renderGaugeBars(
   gauges: readonly GaugeEntry[],
   w: number,
   h: number,
-  stripeW: number
+  stripeW: number,
+  alerts?: readonly NodeAlert[]
 ): void {
   const topY = -h / DOUBLE;
   const cx = stripeW / DOUBLE;
@@ -261,7 +296,7 @@ function renderGaugeBars(
         'font-size': SUBTITLE_FONT_SIZE,
         'text-anchor': 'middle'
       },
-      gaugeSubtitle(node)
+      gaugeSubtitle(node, alerts)
     )
   );
   if (vendor) {
@@ -579,6 +614,224 @@ const QUEUE_TREE_OFFSET_X = 6;
 const QUEUE_TREE_CONN_INSET = 2;
 const QUEUE_NAME_DEPTH_STEP = 2;
 const QUEUE_MIN_NAME_LEN = 8;
+
+const PRINTER_INK_STRIP_H = 16;
+const INK_PILL_H = 11;
+const INK_PILL_MIN_W = 24;
+const INK_PILL_GAP = 3;
+const INK_PILL_RX = 3;
+const INK_DOT_X_PAD = 5.5;
+const INK_DOT_R = 2.4;
+const INK_BAR_OFFSET_X = 10;
+const INK_BAR_PAD_RIGHT = 13;
+const INK_BAR_MIN_W = 6;
+const INK_BAR_TRACK_H = 3.5;
+const INK_BAR_RX = 1.5;
+const INK_TEXT_SIZE = 7;
+const INK_ICON_SIZE = 7.5;
+const INK_TEXT_OFFSET_X = 8;
+const INK_TEXT_BASELINE_OFFSET = 2.4;
+const INK_MAX_ITEMS = 4;
+const INK_PCT_MAX = 100;
+const INK_BOTTOM_GAP = 3;
+const INK_SWATCH_HEX: Readonly<Record<PrinterInkColor, string>> = {
+  black: '#cbd5e1',
+  cyan: '#22d3ee',
+  magenta: '#e879f9',
+  yellow: '#facc15',
+  other: '#94a3b8'
+};
+const INK_SHORT_LABEL: Readonly<Record<PrinterInkColor, string>> = {
+  black: 'K',
+  cyan: 'C',
+  magenta: 'M',
+  yellow: 'Y',
+  other: 'T'
+};
+
+interface PrinterCardInkItem {
+  readonly color: PrinterInkColor;
+  readonly label: string;
+  readonly levelPct: number | null;
+  readonly level: 'ok' | 'warn' | 'crit';
+}
+
+function resolveCardInkLevel(
+  levelPct: number | null,
+  empty: boolean,
+  warnPct: number,
+  critPct: number
+): 'ok' | 'warn' | 'crit' {
+  if (empty) return 'crit';
+  if (levelPct === null) return 'ok';
+  if (levelPct <= critPct) return 'crit';
+  if (levelPct <= warnPct) return 'warn';
+  return 'ok';
+}
+
+function mergeBrotherCardInks(
+  brother: NonNullable<TopologyNode['printer']>['brother'],
+  byColor: Map<string, PrinterCardInkItem>
+): void {
+  if (!brother) return;
+  for (const color of PRINTER_PRIMARY_INK_COLORS) {
+    const ok = brother.ink_ok_by_color[color];
+    if (ok === undefined) continue;
+    const existing = byColor.get(color);
+    if (existing && ok) continue;
+    byColor.set(color, {
+      color,
+      label: INK_SHORT_LABEL[color],
+      levelPct: existing?.levelPct ?? null,
+      level: ok ? (existing?.level ?? 'ok') : 'crit'
+    });
+  }
+}
+
+function collectPrinterCardInks(
+  node: TopologyNode,
+  thresholdsConfig?: ThresholdsConfig
+): PrinterCardInkItem[] {
+  if (!('printer' in node) || !node.printer) return [];
+  const p = node.printer;
+  const th = resolveThresholdsForKind(
+    resolveDeviceKind(node),
+    thresholdsConfig ?? DEFAULT_THRESHOLDS
+  ).printer_supply;
+  const byColor = new Map<string, PrinterCardInkItem>();
+  for (const s of p.supplies) {
+    if (s.supply_class !== 'consumed') continue;
+    const key = s.color === 'other' ? `other:${String(s.index)}` : s.color;
+    const item: PrinterCardInkItem = {
+      color: s.color,
+      label: INK_SHORT_LABEL[s.color],
+      levelPct: s.level_pct,
+      level: resolveCardInkLevel(
+        s.level_pct,
+        s.state === 'empty' || s.raw_level === 0,
+        th.warn,
+        th.crit
+      )
+    };
+    const prev = byColor.get(key);
+    const shouldReplace =
+      !prev ||
+      (item.levelPct !== null && (prev.levelPct === null || item.levelPct < prev.levelPct));
+    if (shouldReplace) byColor.set(key, item);
+  }
+  mergeBrotherCardInks(p.brother, byColor);
+  return [...byColor.values()].slice(0, INK_MAX_ITEMS);
+}
+
+function renderPrinterInkStrip(
+  g: SVGGElement,
+  node: TopologyNode,
+  w: number,
+  h: number,
+  stripeW: number,
+  thresholdsConfig?: ThresholdsConfig
+): void {
+  const items = collectPrinterCardInks(node, thresholdsConfig);
+  if (items.length === 0) return;
+  const multiIpH = ipChipRowHeight(node);
+  const leftX = -w / DOUBLE + stripeW + GAUGE_PAD_X;
+  const rightX = w / DOUBLE - GAUGE_PAD_X;
+  const availW = Math.max(MULTI_IP_DEFAULT_W, rightX - leftX);
+  const gapTotal = INK_PILL_GAP * (items.length - 1);
+  const pillW = Math.max(INK_PILL_MIN_W, (availW - gapTotal) / items.length);
+  const y = h / DOUBLE - IP_CHIP_BOTTOM_PAD - multiIpH - INK_PILL_H - INK_BOTTOM_GAP;
+  const stripG = svgEl('g', { class: 'sb-printer-ink-strip' });
+
+  items.forEach((item, idx) => {
+    const px = leftX + idx * (pillW + INK_PILL_GAP);
+    const toneColor =
+      item.level === 'crit' ? '#ef4444' : item.level === 'warn' ? '#f59e0b' : '#22c55e';
+    const bgFill =
+      item.level === 'crit' ? '#2c1215' : item.level === 'warn' ? '#2a1f0f' : '#14261c';
+    const pillG = svgEl('g', { class: 'sb-printer-ink-pill' });
+    const titleVal =
+      item.levelPct !== null
+        ? `${item.label}: ${String(item.levelPct)}%`
+        : `${item.label}: ${item.level === 'crit' ? 'Agotado' : 'OK'}`;
+    pillG.appendChild(svgEl('title', {}, titleVal));
+    pillG.appendChild(
+      svgEl('rect', {
+        x: px,
+        y,
+        width: pillW,
+        height: INK_PILL_H,
+        rx: INK_PILL_RX,
+        fill: bgFill,
+        stroke: toneColor,
+        'stroke-opacity': '0.55',
+        'stroke-width': THIN_STROKE_W
+      })
+    );
+    pillG.appendChild(
+      svgEl('circle', {
+        cx: px + INK_DOT_X_PAD,
+        cy: y + INK_PILL_H / DOUBLE,
+        r: INK_DOT_R,
+        fill: INK_SWATCH_HEX[item.color]
+      })
+    );
+    if (item.levelPct !== null) {
+      const barX = px + INK_BAR_OFFSET_X;
+      const barW = Math.max(INK_BAR_MIN_W, pillW - INK_BAR_PAD_RIGHT);
+      const pct = Math.min(INK_PCT_MAX, Math.max(0, item.levelPct));
+      pillG.appendChild(
+        svgEl('rect', {
+          x: barX,
+          y: y + (INK_PILL_H - INK_BAR_TRACK_H) / DOUBLE,
+          width: barW,
+          height: INK_BAR_TRACK_H,
+          rx: INK_BAR_RX,
+          fill: '#27272a'
+        })
+      );
+      pillG.appendChild(
+        svgEl('rect', {
+          x: barX,
+          y: y + (INK_PILL_H - INK_BAR_TRACK_H) / DOUBLE,
+          width: Math.max(1, (barW * pct) / INK_PCT_MAX),
+          height: INK_BAR_TRACK_H,
+          rx: INK_BAR_RX,
+          fill: toneColor
+        })
+      );
+    } else if (item.level === 'crit') {
+      const alertIcon = createFaIconSvg(FA_ALERT_ICONS.hddHealth, {
+        size: INK_ICON_SIZE,
+        ariaHidden: true
+      });
+      alertIcon.setAttribute(
+        'x',
+        String(px + (pillW + INK_TEXT_OFFSET_X - INK_ICON_SIZE) / DOUBLE)
+      );
+      alertIcon.setAttribute('y', String(y + (INK_PILL_H - INK_ICON_SIZE) / DOUBLE));
+      alertIcon.setAttribute('fill', toneColor);
+      alertIcon.classList.add('sb-printer-ink-icon');
+      pillG.appendChild(alertIcon);
+    } else {
+      pillG.appendChild(
+        svgEl(
+          'text',
+          {
+            x: px + (pillW + INK_TEXT_OFFSET_X) / DOUBLE,
+            y: y + INK_PILL_H / DOUBLE + INK_TEXT_BASELINE_OFFSET,
+            fill: toneColor,
+            'font-size': INK_TEXT_SIZE,
+            'font-weight': FONT_WEIGHT_SEMIBOLD,
+            'text-anchor': 'middle'
+          },
+          'OK'
+        )
+      );
+    }
+    stripG.appendChild(pillG);
+  });
+  g.appendChild(stripG);
+}
 
 function renderMultiIpChips(
   g: SVGGElement,
@@ -1122,19 +1375,21 @@ function renderCardText(
   titleLines: readonly string[],
   isCam: boolean,
   stripeW: number,
-  cardW: number
+  cardW: number,
+  alerts?: readonly NodeAlert[]
 ): void {
   const cx = stripeW / DOUBLE;
   const lineH = titleLineHeight(isCam);
   const extraTitleH = Math.max(0, titleLines.length - 1) * lineH;
-  const line = cardLine(n);
+  const line = cardLine(n, alerts);
   const hasLine = line.length > 0;
   const vendor =
     n.type === 'wan' || (isCam && n.status !== 'up')
       ? null
       : shortVendor(n.vendor, cardW - stripeW);
   const multiIpH = ipChipRowHeight(n);
-  const bodyCenterY = -multiIpH / DOUBLE;
+  const inkStripH = hasPrinterInkStrip(n) ? PRINTER_INK_STRIP_H : 0;
+  const bodyCenterY = -(multiIpH + inkStripH) / DOUBLE;
   const hasSecondary = hasLine || vendor !== null;
   const subBlockShift = hasLine && vendor ? VENDOR_LINE_STEP / DOUBLE : 0;
   const titleBaseY = hasSecondary
@@ -1529,9 +1784,10 @@ function renderNodeCardGraphic(
   const isCam = n.type === 'camera';
   const titleLines = wrapNodeTitle(resolveNodeTitleText(n), isCam, w - stripeW);
   const gauges = nodeGauges(n, cb?.thresholdsConfig);
-  if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h, stripeW);
-  else renderCardText(g, n, titleLines, isCam, stripeW, w);
+  if (gauges.length > 0) renderGaugeBars(g, n, titleLines, gauges, w, h, stripeW, alerts);
+  else renderCardText(g, n, titleLines, isCam, stripeW, w, alerts);
   renderRouterQueuesSection(g, n, w, h, stripeW, cb);
+  renderPrinterInkStrip(g, n, w, h, stripeW, cb?.thresholdsConfig);
   renderMultiIpChips(g, n, w, h, stripeW);
 
   if (alerts.length) {

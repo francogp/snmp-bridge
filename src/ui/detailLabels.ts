@@ -10,6 +10,13 @@ import type {
   IpConflictReason,
   MloStatus,
   NodeStatus,
+  PrinterAlertSeverity,
+  PrinterCoverStatus,
+  PrinterErrorFlag,
+  PrinterHrStatus,
+  PrinterInkColor,
+  PrinterSupplyKind,
+  PrinterSupplyState,
   WifiBand,
   WolUiState
 } from '../shared/types.ts';
@@ -72,20 +79,29 @@ const SOURCE_EXACT_LABELS: ReadonlyMap<string, string> = new Map([
   ['fdb', 'Tabla de puertos (switch)'],
   ['fdb+arp', 'Tabla de puertos + ARP'],
   ['fdb+arp+snmpv3', 'Tabla de puertos + ARP + SNMPv3'],
+  ['fdb+arp+snmpv2c', 'Tabla de puertos + ARP + SNMPv2c'],
+  ['fdb+arp+snmpv1', 'Tabla de puertos + ARP + SNMPv1'],
   ['fdb+arp+win_exporter', 'Tabla de puertos + ARP + Windows Exporter'],
   ['arp+snmpv3', 'Caché ARP + SNMPv3'],
+  ['arp+snmpv2c', 'Caché ARP + SNMPv2c'],
+  ['arp+snmpv1', 'Caché ARP + SNMPv1'],
   ['arp+win_exporter', 'Caché ARP + Windows Exporter'],
   ['anchored_wol', 'Puerto anclado (Wake-on-LAN)'],
   ['anchored+arp', 'Puerto anclado + ARP'],
   ['anchored+snmpv3', 'Puerto anclado + SNMPv3'],
+  ['anchored+snmpv2c', 'Puerto anclado + SNMPv2c'],
+  ['anchored+snmpv1', 'Puerto anclado + SNMPv1'],
   ['anchored+win_exporter', 'Puerto anclado + Windows Exporter'],
   ['wifi+win_exporter', 'Wi-Fi + Windows Exporter'],
-  ['wifi+snmpv3', 'Wi-Fi + SNMPv3']
+  ['wifi+snmpv3', 'Wi-Fi + SNMPv3'],
+  ['wifi+snmpv2c', 'Wi-Fi + SNMPv2c'],
+  ['wifi+snmpv1', 'Wi-Fi + SNMPv1']
 ]);
 
 const SOURCE_TOKEN_LABELS: ReadonlyMap<string, string> = new Map([
   ['fdb', 'Tabla de puertos'],
   ['arp', 'ARP'],
+  ['snmpv1', 'SNMPv1'],
   ['snmpv2c', 'SNMPv2c'],
   ['snmpv3', 'SNMPv3'],
   ['win_exporter', 'Windows Exporter'],
@@ -249,4 +265,99 @@ export function formatHubKind(kind: HubKind): string {
 
 export function formatWolUiState(state: WolUiState): string {
   return WOL_UI_STATE_LABELS[state];
+}
+
+const PRINTER_HR_STATUS_LABELS: Readonly<Record<PrinterHrStatus, string>> = {
+  other: 'Otro',
+  unknown: 'Desconocido',
+  idle: 'Listo',
+  printing: 'Imprimiendo',
+  warmup: 'Calentando'
+};
+
+const PRINTER_ERROR_FLAG_LABELS: Readonly<Record<PrinterErrorFlag, string>> = {
+  lowPaper: 'Poco papel',
+  noPaper: 'Sin papel',
+  lowToner: 'Tóner/tinta baja',
+  noToner: 'Sin tóner/tinta',
+  doorOpen: 'Tapa abierta',
+  jammed: 'Papel atascado',
+  offline: 'Fuera de línea',
+  serviceRequested: 'Mantenimiento requerido',
+  inputTrayMissing: 'Falta bandeja de entrada',
+  outputTrayMissing: 'Falta bandeja de salida',
+  markerSupplyMissing: 'Falta consumible',
+  outputNearFull: 'Salida casi llena',
+  outputFull: 'Salida llena',
+  inputTrayEmpty: 'Bandeja de entrada vacía',
+  overduePreventiveMaint: 'Mantenimiento vencido'
+};
+
+const PRINTER_SUPPLY_KIND_LABELS: Readonly<Record<PrinterSupplyKind, string>> = {
+  toner: 'Tóner',
+  ink: 'Tinta',
+  drum: 'Tambor',
+  fuser: 'Fusor',
+  waste: 'Depósito residual',
+  maintenance: 'Mantenimiento',
+  other: 'Otro'
+};
+
+const PRINTER_SUPPLY_STATE_LABELS: Readonly<Record<PrinterSupplyState, string>> = {
+  ok: 'OK',
+  empty: 'Agotado',
+  unknown: 'Sin sensor %',
+  some_remaining: 'OK (sin sensor %)'
+};
+
+const PRINTER_COVER_STATUS_LABELS: Readonly<Record<PrinterCoverStatus, string>> = {
+  other: 'Otro',
+  unknown: 'Desconocido',
+  open: 'Abierta',
+  closed: 'Cerrada',
+  interlockOpen: 'Seguridad abierta',
+  interlockClosed: 'Seguridad cerrada'
+};
+
+const PRINTER_ALERT_SEVERITY_LABELS: Readonly<Record<PrinterAlertSeverity, string>> = {
+  other: 'Info',
+  critical: 'Crítica',
+  warning: 'Advertencia',
+  warningBinaryChangeEvent: 'Cambio de estado'
+};
+
+const PRINTER_INK_COLOR_LABELS: Readonly<Record<PrinterInkColor, string>> = {
+  black: 'Negro',
+  cyan: 'Cian',
+  magenta: 'Magenta',
+  yellow: 'Amarillo',
+  other: 'Otro'
+};
+
+export function formatPrinterHrStatus(status: PrinterHrStatus): string {
+  return PRINTER_HR_STATUS_LABELS[status];
+}
+
+export function formatPrinterErrorFlag(flag: PrinterErrorFlag): string {
+  return PRINTER_ERROR_FLAG_LABELS[flag];
+}
+
+export function formatPrinterSupplyKind(kind: PrinterSupplyKind): string {
+  return PRINTER_SUPPLY_KIND_LABELS[kind];
+}
+
+export function formatPrinterSupplyState(state: PrinterSupplyState): string {
+  return PRINTER_SUPPLY_STATE_LABELS[state];
+}
+
+export function formatPrinterCoverStatus(status: PrinterCoverStatus): string {
+  return PRINTER_COVER_STATUS_LABELS[status];
+}
+
+export function formatPrinterAlertSeverity(severity: PrinterAlertSeverity): string {
+  return PRINTER_ALERT_SEVERITY_LABELS[severity];
+}
+
+export function formatPrinterInkColor(color: PrinterInkColor): string {
+  return PRINTER_INK_COLOR_LABELS[color];
 }

@@ -21,6 +21,17 @@ export function hasVendorLine(node: TopologyNode): boolean {
   return node.type !== 'wan' && typeof node.vendor === 'string' && node.vendor.trim().length > 0;
 }
 
+export function hasPrinterLine(node: TopologyNode): boolean {
+  return 'printer' in node && Boolean(node.printer);
+}
+
+export function hasPrinterInkStrip(node: TopologyNode): boolean {
+  if (!('printer' in node) || !node.printer) return false;
+  const p = node.printer;
+  if (p.supplies.some((s) => s.supply_class === 'consumed')) return true;
+  return Boolean(p.brother && Object.keys(p.brother.ink_ok_by_color).length > 0);
+}
+
 export function hasVmLine(node: TopologyNode): boolean {
   if (node.type !== 'host' || node.hypervisor_id) return false;
   return Boolean(

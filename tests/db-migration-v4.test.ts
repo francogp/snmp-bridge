@@ -30,8 +30,8 @@ function withTempDbPath(fn: (dbPath: string) => void): void {
 }
 
 describe('SQLite schema v3 -> v4 migration & node_identities', () => {
-  it('exposes SCHEMA_VERSION = 6', () => {
-    expect(SCHEMA_VERSION).toBe(6);
+  it('exposes SCHEMA_VERSION = 7', () => {
+    expect(SCHEMA_VERSION).toBe(7);
   });
 
   it('migrates v3 DB in-place merging host:/arp:/wifi: duplicates into dev:<MAC> and preserving meta/history', () => {
@@ -88,9 +88,11 @@ describe('SQLite schema v3 -> v4 migration & node_identities', () => {
       const db = new MetricsDB(dbPath, 7);
       db.open();
       openDbs.push(db);
-      expect(db.getMeta('schema_version')).toBe('6');
+      expect(db.getMeta('schema_version')).toBe('7');
       expect(db.getMeta('runtime_snapshot_v1')).toBeNull();
-      expect(db.getMeta('ui_thresholds_v1')).toBe('{"global":{"temp":{"warn":70,"crit":85}}}');
+      expect(db.getMeta('ui_thresholds_v1')).toBe(
+        '{"global":{"temp":{"warn":70,"crit":85},"printer_supply":{"warn":15,"crit":5}}}'
+      );
 
       const ov = db.getNodeOverrides();
       expect(ov.size).toBe(1);
@@ -163,7 +165,7 @@ describe('SQLite schema v3 -> v4 migration & node_identities', () => {
       const db = new MetricsDB(dbPath, 7);
       db.open();
       openDbs.push(db);
-      expect(db.getMeta('schema_version')).toBe('6');
+      expect(db.getMeta('schema_version')).toBe('7');
       expect(db.getNodeOverrides().get('dev:24:5E:BE:41:1C:DE')?.saved).toBe(true);
       db.close();
     });

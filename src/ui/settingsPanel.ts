@@ -106,6 +106,14 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     icon: 'wifi',
     iconColor: '#60a5fa',
     hint: 'Alerta cuando RSSI ≤ valor (-120 a 0)'
+  },
+  {
+    key: 'printer_supply',
+    label: 'Consumible impresora',
+    unit: '%',
+    icon: 'printerSupply',
+    iconColor: '#f472b6',
+    hint: 'Alerta cuando % ≤ valor (ej. 15% alerta, 5% crítico)'
   }
 ];
 
@@ -591,6 +599,8 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     );
     warnIn.disabled = disabled;
     critIn.disabled = disabled;
+    const isDescending = meta.key === 'printer_supply';
+    const isPct = meta.unit === '%';
     const emit = (): void => {
       const w = parseFinite(warnIn);
       const c = parseFinite(critIn);
@@ -598,7 +608,16 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         setValidation(`${labelPrefix} ${meta.label}: ingresá números válidos.`);
         return;
       }
-      if (w >= c) {
+      if (isPct && (w < 0 || w > 100 || c < 0 || c > 100)) {
+        setValidation(`${labelPrefix} ${meta.label}: los valores deben estar entre 0 y 100%.`);
+        return;
+      }
+      if (isDescending) {
+        if (w <= c) {
+          setValidation(`${labelPrefix} ${meta.label}: alerta debe ser mayor que crítico.`);
+          return;
+        }
+      } else if (w >= c) {
         setValidation(`${labelPrefix} ${meta.label}: alerta debe ser menor que crítico.`);
         return;
       }

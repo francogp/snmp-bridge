@@ -15,7 +15,7 @@ Frontend maintainers managing theme variables, spacing scale, typography, and re
 
 - [_animations.scss](_animations.scss) — Shared canvas and alert halo animations (`sb-alert-halo-pulse` via `--sb-halo-duration`, selection aura, intruder hazard scroll, and reduced-motion rules).
 - [_login.scss](_login.scss) — Option B split-screen NOC login view styles (responsive `< 768px` and embed single-column collapse).
-- [topology.scss](topology.scss) — Primary stylesheet for topology canvas, detail panel, history view, and tables (`@use 'animations'`, `@use 'login'`).
+- [topology.scss](topology.scss) — Primary stylesheet for topology canvas, detail panel (including printer consumable progress bars `.sb-prn-bar-*`), history view, and tables (`@use 'animations'`, `@use 'login'`).
 
 ## Work Guidance
 

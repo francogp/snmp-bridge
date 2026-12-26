@@ -7,7 +7,12 @@ import type { Database } from 'node:sqlite';
 
 import { numOrNull } from '../shared/format.ts';
 import { asText } from '../shared/normalize.ts';
-import type { HistoryPayload, HistorySeriesKey } from '../shared/types.ts';
+import {
+  type HistoryPayload,
+  type HistorySeriesKey,
+  isPrinterHrStatus,
+  type PrinterHistoryPoint
+} from '../shared/types.ts';
 
 export const RAW_RETENTION_DAYS = 7;
 export const SECONDS_PER_HOUR = 3_600;
@@ -15,8 +20,10 @@ export const SECONDS_PER_DAY = 86_400;
 const BUCKET_SHORT_SEC = 300;
 const BUCKET_MEDIUM_SEC = 1_800;
 const BUCKET_LONG_SEC = 3_600;
+const BUCKET_DAILY_SEC = 86_400;
 const SHORT_RANGE_HOURS = 24;
 const RAW_RANGE_HOURS = RAW_RETENTION_DAYS * 24;
+const DAILY_PRINTER_RANGE_HOURS = 720;
 
 export interface HistorySampleRouter {
   readonly ts: number;
@@ -48,6 +55,7 @@ export interface DbHistoryPayload {
   readonly wans: Map<string, HistorySampleWan[]>;
   readonly devices: Map<string, HistorySampleRouter[]>;
   readonly switch_ports: Map<string, HistorySamplePort[]>;
+  readonly printers: Map<string, PrinterHistoryPoint[]>;
 }
 
 export interface HistoryFormatInput {
@@ -63,6 +71,7 @@ export interface HistoryFormatInput {
     readonly [string, ReadonlyArray<readonly [string, string]>]
   >;
   readonly deviceDisplayNames: ReadonlyArray<readonly [string, string]>;
+  readonly printerLabels?: ReadonlyArray<readonly [string, string]>;
 }
 
 function resolveHistoryBucketSeconds(hours: number): number {
@@ -312,6 +321,70 @@ function querySwitchPortsSingle(
   return out;
 }
 
+function parseSuppliesJson(raw: unknown): Readonly<Record<HistorySeriesKey, number>> {
+  if (typeof raw !== 'string' || raw.length === 0) return {};
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Corrupt printer_samples.supplies_json: expected JSON object');
+  }
+  const out = new Map<HistorySeriesKey, number>();
+  for (const [k, v] of Object.entries(parsed)) {
+    if (typeof v === 'number' && Number.isFinite(v)) out.set(k, v);
+  }
+  return Object.fromEntries(out);
+}
+
+function queryPrinterSeries(
+  db: Database,
+  since: number,
+  hours: number
+): Map<string, PrinterHistoryPoint[]> {
+  const printerBucketSec =
+    hours > DAILY_PRINTER_RANGE_HOURS ? BUCKET_DAILY_SEC : resolveHistoryBucketSeconds(hours);
+  const rows = db
+    .prepare(
+      `WITH agg AS (
+         SELECT device, (ts - (ts % ?)) AS bts,
+           MAX(ts) AS max_ts,
+           MAX(total_pages) AS total_pages,
+           MAX(color_pages) AS color_pages,
+           MAX(bw_pages) AS bw_pages,
+           MAX(scan_count) AS scan_count,
+           MAX(alert_count) AS alert_count
+         FROM printer_samples WHERE ts >= ?
+         GROUP BY device, bts
+       )
+       SELECT a.device, a.bts AS ts, p.hr_status,
+         a.total_pages, a.color_pages, a.bw_pages, a.scan_count, p.supplies_json, a.alert_count
+       FROM agg a
+       JOIN printer_samples p ON p.device = a.device AND p.ts = a.max_ts
+       ORDER BY a.device, a.bts`
+    )
+    .all(printerBucketSec, since) as Array<Record<string, unknown>>;
+
+  const out = new Map<string, PrinterHistoryPoint[]>();
+  for (const r of rows) {
+    const device = asText(r.device);
+    if (!device) continue;
+    let list = out.get(device);
+    if (!list) {
+      list = [];
+      out.set(device, list);
+    }
+    list.push({
+      ts: Number(r.ts),
+      hr_status: isPrinterHrStatus(r.hr_status) ? r.hr_status : null,
+      total_pages: numOrNull(r.total_pages),
+      color_pages: numOrNull(r.color_pages),
+      bw_pages: numOrNull(r.bw_pages),
+      scan_count: numOrNull(r.scan_count),
+      supplies_pct: parseSuppliesJson(r.supplies_json),
+      alert_count: Number(r.alert_count ?? 0)
+    });
+  }
+  return out;
+}
+
 export function queryHistory(
   db: Database,
   hours: number,
@@ -330,7 +403,8 @@ export function queryHistory(
     router: queryRouterSeries(db, since, bucketSec, useHourly),
     wans: queryWanSeries(db, since, bucketSec, useHourly, routerDevice, wanIfaces),
     devices: queryDeviceSeries(db, since, bucketSec, useHourly),
-    switch_ports: querySwitchPortsSingle(db, since, bucketSec, useHourly, switchDevice)
+    switch_ports: querySwitchPortsSingle(db, since, bucketSec, useHourly, switchDevice),
+    printers: queryPrinterSeries(db, since, hours)
   };
 }
 
@@ -473,6 +547,18 @@ export function buildFormattedHistoryPayload(
     }
   }
 
+  const printerLabels = new Map<string, string>(input.printerLabels ?? []);
+  const printersOut = new Map<
+    HistorySeriesKey,
+    { label: string; points: readonly PrinterHistoryPoint[] }
+  >();
+  for (const [devKey, points] of raw.printers) {
+    printersOut.set(devKey, {
+      label: printerLabels.get(devKey) ?? devKey,
+      points
+    });
+  }
+
   return {
     bucket_seconds: raw.bucket_seconds,
     hours: raw.hours,
@@ -481,6 +567,7 @@ export function buildFormattedHistoryPayload(
     devices: Object.fromEntries(devices),
     switch_ports: Object.fromEntries(switchPorts),
     switch_ports_by_device: Object.fromEntries(switchPortsByDevice),
-    switch_name: input.switchName
+    switch_name: input.switchName,
+    ...(printersOut.size > 0 ? { printers: Object.fromEntries(printersOut) } : {})
   };
 }

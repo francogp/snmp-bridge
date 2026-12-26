@@ -7,7 +7,7 @@ import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import type { SimpleQueueRestEntry } from './routerQueues.ts';
 
-const SNAPSHOT_VERSION = 2;
+const SNAPSHOT_VERSION = 3;
 
 interface SerializedDevice extends Omit<ManagedDevice, 'macs'> {
   readonly macs: readonly string[];
@@ -340,12 +340,14 @@ function parseCollectors(raw: unknown): TopologyPayload['collectors'] | null | u
   const sw = parseCollectorStatus(raw.switch);
   const wifi = parseCollectorStatus(raw.wifi);
   const nvr = parseCollectorStatus(raw.nvr);
+  const printer = parseCollectorStatus(raw.printer);
   const discovery = raw.discovery !== undefined ? parseDiscoveryProgress(raw.discovery) : null;
   return {
     ...(router ? { router } : {}),
     ...(sw ? { switch: sw } : {}),
     ...(wifi ? { wifi } : {}),
     ...(nvr ? { nvr } : {}),
+    ...(printer ? { printer } : {}),
     ...(discovery ? { discovery } : {})
   };
 }

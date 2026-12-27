@@ -79,8 +79,8 @@ describe('SQLite schema v6 -> v7 migration & printer_samples', () => {
     const db = new MetricsDB(dbPath, 30);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(7);
-      expect(db.getMeta('schema_version')).toBe('7');
+      expect(SCHEMA_VERSION).toBe(11);
+      expect(db.getMeta('schema_version')).toBe('11');
       expect(db.getMeta('ui_thresholds_v1')).toBeNull();
 
       const now = 1_700_000_000;
@@ -115,7 +115,7 @@ describe('SQLite schema v6 -> v7 migration & printer_samples', () => {
         hdd_temp: DEFAULT_THRESHOLDS.global.hdd_temp,
         disk: DEFAULT_THRESHOLDS.global.disk,
         fan: DEFAULT_THRESHOLDS.global.fan,
-        wifi_weak_rssi: DEFAULT_THRESHOLDS.global.wifi_weak_rssi
+        wifi_rssi: DEFAULT_THRESHOLDS.global.wifi_rssi
       },
       by_kind: {}
     };

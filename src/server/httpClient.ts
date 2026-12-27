@@ -10,9 +10,11 @@ export interface HttpClientOptions {
   readonly verifyTls: boolean;
   readonly timeoutMs: number;
   readonly maxBytes?: number;
+  readonly signal?: AbortSignal;
 }
 
 const DEFAULT_MAX_BYTES = 2_097_152;
+const POST_JSON_DEFAULT_MAX_BYTES = 65_536;
 const DEFAULT_CONNECT_TIMEOUT_MS = 3000;
 
 export function createClientDispatcher(verifyTls: boolean, timeoutMs: number): Agent | undefined {
@@ -50,23 +52,30 @@ export async function readBoundedText(resp: UndiciResponse, maxBytes: number): P
   return new TextDecoder('utf-8', { fatal: false }).decode(merged);
 }
 
-export async function httpGetText(
+async function executeHttpRequest(
   url: string,
+  method: 'GET' | 'POST',
   options: HttpClientOptions,
-  headers: HeadersInit = {}
+  headers: HeadersInit,
+  body: string | undefined,
+  defaultMaxBytes: number
 ): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
   const dispatcher = createClientDispatcher(options.verifyTls, options.timeoutMs);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  const signal = options.signal
+    ? AbortSignal.any([controller.signal, options.signal])
+    : controller.signal;
   try {
     const resp = await undiciFetch(url, {
-      method: 'GET',
+      method,
       redirect: 'manual',
       headers,
-      signal: controller.signal,
+      ...(body !== undefined ? { body } : {}),
+      signal,
       ...(dispatcher ? { dispatcher } : {})
     });
-    const text = await readBoundedText(resp, options.maxBytes ?? DEFAULT_MAX_BYTES);
+    const text = await readBoundedText(resp, options.maxBytes ?? defaultMaxBytes);
     return { status: resp.status, text, headers: resp.headers };
   } finally {
     clearTimeout(timer);
@@ -74,6 +83,34 @@ export async function httpGetText(
       await dispatcher.close();
     }
   }
+}
+
+export async function httpGetText(
+  url: string,
+  options: HttpClientOptions,
+  headers: HeadersInit = {}
+): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
+  return executeHttpRequest(url, 'GET', options, headers, undefined, DEFAULT_MAX_BYTES);
+}
+
+export async function httpPostJson(
+  url: string,
+  body: unknown,
+  options: HttpClientOptions,
+  headers: HeadersInit = {}
+): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
+  const reqHeaders = new Headers(headers);
+  if (!reqHeaders.has('content-type')) {
+    reqHeaders.set('content-type', 'application/json');
+  }
+  return executeHttpRequest(
+    url,
+    'POST',
+    options,
+    reqHeaders,
+    JSON.stringify(body),
+    POST_JSON_DEFAULT_MAX_BYTES
+  );
 }
 
 function md5Hex(input: string): string {

@@ -5,6 +5,7 @@ import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import {
   isRetainedState,
+  isTopologyNodeType,
   isWifiBand,
   type TopologyLink,
   type TopologyNode
@@ -28,22 +29,6 @@ export interface RetainedNodesInput {
   readonly offlineNodes?: ReadonlyMap<string, DbOfflineNode>;
   readonly offlineRetentionHours?: number;
   readonly nowTs?: number;
-}
-
-const VALID_NODE_TYPES: ReadonlySet<string> = new Set<TopologyNode['type']>([
-  'wan',
-  'router',
-  'switch',
-  'hub',
-  'nvr',
-  'ap',
-  'camera',
-  'wifi_client',
-  'host'
-]);
-
-function isTopologyNodeType(value: string): value is TopologyNode['type'] {
-  return VALID_NODE_TYPES.has(value);
 }
 
 function collectNormalizedMacs(nodes: readonly TopologyNode[]): Set<string> {

@@ -1,6 +1,7 @@
 /**
  * Pure (non-DOM) node detail field builder for tooltips and side detail panel.
  */
+import { getNodeAlerts } from '../shared/nodeAlerts.ts';
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import {
@@ -10,7 +11,6 @@ import {
   pushVirtualizationFields,
   type FieldPusher
 } from './detailFieldExtra.ts';
-import { getNodeAlerts } from './nodeAlerts.ts';
 
 export interface NodeField {
   readonly k: string;

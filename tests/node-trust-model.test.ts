@@ -14,15 +14,16 @@ import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { syncOfflineTransitions } from '../src/server/pollerOffline.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
+import { ALERT_CATEGORY_META } from '../src/shared/alertRegistry.ts';
 import {
   countUnsavedDescendantsForRouter,
   resolveNearestRouterIntruders
 } from '../src/shared/intruder.ts';
+import { getNodeAlerts } from '../src/shared/nodeAlerts.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
 import { renderDetailPanel } from '../src/ui/detailPanel.ts';
 import { computeLayout } from '../src/ui/layout.ts';
 import { isInactiveOrArpHost } from '../src/ui/layoutHostState.ts';
-import { ALERT_CATEGORY_META, getNodeAlerts } from '../src/ui/nodeAlerts.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
 import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 

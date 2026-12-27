@@ -17,22 +17,29 @@ import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
 import { type AlertMode, isAlertMode, type PrinterHrStatus } from '../shared/types.ts';
 import {
   type DbHistoryPayload,
-  type HistorySamplePort,
-  type HistorySampleRouter,
-  type HistorySampleWan,
   queryHistory,
-  querySwitchPortHistoryAll,
   RAW_RETENTION_DAYS,
   SECONDS_PER_DAY,
   SECONDS_PER_HOUR
 } from './historyQueries.ts';
+import {
+  mergeTelegramNodeIdentityInTx,
+  TELEGRAM_DROP_TABLES_SQL,
+  TELEGRAM_SCHEMA_SQL
+} from './telegramDb.ts';
+import { runInImmediateTx, USERS_DROP_TABLES_SQL, USERS_SCHEMA_SQL } from './usersDb.ts';
 
-export type { DbHistoryPayload, HistorySamplePort, HistorySampleRouter, HistorySampleWan };
+export { runInImmediateTx };
+export type { DbHistoryPayload };
 
 const BUSY_TIMEOUT_MS = 5000;
 const DEFAULT_CLEANUP_CHUNK_SIZE = 5_000;
 const SCHEMA_V6 = 6;
-export const SCHEMA_VERSION = 7;
+const SCHEMA_V7 = 7;
+const SCHEMA_V8 = 8;
+const SCHEMA_V9 = 9;
+const SCHEMA_V10 = 10;
+export const SCHEMA_VERSION = 11;
 
 export interface PrinterSampleRow {
   readonly device: string;
@@ -94,6 +101,8 @@ DROP TABLE IF EXISTS auth_sessions;
 DROP TABLE IF EXISTS oui_cache;
 DROP TABLE IF EXISTS meta;
 DROP TABLE IF EXISTS offline_nodes;
+${TELEGRAM_DROP_TABLES_SQL}
+${USERS_DROP_TABLES_SQL}
 `;
 
 const LEGACY_ENDPOINT_PREFIXES = ['host:', 'arp:', 'wifi:'] as const;
@@ -133,6 +142,25 @@ function pickFirstNonEmpty(
   return null;
 }
 
+function compareLegacyRowRecency(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  tsField: 'updated_at' | 'last_online_ts'
+): number {
+  const ta = Number(a[tsField] ?? 0);
+  const tb = Number(b[tsField] ?? 0);
+  if (tb !== ta) return tb - ta;
+  return legacyPrefixRank(asText(a.node_id)) - legacyPrefixRank(asText(b.node_id));
+}
+
+function canWriteNullableOverride(db: Database, nodeId: string, allNull: boolean): boolean {
+  if (!allNull) return true;
+  const existing = db.prepare('SELECT 1 FROM node_overrides WHERE node_id = ?').get(nodeId) as
+    | Record<string, unknown>
+    | undefined;
+  return existing !== undefined;
+}
+
 function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
   display_name: string | null;
   node_kind: string | null;
@@ -145,12 +173,7 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
   wol_enabled: 0 | 1;
   updated_at: number;
 } {
-  const sorted = [...rows].sort((a, b) => {
-    const ua = Number(a.updated_at ?? 0);
-    const ub = Number(b.updated_at ?? 0);
-    if (ub !== ua) return ub - ua;
-    return legacyPrefixRank(asText(a.node_id)) - legacyPrefixRank(asText(b.node_id));
-  });
+  const sorted = [...rows].sort((a, b) => compareLegacyRowRecency(a, b, 'updated_at'));
   let saved: 0 | 1 = 0;
   let detectIntruders: 0 | 1 = 0;
   let wolEnabled: 0 | 1 = 0;
@@ -366,6 +389,7 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
   expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_username_lower ON auth_sessions(LOWER(username));
 CREATE TABLE IF NOT EXISTS router_samples_hourly (
   ts_hour INTEGER PRIMARY KEY,
   cpu_pct_avg REAL,
@@ -410,6 +434,8 @@ CREATE TABLE IF NOT EXISTS printer_samples (
   PRIMARY KEY (device, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_printer_ts ON printer_samples(ts);
+${TELEGRAM_SCHEMA_SQL}
+${USERS_SCHEMA_SQL}
 `;
 
 function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
@@ -504,7 +530,11 @@ export class MetricsDB {
         storedVersion === 3 ||
         storedVersion === 4 ||
         storedVersion === 5 ||
-        storedVersion === SCHEMA_V6)
+        storedVersion === SCHEMA_V6 ||
+        storedVersion === SCHEMA_V7 ||
+        storedVersion === SCHEMA_V8 ||
+        storedVersion === SCHEMA_V9 ||
+        storedVersion === SCHEMA_V10)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -530,7 +560,7 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4 | 5 | 6,
+    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -551,8 +581,20 @@ export class MetricsDB {
       if (storedVersion < 5) {
         this.migrateV4ToV5(db, tables);
       }
-      if (storedVersion < SCHEMA_VERSION) {
+      if (storedVersion < SCHEMA_V7) {
         this.migrateV6ToV7(db);
+      }
+      if (storedVersion < SCHEMA_V8) {
+        this.migrateV7ToV8(db);
+      }
+      if (storedVersion < SCHEMA_V9) {
+        this.migrateV8ToV9(db);
+      }
+      if (storedVersion < SCHEMA_V10) {
+        this.migrateV9ToV10(db);
+      }
+      if (storedVersion < SCHEMA_VERSION) {
+        this.migrateV10ToV11(db);
       }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
@@ -567,34 +609,162 @@ export class MetricsDB {
     }
   }
 
-  private migrateV6ToV7(db: Database): void {
+  private migrateWifiRssiEntry(rawWarn: unknown, label: string): { warn: number; crit: number } {
+    if (typeof rawWarn !== 'number' || !Number.isFinite(rawWarn)) {
+      throw new Error(`Corrupt ${label} during v7->v8 migration: expected finite number`);
+    }
+    const warn = Math.max(-119, Math.min(0, rawWarn));
+    const crit = Math.max(-120, warn - 5);
+    return { warn, crit };
+  }
+
+  private readUiThresholdsMeta(
+    db: Database,
+    migrationLabel: string
+  ): { cfg: Record<string, unknown>; globalObj: Record<string, unknown> } | null {
     const row = db.prepare("SELECT value FROM meta WHERE key = 'ui_thresholds_v1'").get() as
       | { value?: string }
       | undefined;
-    if (!row || typeof row.value !== 'string') return;
+    if (!row || typeof row.value !== 'string') return null;
     const parsed: unknown = JSON.parse(row.value);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      throw new Error('Corrupt meta.ui_thresholds_v1 during v6->v7 migration: expected object');
+      throw new Error(
+        `Corrupt meta.ui_thresholds_v1 during ${migrationLabel} migration: expected object`
+      );
     }
     const cfg = parsed as Record<string, unknown>;
     if (typeof cfg.global !== 'object' || cfg.global === null || Array.isArray(cfg.global)) {
       throw new Error(
-        'Corrupt meta.ui_thresholds_v1 during v6->v7 migration: expected global object'
+        `Corrupt meta.ui_thresholds_v1 during ${migrationLabel} migration: expected global object`
       );
     }
-    const globalObj = cfg.global as Record<string, unknown>;
+    return { cfg, globalObj: cfg.global as Record<string, unknown> };
+  }
+
+  private writeUiThresholdsMeta(db: Database, nextCfg: Record<string, unknown>): void {
+    db.prepare(
+      `INSERT INTO meta (key, value) VALUES ('ui_thresholds_v1', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).run(JSON.stringify(nextCfg));
+  }
+
+  private migrateV7ToV8(db: Database): void {
+    const loaded = this.readUiThresholdsMeta(db, 'v7->v8');
+    if (!loaded) return;
+    const { cfg, globalObj } = loaded;
+    let changed = false;
+    const nextGlobal: Record<string, unknown> = { ...globalObj };
+    if ('wifi_weak_rssi' in nextGlobal) {
+      nextGlobal.wifi_rssi = this.migrateWifiRssiEntry(
+        nextGlobal.wifi_weak_rssi,
+        'meta.ui_thresholds_v1.global.wifi_weak_rssi'
+      );
+      delete nextGlobal.wifi_weak_rssi;
+      changed = true;
+    } else if (nextGlobal.wifi_rssi === undefined) {
+      nextGlobal.wifi_rssi = DEFAULT_THRESHOLDS.global.wifi_rssi;
+      changed = true;
+    }
+    let nextByKind = cfg.by_kind;
+    if (typeof cfg.by_kind === 'object' && cfg.by_kind !== null && !Array.isArray(cfg.by_kind)) {
+      const migratedKinds: Record<string, unknown> = {};
+      for (const [kind, rawKind] of Object.entries(cfg.by_kind as Record<string, unknown>)) {
+        if (typeof rawKind === 'object' && rawKind !== null && !Array.isArray(rawKind)) {
+          const kindObj: Record<string, unknown> = { ...(rawKind as Record<string, unknown>) };
+          if ('wifi_weak_rssi' in kindObj) {
+            kindObj.wifi_rssi = this.migrateWifiRssiEntry(
+              kindObj.wifi_weak_rssi,
+              `meta.ui_thresholds_v1.by_kind.${kind}.wifi_weak_rssi`
+            );
+            delete kindObj.wifi_weak_rssi;
+            changed = true;
+          }
+          migratedKinds[kind] = kindObj;
+        } else {
+          migratedKinds[kind] = rawKind;
+        }
+      }
+      nextByKind = migratedKinds;
+    }
+    if (!changed) return;
+    this.writeUiThresholdsMeta(db, {
+      ...cfg,
+      global: nextGlobal,
+      ...(nextByKind !== undefined ? { by_kind: nextByKind } : {})
+    });
+  }
+
+  private migrateV9ToV10(db: Database): void {
+    db.exec(TELEGRAM_DROP_TABLES_SQL);
+    db.exec(TELEGRAM_SCHEMA_SQL);
+  }
+
+  private migrateV10ToV11(db: Database): void {
+    const cols = db.prepare('PRAGMA table_info(user_telegram_settings)').all() as Array<{
+      name?: string;
+    }>;
+    if (!cols.some((c) => c.name === 'notify_ip_conflict')) {
+      db.exec(
+        'ALTER TABLE user_telegram_settings ADD COLUMN notify_ip_conflict INTEGER NOT NULL DEFAULT 0 CHECK (notify_ip_conflict IN (0, 1));'
+      );
+    }
+    db.exec(`
+      CREATE TABLE user_node_telegram_alerts_v11 (
+        username_lower TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        alert_type TEXT NOT NULL CHECK (LENGTH(TRIM(alert_type)) > 0),
+        mode TEXT NOT NULL CHECK (mode IN ('off', 'alert', 'alert_and_recovery', 'recovery_only')),
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (username_lower, node_id, alert_type)
+      );
+      INSERT OR IGNORE INTO user_node_telegram_alerts_v11 (username_lower, node_id, alert_type, mode, updated_at)
+        SELECT username_lower, node_id, alert_type, mode, updated_at
+        FROM user_node_telegram_alerts
+        WHERE alert_type NOT IN ('ip_conflict', 'printer');
+      INSERT OR IGNORE INTO user_node_telegram_alerts_v11 (username_lower, node_id, alert_type, mode, updated_at)
+        SELECT username_lower, node_id, 'printer_supply', mode, updated_at
+        FROM user_node_telegram_alerts WHERE alert_type = 'printer';
+      INSERT OR IGNORE INTO user_node_telegram_alerts_v11 (username_lower, node_id, alert_type, mode, updated_at)
+        SELECT username_lower, node_id, 'printer_fault', mode, updated_at
+        FROM user_node_telegram_alerts WHERE alert_type = 'printer';
+      INSERT OR IGNORE INTO user_node_telegram_alerts_v11 (username_lower, node_id, alert_type, mode, updated_at)
+        SELECT username_lower, node_id, 'hdd_health', mode, updated_at
+        FROM user_node_telegram_alerts WHERE alert_type = 'disk';
+      INSERT OR IGNORE INTO user_node_telegram_alerts_v11 (username_lower, node_id, alert_type, mode, updated_at)
+        SELECT username_lower, node_id, 'hdd_temp', mode, updated_at
+        FROM user_node_telegram_alerts WHERE alert_type = 'temp';
+      DROP TABLE user_node_telegram_alerts;
+      ALTER TABLE user_node_telegram_alerts_v11 RENAME TO user_node_telegram_alerts;
+      CREATE INDEX IF NOT EXISTS idx_user_node_tg_node ON user_node_telegram_alerts(node_id);
+      DELETE FROM telegram_delivery_state
+      WHERE alert_key IN ('ip_conflict', 'printer', 'disk:health', 'temp:hdd')
+         OR alert_key LIKE 'ip_conflict:%'
+         OR alert_key LIKE 'printer:%'
+         OR alert_key LIKE 'disk:smart:%'
+         OR alert_key LIKE 'disk:reallocated:%';
+    `);
+  }
+
+  private migrateV8ToV9(db: Database): void {
+    db.exec(USERS_SCHEMA_SQL);
+    db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_auth_sessions_username_lower ON auth_sessions(LOWER(username));'
+    );
+    db.prepare("DELETE FROM auth_sessions WHERE role = 'viewer'").run();
+  }
+
+  private migrateV6ToV7(db: Database): void {
+    const loaded = this.readUiThresholdsMeta(db, 'v6->v7');
+    if (!loaded) return;
+    const { cfg, globalObj } = loaded;
     if (globalObj.printer_supply !== undefined) return;
-    const nextCfg = {
+    this.writeUiThresholdsMeta(db, {
       ...cfg,
       global: {
         ...globalObj,
         printer_supply: DEFAULT_THRESHOLDS.global.printer_supply
       }
-    };
-    db.prepare(
-      `INSERT INTO meta (key, value) VALUES ('ui_thresholds_v1', ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    ).run(JSON.stringify(nextCfg));
+    });
   }
 
   private sanitizeTempC(raw: number | null | undefined): number | null {
@@ -623,6 +793,30 @@ export class MetricsDB {
     }
   }
 
+  private writeSystemSample(
+    kind: 'router' | 'device',
+    ts: number,
+    device: string | null,
+    cpuPct: number | null,
+    memUsedPct: number | null,
+    uptimeSec: number | null,
+    tempC: number | null
+  ): void {
+    const db = this.requireConn();
+    const safeTemp = this.sanitizeTempC(tempC);
+    if (kind === 'router') {
+      this.stmtWriteRouter ??= db.prepare(
+        'INSERT OR REPLACE INTO router_samples (ts, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?)'
+      );
+      this.stmtWriteRouter.run(ts, cpuPct, memUsedPct, uptimeSec, safeTemp);
+      return;
+    }
+    this.stmtWriteDevice ??= db.prepare(
+      'INSERT OR REPLACE INTO device_samples (ts, device, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    this.stmtWriteDevice.run(ts, device, cpuPct, memUsedPct, uptimeSec, safeTemp);
+  }
+
   public writeRouterSample(
     ts: number,
     cpuPct: number | null,
@@ -630,11 +824,7 @@ export class MetricsDB {
     uptimeSec: number | null,
     tempC: number | null = null
   ): void {
-    const db = this.requireConn();
-    this.stmtWriteRouter ??= db.prepare(
-      'INSERT OR REPLACE INTO router_samples (ts, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?)'
-    );
-    this.stmtWriteRouter.run(ts, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
+    this.writeSystemSample('router', ts, null, cpuPct, memUsedPct, uptimeSec, tempC);
   }
 
   public writeInterfaceSamples(rows: readonly InterfaceSampleRow[]): void {
@@ -645,16 +835,11 @@ export class MetricsDB {
          (ts, device, if_name, status, speed_mbps, rx_mbps, tx_mbps)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    runInImmediateTx(db, () => {
       for (const r of rows) {
-        this.stmtWriteIf.run(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
+        this.stmtWriteIf?.run(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
       }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 
   public writeDeviceSample(
@@ -665,11 +850,7 @@ export class MetricsDB {
     uptimeSec: number | null,
     tempC: number | null = null
   ): void {
-    const db = this.requireConn();
-    this.stmtWriteDevice ??= db.prepare(
-      'INSERT OR REPLACE INTO device_samples (ts, device, cpu_pct, mem_used_pct, uptime_sec, temp_c) VALUES (?, ?, ?, ?, ?, ?)'
-    );
-    this.stmtWriteDevice.run(ts, device, cpuPct, memUsedPct, uptimeSec, this.sanitizeTempC(tempC));
+    this.writeSystemSample('device', ts, device, cpuPct, memUsedPct, uptimeSec, tempC);
   }
 
   public writePrinterSamples(rows: readonly PrinterSampleRow[]): void {
@@ -680,10 +861,9 @@ export class MetricsDB {
          (device, ts, hr_status, total_pages, color_pages, bw_pages, scan_count, supplies_json, error_flags_json, alert_count)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    runInImmediateTx(db, () => {
       for (const r of rows) {
-        this.stmtWritePrinter.run(
+        this.stmtWritePrinter?.run(
           r.device,
           r.ts,
           r.hr_status,
@@ -696,11 +876,7 @@ export class MetricsDB {
           r.alert_count
         );
       }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 
   private computeCutoffHours(
@@ -870,12 +1046,30 @@ export class MetricsDB {
     return Number(res.changes);
   }
 
+  public getCameraHistory(): Map<string, CameraHistoryEntry> {
+    const db = this.requireConn();
+    const out = new Map<string, CameraHistoryEntry>();
+    const rows = db
+      .prepare('SELECT camera_id, name, ever_online, last_online_ts FROM nvr_camera_state')
+      .all() as Array<Record<string, unknown>>;
+    for (const r of rows) {
+      if (typeof r.camera_id !== 'string' || r.camera_id.trim().length === 0) {
+        throw new Error('nvr_camera_state row is missing camera_id');
+      }
+      out.set(r.camera_id, {
+        name: strOrNull(r.name),
+        ever_online: Boolean(r.ever_online),
+        last_online_ts: numOrNull(r.last_online_ts)
+      });
+    }
+    return out;
+  }
+
   public updateAndGetCameraHistory(
     ts: number,
     cameras: readonly CameraStateInput[]
   ): Map<string, CameraHistoryEntry> {
-    const out = new Map<string, CameraHistoryEntry>();
-    if (!cameras.length) return out;
+    if (!cameras.length) return this.getCameraHistory();
     const db = this.requireConn();
     const upsert = db.prepare(
       `INSERT INTO nvr_camera_state (camera_id, name, ever_online, last_online_ts)
@@ -896,21 +1090,7 @@ export class MetricsDB {
       db.exec('ROLLBACK');
       throw err;
     }
-    const rows = db
-      .prepare('SELECT camera_id, name, ever_online, last_online_ts FROM nvr_camera_state')
-      .all() as Array<Record<string, unknown>>;
-    for (const r of rows) {
-      if (typeof r.camera_id !== 'string' || r.camera_id.trim().length === 0) {
-        throw new Error('nvr_camera_state row is missing camera_id');
-      }
-      const id = r.camera_id;
-      out.set(id, {
-        name: strOrNull(r.name),
-        ever_online: Boolean(r.ever_online),
-        last_online_ts: numOrNull(r.last_online_ts)
-      });
-    }
-    return out;
+    return this.getCameraHistory();
   }
 
   public getHistory(
@@ -921,14 +1101,6 @@ export class MetricsDB {
     nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbHistoryPayload {
     return queryHistory(this.requireConn(), hours, wanIfaces, routerDevice, switchDevice, nowSec);
-  }
-
-  public getSwitchPortHistoryAll(
-    hours: number,
-    deviceIds: readonly string[],
-    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
-  ): Map<string, Map<string, HistorySamplePort[]>> {
-    return querySwitchPortHistoryAll(this.requireConn(), hours, deviceIds, nowSec);
   }
 
   private findNodeOverride(nodeId: string): DbNodeOverride | undefined {
@@ -1003,31 +1175,38 @@ export class MetricsDB {
     return this.getNodeOverride(validId);
   }
 
+  private upsertNullableNodeOverride(
+    nodeId: string,
+    allNull: boolean,
+    sql: string,
+    values: readonly SQLInputValue[]
+  ): DbNodeOverride | null {
+    const validId = assertValidNodeId(nodeId);
+    const db = this.requireConn();
+    if (!canWriteNullableOverride(db, validId, allNull)) return null;
+    db.prepare(sql).run(validId, ...values);
+    return this.getNodeOverride(validId);
+  }
+
   public setNodeHypervisor(
     nodeId: string,
     hypervisorName: string | null,
     notes: string | null,
     updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbNodeOverride | null {
-    const validId = assertValidNodeId(nodeId);
     const normHv = normalizeNodeAlias(hypervisorName);
     const normNotes = normalizeNodeAlias(notes);
-    const db = this.requireConn();
-    if (normHv === null && normNotes === null) {
-      const existing = db.prepare('SELECT 1 FROM node_overrides WHERE node_id = ?').get(validId) as
-        | Record<string, unknown>
-        | undefined;
-      if (!existing) return null;
-    }
-    db.prepare(
+    return this.upsertNullableNodeOverride(
+      nodeId,
+      normHv === null && normNotes === null,
       `INSERT INTO node_overrides (node_id, hypervisor_name, notes, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(node_id) DO UPDATE SET
          hypervisor_name = excluded.hypervisor_name,
          notes = excluded.notes,
-         updated_at = excluded.updated_at`
-    ).run(validId, normHv, normNotes, updatedAt);
-    return this.getNodeOverride(validId);
+         updated_at = excluded.updated_at`,
+      [normHv, normNotes, updatedAt]
+    );
   }
 
   public setNodeAlias(
@@ -1035,23 +1214,17 @@ export class MetricsDB {
     alias: string | null,
     updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbNodeOverride | null {
-    const validId = assertValidNodeId(nodeId);
     const normalized = normalizeNodeAlias(alias);
-    const db = this.requireConn();
-    if (normalized === null) {
-      const existing = db.prepare('SELECT 1 FROM node_overrides WHERE node_id = ?').get(validId) as
-        | Record<string, unknown>
-        | undefined;
-      if (!existing) return null;
-    }
-    db.prepare(
+    return this.upsertNullableNodeOverride(
+      nodeId,
+      normalized === null,
       `INSERT INTO node_overrides (node_id, display_name, updated_at)
        VALUES (?, ?, ?)
        ON CONFLICT(node_id) DO UPDATE SET
          display_name = excluded.display_name,
-         updated_at = excluded.updated_at`
-    ).run(validId, normalized, updatedAt);
-    return this.getNodeOverride(validId);
+         updated_at = excluded.updated_at`,
+      [normalized, updatedAt]
+    );
   }
 
   public setNodeState(
@@ -1171,12 +1344,7 @@ export class MetricsDB {
     );
     for (const [targetId, rows] of this.groupLegacyEndpointRows(allOff)) {
       if (!rows.some((r) => asText(r.node_id) !== targetId)) continue;
-      const sorted = [...rows].sort((a, b) => {
-        const la = Number(a.last_online_ts ?? 0);
-        const lb = Number(b.last_online_ts ?? 0);
-        if (lb !== la) return lb - la;
-        return legacyPrefixRank(asText(a.node_id)) - legacyPrefixRank(asText(b.node_id));
-      });
+      const sorted = [...rows].sort((a, b) => compareLegacyRowRecency(a, b, 'last_online_ts'));
       const winner = sorted[0];
       if (!winner) continue;
       const maxLastOnline = Math.max(...rows.map((r) => Number(r.last_online_ts ?? 0)));
@@ -1265,10 +1433,24 @@ export class MetricsDB {
     }));
   }
 
-  public upsertPortAnchors(rows: readonly DbPortAnchor[]): void {
+  private upsertRowsInTx<T>(
+    rows: readonly T[],
+    sql: string,
+    mapArgs: (row: T) => readonly SQLInputValue[]
+  ): void {
     if (rows.length === 0) return;
     const db = this.requireConn();
-    const stmt = db.prepare(
+    const stmt = db.prepare(sql);
+    runInImmediateTx(db, () => {
+      for (const r of rows) {
+        stmt.run(...mapArgs(r));
+      }
+    });
+  }
+
+  public upsertPortAnchors(rows: readonly DbPortAnchor[]): void {
+    this.upsertRowsInTx(
+      rows,
       `INSERT INTO port_anchors (mac, switch_id, if_index, port_label, last_fdb_ts, last_speed_mbps, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(mac) DO UPDATE SET
@@ -1277,26 +1459,17 @@ export class MetricsDB {
          port_label = excluded.port_label,
          last_fdb_ts = excluded.last_fdb_ts,
          last_speed_mbps = excluded.last_speed_mbps,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at`,
+      (r) => [
+        r.mac,
+        r.switch_id,
+        r.if_index,
+        r.port_label,
+        r.last_fdb_ts,
+        r.last_speed_mbps,
+        r.updated_at
+      ]
     );
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const r of rows) {
-        stmt.run(
-          r.mac,
-          r.switch_id,
-          r.if_index,
-          r.port_label,
-          r.last_fdb_ts,
-          r.last_speed_mbps,
-          r.updated_at
-        );
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
   }
 
   public deletePortAnchor(mac: string): boolean {
@@ -1361,27 +1534,17 @@ export class MetricsDB {
   }
 
   public upsertNodeIdentities(rows: readonly DbNodeIdentity[]): void {
-    if (rows.length === 0) return;
-    const db = this.requireConn();
-    const stmt = db.prepare(
+    this.upsertRowsInTx(
+      rows,
       `INSERT INTO node_identities (id_type, id_value, node_id, source, updated_at)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(id_type, id_value) DO UPDATE SET
          node_id = excluded.node_id,
          source = excluded.source,
          updated_at = excluded.updated_at
-       WHERE node_identities.source = 'auto' OR excluded.source = 'manual'`
+       WHERE node_identities.source = 'auto' OR excluded.source = 'manual'`,
+      (r) => [r.id_type, r.id_value, r.node_id, r.source, r.updated_at]
     );
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const r of rows) {
-        stmt.run(r.id_type, r.id_value, r.node_id, r.source, r.updated_at);
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
   }
 
   public deleteNodeIdentity(idType: IdentityType, idValue: string): boolean {
@@ -1449,6 +1612,7 @@ export class MetricsDB {
         db.prepare('DELETE FROM node_overrides WHERE node_id = ?').run(secondaryId);
       }
 
+      mergeTelegramNodeIdentityInTx(db, secondaryId, validTargetId);
       db.prepare('DELETE FROM offline_nodes WHERE node_id = ?').run(secondaryId);
       db.exec('COMMIT');
     } catch (err) {

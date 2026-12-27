@@ -1,7 +1,9 @@
 /**
  * SVG node card, gauge bar, alert badge, and host-expand pill rendering helpers.
  */
+import { resolveDeviceKind } from '../shared/deviceKindResolver.ts';
 import { fmtUptime } from '../shared/format.ts';
+import { type AlertLevel, getNodeAlerts, type NodeAlert } from '../shared/nodeAlerts.ts';
 import {
   DEFAULT_THRESHOLDS,
   resolveThresholdsForKind,
@@ -23,7 +25,6 @@ import {
   FA_DEVICE_ICONS,
   FA_UI_ICONS,
   iconStripeWidth,
-  resolveDeviceKind,
   stripeGlyphColor
 } from './deviceIcons.ts';
 import {
@@ -38,7 +39,6 @@ import {
 import type { NodePosition } from './layout.ts';
 import { ANCHOR_TAB_PROTRUSION_PX, hasBottomAnchorTab } from './layoutHostState.ts';
 import { COLOR_CRIT, COLOR_WARN } from './metricThresholds.ts';
-import { type AlertLevel, getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
 import { nodeColor } from './nodeColors.ts';
 import { nodeSize } from './nodeGeometry.ts';
 import {
@@ -145,9 +145,11 @@ function formatPrinterCardSubtitle(
 ): string | null {
   if (!('printer' in node) || !node.printer) return null;
   const p = node.printer;
+  const isPrinterAlert = (a: NodeAlert): boolean =>
+    a.category === 'printer_supply' || a.category === 'printer_fault';
   const topAlert =
-    alerts?.find((a) => a.category === 'printer' && a.level === 'crit') ??
-    alerts?.find((a) => a.category === 'printer');
+    alerts?.find((a) => isPrinterAlert(a) && a.level === 'crit') ??
+    alerts?.find((a) => isPrinterAlert(a));
   const rawLabel = topAlert ? topAlert.label : formatPrinterHrStatus(p.hr_status);
   const label =
     rawLabel.length > MAX_VM_CARD_LINE_LEN
@@ -574,36 +576,58 @@ function renderGhostBadge(
   });
 }
 
-function renderScanningBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
+function renderStateIconBadge(
+  g: SVGGElement,
+  w: number,
+  h: number,
+  stripeW: number,
+  className: string,
+  title: string,
+  stroke: string,
+  iconKey: keyof typeof FA_ALERT_ICONS,
+  iconFill: string
+): void {
   renderCornerIconBadge({
     g,
     w,
     h,
     stripeW,
-    className: 'sb-scanning-badge',
-    title: 'Escaneando puertos y dispositivos…',
+    className,
+    title,
     fill: '#18181b',
-    stroke: '#f59e0b',
+    stroke,
     strokeWidth: BADGE_STROKE_W,
-    iconKey: 'stale',
-    iconFill: '#fbbf24'
+    iconKey,
+    iconFill
   });
 }
 
-function renderArpDisabledBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
-  renderCornerIconBadge({
+function renderScanningBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
+  renderStateIconBadge(
     g,
     w,
     h,
     stripeW,
-    className: 'sb-arp-disabled-badge',
-    title: 'ARP deshabilitado en router (sin internet)',
-    fill: '#18181b',
-    stroke: '#94a3b8',
-    strokeWidth: BADGE_STROKE_W,
-    iconKey: 'disabled',
-    iconFill: '#cbd5e1'
-  });
+    'sb-scanning-badge',
+    'Escaneando puertos y dispositivos…',
+    '#f59e0b',
+    'stale',
+    '#fbbf24'
+  );
+}
+
+function renderArpDisabledBadge(g: SVGGElement, w: number, h: number, stripeW: number): void {
+  renderStateIconBadge(
+    g,
+    w,
+    h,
+    stripeW,
+    'sb-arp-disabled-badge',
+    'ARP deshabilitado en router (sin internet)',
+    '#94a3b8',
+    'disabled',
+    '#cbd5e1'
+  );
 }
 
 const MULTI_IP_CHIP_RX = 4;

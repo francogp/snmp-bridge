@@ -30,7 +30,9 @@ import {
 } from './historyExecutor.ts';
 import { BridgeState, NodeMutationError, WolMutationError } from './poller.ts';
 import { SnmpClient } from './snmpClient.ts';
+import { handleTelegramRoute } from './telegramRoutes.ts';
 import { TplinkClient } from './tplinkClient.ts';
+import { handleUserRoute } from './userRoutes.ts';
 
 const gzipAsync = promisify(gzip);
 
@@ -663,6 +665,26 @@ async function handleTopologyRequest(
   if (resolved?.shouldRenewCookie) {
     res.setHeader('Set-Cookie', auth.buildSessionCookie(resolved.rawToken, req));
   }
+  const jsonRouteCtx = {
+    sendJson,
+    readRawJsonBody: async (r: IncomingMessage) => {
+      try {
+        return { status: HTTP_OK, body: await readRawJsonBody(r) };
+      } catch {
+        return { status: HTTP_BAD_REQUEST, body: null };
+      }
+    },
+    passesJsonCsrfGates
+  };
+  const resolvedUser = resolved
+    ? { username: resolved.session.username, role: resolved.session.role }
+    : null;
+  if (await handleTelegramRoute(req, res, pathname, method, state, resolvedUser, jsonRouteCtx)) {
+    return;
+  }
+  if (await handleUserRoute(req, res, pathname, method, state, auth, resolvedUser, jsonRouteCtx)) {
+    return;
+  }
   const isMutating = method === 'POST' || method === 'PUT' || method === 'DELETE';
   if (isMutating && role !== 'admin') {
     sendJson(res, HTTP_FORBIDDEN, { detail: 'Admin role required' });
@@ -1040,6 +1062,10 @@ export function createAppServer(
   deps?: AppServerDeps
 ): Server {
   const auth = deps?.auth ?? new AuthService(settings, state.db);
+  state.setAuthAccountHooks(
+    () => auth.listActiveAccountContacts(),
+    (usernameLower, chatId) => auth.isDeliveryAuthorized(usernameLower, chatId)
+  );
   const historyExecutor = deps?.historyExecutor ?? createInlineHistoryExecutor(state.db);
   return createServer((req, res) => {
     void dispatchRequest(req, res, settings, state, auth, historyExecutor).catch((err: unknown) => {
@@ -1060,6 +1086,10 @@ export async function startServer(): Promise<void> {
 
   db.open();
   const auth = new AuthService(settings, db);
+  state.setAuthAccountHooks(
+    () => auth.listActiveAccountContacts(),
+    (usernameLower, chatId) => auth.isDeliveryAuthorized(usernameLower, chatId)
+  );
   const historyExecutor = new WorkerHistoryExecutor(settings.dbPath);
   snmp.setup();
   state.start();
@@ -1070,6 +1100,7 @@ export async function startServer(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     state.stop();
+    await state.waitForTelegramStop();
     await state.waitForPendingCleanup();
     await state.waitForPrinterPoll();
     await historyExecutor.close();

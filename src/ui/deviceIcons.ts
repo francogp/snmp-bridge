@@ -2,40 +2,17 @@
  * Font Awesome Free Solid v6 inline SVG icon catalog (CC BY 4.0 — https://fontawesome.com/license/free).
  * All icons are constructed via `svgEl()` DOM builders (zero `innerHTML`).
  */
-import { type DeviceKind, isDeviceKind } from '../shared/deviceKinds.ts';
+import { type AlertIconKey, ALERT_ICON_KEYS } from '../shared/deviceKindResolver.ts';
+import type { DeviceKind } from '../shared/deviceKinds.ts';
 import type { TopologyNode } from '../shared/types.ts';
 import { svgEl, type SvgAttrKey } from './svgDom.ts';
+
+export { ALERT_ICON_KEYS, type AlertIconKey };
 
 export interface FaIconDef {
   readonly viewBox: string;
   readonly path: string;
 }
-
-export const ALERT_ICON_KEYS = [
-  'offline',
-  'temp',
-  'hddTemp',
-  'disk',
-  'hddHealth',
-  'cpu',
-  'mem',
-  'fan',
-  'fanStopped',
-  'camera',
-  'wifi',
-  'crit',
-  'warn',
-  'heat',
-  'stale',
-  'pin',
-  'disabled',
-  'shield',
-  'intruder',
-  'ipConflict',
-  'printerSupply'
-] as const;
-
-export type AlertIconKey = (typeof ALERT_ICON_KEYS)[number];
 
 export const FA_DEVICE_ICONS: Readonly<Record<DeviceKind, FaIconDef>> = {
   // fa-network-wired (640x512)
@@ -309,6 +286,16 @@ export const FA_UI_ICONS = {
   anchor: {
     viewBox: '0 0 576 512',
     path: 'M320 96a32 32 0 1 1 -64 0 32 32 0 1 1 64 0zm21.1 80C367 158.8 384 129.4 384 96c0-53-43-96-96-96s-96 43-96 96c0 33.4 17 62.8 42.9 80H224c-17.7 0-32 14.3-32 32s14.3 32 32 32h32V448H208c-53 0-96-43-96-96v-6.1l7 7c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9L97 263c-9.4-9.4-24.6-9.4-33.9 0L7 319c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l7-7V352c0 88.4 71.6 160 160 160h80 80c88.4 0 160-71.6 160-160v-6.1l7 7c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-56-56c-9.4-9.4-24.6-9.4-33.9 0l-56 56c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l7-7V352c0 53-43 96-96 96H320V240h32c17.7 0 32-14.3 32-32s-14.3-32-32-32H341.1z'
+  },
+  // fa-paper-plane (512x512)
+  paperPlane: {
+    viewBox: '0 0 512 512',
+    path: 'M498.1 5.6c10.1 7 15.4 19.1 13.5 31.2l-64 416c-1.5 9.7-7.4 18.2-16 23s-18.9 5.4-28 1.6L284 427.7l-68.5 74.1c-8.9 9.7-22.9 12.9-35.2 8.1S160 493.2 160 480v-83.6c0-4 1.5-7.8 4.2-10.8L331.8 202.8c5.8-6.3 5.6-16-.4-22s-15.7-6.4-22-.7L106 360.8 17.7 316.6C7.1 311.3 .3 300.7 0 288.9s5.9-22.8 16.1-28.7l448-256c10.7-6.1 23.9-5.5 34 1.4z'
+  },
+  // fa-circle-info (512x512)
+  circleInfo: {
+    viewBox: '0 0 512 512',
+    path: 'M256 512A256 256 0 1 0 256 0a256 256 0 1 0 0 512zM216 336l24 0 0-64-24 0c-13.3 0-24-10.7-24-24s10.7-24 24-24l48 0c13.3 0 24 10.7 24 24l0 88 8 0c13.3 0 24 10.7 24 24s-10.7 24-24 24l-80 0c-13.3 0-24-10.7-24-24s10.7-24 24-24zm40-208a32 32 0 1 1 0 64 32 32 0 1 1 0-64z'
   }
 } as const satisfies Readonly<
   Record<
@@ -321,7 +308,9 @@ export const FA_UI_ICONS = {
     | 'chevronLeft'
     | 'chevronRight'
     | 'gear'
-    | 'anchor',
+    | 'anchor'
+    | 'paperPlane'
+    | 'circleInfo',
     FaIconDef
   >
 >;
@@ -371,141 +360,4 @@ const LIGHT_STRIPE_COLORS: ReadonlySet<string> = new Set<string>(LIGHT_STRIPE_HE
 /** WCAG 2.2 AA (>= 3:1) foreground glyph color for solid left-stripe backgrounds. */
 export function stripeGlyphColor(hexBg: string): '#18181b' | '#ffffff' {
   return LIGHT_STRIPE_COLORS.has(hexBg.trim().toLowerCase()) ? '#18181b' : '#ffffff';
-}
-
-const PRINTER_VENDORS = [
-  'epson',
-  'brother',
-  'lexmark',
-  'kyocera',
-  'zebra',
-  'canon',
-  'ricoh',
-  'xerox',
-  'konica'
-] as const;
-const VM_VENDORS = ['vmware', 'proxmox', 'qemu', 'kvm', 'xen', 'hyper-v'] as const;
-const NAS_VENDORS = [
-  'qnap',
-  'synology',
-  'asustor',
-  'buffalo',
-  'drobo',
-  'wd my cloud',
-  'western digital'
-] as const;
-const SERVER_VENDORS = ['supermicro', 'hewlett packard enterprise', 'hpe'] as const;
-const IOT_VENDORS = ['espressif', 'tuya', 'sonoff', 'shelly', 'tasmota', 'aqara'] as const;
-const UPS_VENDORS = ['apc', 'american power conversion', 'eaton', 'cyberpower'] as const;
-const AP_VENDORS = [
-  'tp-link',
-  'tplink',
-  'ubiquiti',
-  'unifi',
-  'aruba',
-  'meraki',
-  'ruckus',
-  'mercusys',
-  'tenda',
-  'cambium'
-] as const;
-
-const PRINTER_TEXT = ['imp-', 'print', 'laserjet', 'mfp'] as const;
-const VM_TEXT = ['vm-', 'esxi', 'proxmox', 'docker'] as const;
-const NAS_TEXT = ['nas', 'truenas', 'qnap', 'synology', 'diskstation', 'ts-x53'] as const;
-const SERVER_TEXT = ['srv', 'server', 'linux', 'ubuntu', 'debian', 'poweredge'] as const;
-const LAPTOP_TEXT = ['nb-', 'note', 'laptop', 'macbook', 'thinkpad'] as const;
-const TABLET_TEXT = ['ipad', 'tablet', 'tab-', 'galaxy-tab', 'kindle'] as const;
-const TV_TEXT = [
-  'android-tv',
-  'smart-tv',
-  'tv-',
-  'chromecast',
-  'firetv',
-  'roku',
-  'shield'
-] as const;
-const AC_TEXT = ['aire', 'ac-', 'clima', 'split', 'midea', 'gree', 'bgh', 'daikin'] as const;
-const LIGHT_TEXT = ['luz', 'lamp', 'yeelight', 'hue', 'bulb', 'foco', 'led-'] as const;
-const PLUG_TEXT = ['enchufe', 'plug', 'shelly', 'sonoff', 'relay', 'rele', 'switch-iot'] as const;
-const SPEAKER_TEXT = ['echo', 'alexa', 'google-home', 'homepod', 'sonos', 'nest-mini'] as const;
-const GAMEPAD_TEXT = ['ps4', 'ps5', 'xbox', 'nintendo', 'steamdeck', 'consola'] as const;
-const IOT_TEXT = ['esp32', 'esp8266', 'tuya', 'tasmota', 'sensor', 'zigbee', 'iot'] as const;
-const UPS_TEXT = ['ups', 'sai-', 'battery'] as const;
-const AP_TEXT = ['wifi-', 'ap-', 'unifi', 'deco', 'omada', 'mesh'] as const;
-const PHONE_TEXT = [
-  'iphone',
-  'android',
-  'galaxy',
-  'pixel',
-  'xiaomi',
-  'redmi',
-  'motorola',
-  'oneplus'
-] as const;
-
-function includesAny(haystack: string, needles: readonly string[]): boolean {
-  return needles.some((token) => haystack.includes(token));
-}
-
-function matchKindFromText(text: string): DeviceKind | null {
-  if (!text) return null;
-  if (includesAny(text, PRINTER_TEXT)) return 'printer';
-  if (includesAny(text, VM_TEXT)) return 'vm';
-  if (includesAny(text, UPS_TEXT)) return 'ups';
-  if (includesAny(text, AC_TEXT)) return 'ac';
-  if (includesAny(text, LIGHT_TEXT)) return 'light';
-  if (includesAny(text, PLUG_TEXT)) return 'plug';
-  if (includesAny(text, SPEAKER_TEXT)) return 'speaker';
-  if (includesAny(text, GAMEPAD_TEXT)) return 'gamepad';
-  if (includesAny(text, TV_TEXT)) return 'tv';
-  if (includesAny(text, TABLET_TEXT)) return 'tablet';
-  if (includesAny(text, IOT_TEXT)) return 'iot';
-  if (includesAny(text, AP_TEXT)) return 'ap';
-  if (includesAny(text, NAS_TEXT)) return 'nas';
-  if (includesAny(text, SERVER_TEXT)) return 'server';
-  if (includesAny(text, LAPTOP_TEXT)) return 'laptop';
-  if (includesAny(text, PHONE_TEXT)) return 'phone';
-  return null;
-}
-
-const PROTOCOL_TYPE_KIND: Partial<Record<TopologyNode['type'], DeviceKind>> = {
-  router: 'router',
-  switch: 'switch',
-  nvr: 'nvr',
-  camera: 'camera',
-  ap: 'ap',
-  wan: 'wan',
-  hub: 'hub'
-};
-
-export function resolveDeviceKind(node: TopologyNode): DeviceKind {
-  if (node.icon_kind && isDeviceKind(node.icon_kind)) {
-    return node.icon_kind;
-  }
-  const byType = PROTOCOL_TYPE_KIND[node.type];
-  if (byType) return byType;
-  if ('printer' in node && node.printer) return 'printer';
-
-  const vendor = (node.vendor ?? '').toLowerCase();
-  if (vendor) {
-    if (includesAny(vendor, PRINTER_VENDORS)) return 'printer';
-    if (includesAny(vendor, VM_VENDORS)) return 'vm';
-    if (includesAny(vendor, NAS_VENDORS)) return 'nas';
-    if (includesAny(vendor, SERVER_VENDORS)) return 'server';
-    if (includesAny(vendor, UPS_VENDORS)) return 'ups';
-    if (includesAny(vendor, IOT_VENDORS)) return 'iot';
-    if (includesAny(vendor, AP_VENDORS)) return 'ap';
-  }
-
-  const byName = matchKindFromText((node.name ?? '').toLowerCase());
-  if (byName) return byName;
-  const sysDescr =
-    'sys_descr' in node && typeof node.sys_descr === 'string' ? node.sys_descr.toLowerCase() : '';
-  const byDescr = matchKindFromText(sysDescr);
-  if (byDescr) return byDescr;
-
-  if (node.type === 'wifi_client') return 'phone';
-  if (node.type === 'host') return 'pc';
-  return 'generic';
 }

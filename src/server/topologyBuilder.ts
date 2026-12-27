@@ -23,7 +23,13 @@ import {
   type TopologyPayload
 } from '../shared/types.ts';
 import type { Settings } from './config.ts';
-import type { DbNodeIdentity, DbNodeOverride, DbOfflineNode, DbPortAnchor } from './db.ts';
+import type {
+  CameraHistoryEntry,
+  DbNodeIdentity,
+  DbNodeOverride,
+  DbOfflineNode,
+  DbPortAnchor
+} from './db.ts';
 import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import { collapseLaaFdbDuplicates, seedExplicitLinkedMacs } from './mloCorrelation.ts';
 import type { NvrPayload } from './nvrClient.ts';
@@ -52,13 +58,8 @@ import {
 } from './topologyNodes.ts';
 import { applyPrinterEnrichment } from './topologyPrinter.ts';
 import { appendRetainedOfflineNodes } from './topologyRetained.ts';
-import {
-  inferMultiDeviceTree,
-  type ParentTuple,
-  type TreeDeviceInput,
-  WAN_NAME_RE
-} from './topologyTree.ts';
-export { inferMultiDeviceTree, type ParentTuple, type TreeDeviceInput, WAN_NAME_RE };
+import { inferMultiDeviceTree, type TreeDeviceInput, WAN_NAME_RE } from './topologyTree.ts';
+export { inferMultiDeviceTree, type TreeDeviceInput, WAN_NAME_RE };
 
 const ETAG_HEX_LEN = 16;
 const MS_PER_SECOND = 1000;
@@ -71,6 +72,7 @@ export interface TopologyBuildInput {
   readonly oui: OuiResolver;
   readonly nvrData: NvrPayload | null;
   readonly nvrLastErr: string | null;
+  readonly cameraHistory?: ReadonlyMap<string, CameraHistoryEntry>;
   readonly wifiData: {
     readonly aps: readonly MeshAp[];
     readonly clients: readonly MeshClient[];

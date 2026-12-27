@@ -538,6 +538,22 @@ export type TopologyNode =
   | WifiClientNode
   | HostNode;
 
+const VALID_NODE_TYPES: ReadonlySet<string> = new Set<TopologyNode['type']>([
+  'wan',
+  'router',
+  'switch',
+  'hub',
+  'nvr',
+  'ap',
+  'camera',
+  'wifi_client',
+  'host'
+]);
+
+export function isTopologyNodeType(value: string): value is TopologyNode['type'] {
+  return VALID_NODE_TYPES.has(value);
+}
+
 export interface TopologyLink {
   readonly source: string;
   readonly target: string;
@@ -614,17 +630,4 @@ export interface HistoryPayload {
       { readonly label: string; readonly points: readonly PrinterHistoryPoint[] }
     >
   >;
-}
-
-export interface NodeOverride {
-  readonly id: string;
-  readonly custom_name?: string | null;
-  readonly notes?: string | null;
-  readonly updated_at?: number;
-}
-
-export interface HealthPayload {
-  readonly status: 'ok' | 'degraded';
-  readonly db_ok: boolean;
-  readonly collectors: CollectorsMap;
 }

@@ -2,6 +2,7 @@
  * Non-secret runtime topology snapshot serializer/parser for instant warm restarts.
  */
 import { stripIntruder } from '../shared/intruder.ts';
+import { isNullableString } from '../shared/normalize.ts';
 import type { CollectorStatus, TopologyPayload } from '../shared/types.ts';
 import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
@@ -67,10 +68,6 @@ function isSnmpVersion(value: unknown): value is ManagedDevice['version'] {
   return value === '3' || value === '2c';
 }
 
-function isNullableString(value: unknown): value is string | null {
-  return value === null || typeof value === 'string';
-}
-
 function toSerializedDevice(d: ManagedDevice): SerializedDevice {
   return {
     id: d.id,
@@ -125,38 +122,30 @@ function parseDeviceMetrics(raw: unknown): ManagedDevice['metrics'] {
   if (raw.hdd === null || isRecord(raw.hdd)) out.hdd = raw.hdd;
   if (Array.isArray(raw.storage)) out.storage = raw.storage;
   if (isFiniteOrNull(raw.storage_used_pct)) out.storage_used_pct = raw.storage_used_pct;
+  const isPortCountersRecord = (it: unknown): it is Record<string, unknown> =>
+    isRecord(it) &&
+    typeof it.if_index === 'number' &&
+    Number.isFinite(it.if_index) &&
+    isUpDown(it.status) &&
+    typeof it.speed_mbps === 'number' &&
+    Number.isFinite(it.speed_mbps) &&
+    isFiniteOrNull(it.in_octets) &&
+    isFiniteOrNull(it.out_octets) &&
+    isOptionalFiniteOrNull(it.rx_mbps) &&
+    isOptionalFiniteOrNull(it.tx_mbps);
   if (Array.isArray(raw.interfaces)) {
     out.interfaces = raw.interfaces.filter(
       (it): it is NonNullable<NonNullable<ManagedDevice['metrics']>['interfaces']>[number] =>
-        isRecord(it) &&
-        typeof it.if_index === 'number' &&
-        Number.isFinite(it.if_index) &&
-        typeof it.name === 'string' &&
-        isUpDown(it.status) &&
-        typeof it.speed_mbps === 'number' &&
-        Number.isFinite(it.speed_mbps) &&
-        isFiniteOrNull(it.in_octets) &&
-        isFiniteOrNull(it.out_octets) &&
-        isOptionalFiniteOrNull(it.rx_mbps) &&
-        isOptionalFiniteOrNull(it.tx_mbps)
+        isPortCountersRecord(it) && typeof it.name === 'string'
     );
   }
   if (Array.isArray(raw.ports)) {
     out.ports = raw.ports.filter(
       (p): p is NonNullable<NonNullable<ManagedDevice['metrics']>['ports']>[number] =>
-        isRecord(p) &&
-        typeof p.if_index === 'number' &&
-        Number.isFinite(p.if_index) &&
+        isPortCountersRecord(p) &&
         typeof p.port === 'string' &&
         typeof p.label === 'string' &&
-        typeof p.display === 'string' &&
-        isUpDown(p.status) &&
-        typeof p.speed_mbps === 'number' &&
-        Number.isFinite(p.speed_mbps) &&
-        isFiniteOrNull(p.in_octets) &&
-        isFiniteOrNull(p.out_octets) &&
-        isOptionalFiniteOrNull(p.rx_mbps) &&
-        isOptionalFiniteOrNull(p.tx_mbps)
+        typeof p.display === 'string'
     );
   }
   if (Array.isArray(raw.queues)) {

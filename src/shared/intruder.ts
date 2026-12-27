@@ -24,6 +24,49 @@ function isIntruderEligible(node: TopologyNode): boolean {
   return true;
 }
 
+type RouterTopologyNode = Extract<TopologyNode, { type: 'router' }>;
+
+function enqueueUnvisitedParents(
+  parentIds: readonly string[],
+  visited: Set<string>,
+  target: string[]
+): void {
+  for (const parentId of parentIds) {
+    if (visited.has(parentId)) {
+      continue;
+    }
+    visited.add(parentId);
+    target.push(parentId);
+  }
+}
+
+function collectFrontierRoutersAndNext(
+  frontier: readonly string[],
+  nodeById: ReadonlyMap<string, TopologyNode>,
+  parentsByTarget: ReadonlyMap<string, readonly string[]>,
+  visited: Set<string>
+): {
+  readonly routersAtDepth: RouterTopologyNode[];
+  readonly nextFrontier: string[];
+} {
+  const routersAtDepth: RouterTopologyNode[] = [];
+  const nextFrontier: string[] = [];
+
+  for (const curId of frontier) {
+    const curNode = nodeById.get(curId);
+    if (!curNode) {
+      continue;
+    }
+    if (curNode.type === 'router') {
+      routersAtDepth.push(curNode);
+      continue;
+    }
+    enqueueUnvisitedParents(parentsByTarget.get(curId) ?? [], visited, nextFrontier);
+  }
+
+  return { routersAtDepth, nextFrontier };
+}
+
 /**
  * Finds the nearest ancestor depth containing one or more router nodes.
  * A router always starts from its own parents (never evaluates itself).
@@ -32,32 +75,17 @@ function findNearestAncestorRouters(
   nodeId: string,
   nodeById: ReadonlyMap<string, TopologyNode>,
   parentsByTarget: ReadonlyMap<string, readonly string[]>
-): Extract<TopologyNode, { type: 'router' }>[] {
+): RouterTopologyNode[] {
   const visited = new Set<string>([nodeId]);
-  let frontier: string[] = [...(parentsByTarget.get(nodeId) ?? [])].filter((id) => {
-    if (visited.has(id)) return false;
-    visited.add(id);
-    return true;
-  });
+  let frontier: string[] = [];
+  enqueueUnvisitedParents(parentsByTarget.get(nodeId) ?? [], visited, frontier);
 
   while (frontier.length > 0) {
-    const routersAtDepth: Extract<TopologyNode, { type: 'router' }>[] = [];
-    const nextFrontier: string[] = [];
-    for (const curId of frontier) {
-      const curNode = nodeById.get(curId);
-      if (!curNode) continue;
-      if (curNode.type === 'router') {
-        routersAtDepth.push(curNode);
-        continue;
-      }
-      for (const pId of parentsByTarget.get(curId) ?? []) {
-        if (visited.has(pId)) continue;
-        visited.add(pId);
-        nextFrontier.push(pId);
-      }
+    const step = collectFrontierRoutersAndNext(frontier, nodeById, parentsByTarget, visited);
+    if (step.routersAtDepth.length > 0) {
+      return step.routersAtDepth;
     }
-    if (routersAtDepth.length > 0) return routersAtDepth;
-    frontier = nextFrontier;
+    frontier = step.nextFrontier;
   }
   return [];
 }

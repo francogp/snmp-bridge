@@ -10,12 +10,17 @@ Frontend maintainers managing theme variables, spacing scale, typography, and re
 
 - Comply with Stylelint strict value and selector deduplication rules.
 - Reference design tokens (SCSS variables or CSS custom properties) instead of raw colors or arbitrary spacing values.
+- Use [_controls.scss](_controls.scss) (`.sb-input`, `.sb-select`, `.sb-btn*`, checkboxes/radios, and `@mixin control-surface`) as the single source of truth for all form and button controls instead of redefining ad-hoc input styles.
 
 ## Key Files
 
 - [_animations.scss](_animations.scss) — Shared canvas and alert halo animations (`sb-alert-halo-pulse` via `--sb-halo-duration`, selection aura, intruder hazard scroll, and reduced-motion rules).
+- [_controls.scss](_controls.scss) — Canonical Single Source of Truth for form controls (`.sb-input`, `.sb-select`, `.sb-btn*`, checkboxes/radios, and `@mixin control-surface`).
 - [_login.scss](_login.scss) — Option B split-screen NOC login view styles (responsive `< 768px` and embed single-column collapse).
-- [topology.scss](topology.scss) — Primary stylesheet for topology canvas, detail panel (including printer consumable progress bars `.sb-prn-bar-*`), history view, and tables (`@use 'animations'`, `@use 'login'`).
+- [_telegram.scss](_telegram.scss) — Scoped styles for per-user Telegram opt-in alerts (detail drawer section, settings sub-tabs, and bulk device table).
+- [_tooltips.scss](_tooltips.scss) — Scoped styles for generic accessible `popover="hint"` tooltips/toggletips with CSS Anchor Positioning and `@container anchored()` fallback.
+- [_users.scss](_users.scss) — Scoped styles for the admin-only `Usuarios` tab (create form, protected root row, inline password reset, and 2-step delete confirmation).
+- [topology.scss](topology.scss) — Primary stylesheet for topology canvas, detail panel (including printer consumable progress bars `.sb-prn-bar-*`), history view, and tables (`@use 'animations'`, `@use 'controls'`, `@use 'login'`, `@use 'telegram'`, `@use 'tooltips'`, `@use 'users'`).
 
 ## Work Guidance
 

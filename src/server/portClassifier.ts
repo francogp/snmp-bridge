@@ -123,10 +123,6 @@ export class OuiResolver {
     this.parseTextFn = parseTextFn;
   }
 
-  public get size(): number {
-    return this.table.size;
-  }
-
   public setTable(entries: ReadonlyMap<string, string>, updatedAt: number | null = null): void {
     const next = new Map<string, string>();
     for (const [k, v] of entries) {

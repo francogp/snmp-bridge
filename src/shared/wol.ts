@@ -20,6 +20,9 @@ const SHIFT_THIRD = 8;
 const OCTET_MASK = 0xff;
 const WOL_STANDBY_MAX_SPEED_MBPS = 100;
 
+/** Shared wake/fast-probe timeout covering slow NAS and hypervisor boots (4 min). */
+export const WOL_WAKE_TIMEOUT_MS = 240_000;
+
 const MANAGED_INFRA_ID_PREFIXES = [
   'router',
   'switch',

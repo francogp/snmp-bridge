@@ -2,7 +2,7 @@
  * Inline hypervisor and VM notes editor section for the topology detail panel.
  */
 import type { TopologyNode } from '../shared/types.ts';
-import { hEl } from './svgDom.ts';
+import { createDomEventBinder, hEl } from './svgDom.ts';
 
 export type SaveHypervisorHandler = (
   nodeId: string,
@@ -86,11 +86,13 @@ export function appendHypervisorEditor(
     void handleSave();
   };
 
-  hvInput.addEventListener('input', markDirty);
-  notesInput.addEventListener('input', markDirty);
-  hvInput.addEventListener('keydown', onKey);
-  notesInput.addEventListener('keydown', onKey);
-  saveBtn.addEventListener('click', onSaveClick);
+  const cleanups: Array<() => void> = [];
+  const bind = createDomEventBinder(cleanups);
+  bind(hvInput, 'input', markDirty);
+  bind(notesInput, 'input', markDirty);
+  bind(hvInput, 'keydown', onKey as EventListener);
+  bind(notesInput, 'keydown', onKey as EventListener);
+  bind(saveBtn, 'click', onSaveClick);
 
   row.appendChild(saveBtn);
   wrap.appendChild(heading);
@@ -100,10 +102,6 @@ export function appendHypervisorEditor(
   panel.appendChild(wrap);
 
   return () => {
-    hvInput.removeEventListener('input', markDirty);
-    notesInput.removeEventListener('input', markDirty);
-    hvInput.removeEventListener('keydown', onKey);
-    notesInput.removeEventListener('keydown', onKey);
-    saveBtn.removeEventListener('click', onSaveClick);
+    for (const fn of cleanups) fn();
   };
 }

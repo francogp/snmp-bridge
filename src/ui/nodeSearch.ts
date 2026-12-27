@@ -12,14 +12,14 @@ import type { ViewBox } from './svgCamera.ts';
 
 const DOUBLE = 2;
 
-function normalizeSearchText(text: string): string {
+export function normalizeSearchText(text: string): string {
   return text
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
 }
 
-function buildSearchHaystack(node: TopologyNode, incomingLink?: TopologyLink): string {
+export function buildSearchHaystack(node: TopologyNode, incomingLink?: TopologyLink): string {
   const band = node.type === 'wifi_client' || node.type === 'host' ? node.band : undefined;
   const parts: Array<string | null | undefined> = [
     node.id,

@@ -12,9 +12,12 @@ import {
 } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 
-import type { AuthRole, AuthSessionPayload } from '../shared/auth.ts';
+import { type AuthRole, type AuthSessionPayload, MAX_AUTH_PASSWORD_LEN } from '../shared/auth.ts';
+import { normalizeTelegramChatId } from '../shared/telegram.ts';
 import { type AuthCookieSecureMode, type Settings, stripIpv4Mapped } from './config.ts';
 import type { MetricsDB } from './db.ts';
+import { setLruEntry } from './lruMap.ts';
+import { getManagedUser, listManagedUsers } from './usersDb.ts';
 
 const SESSION_COOKIE_NAME = 'sb_session';
 const SCRYPT_N = 16_384;
@@ -37,6 +40,11 @@ interface AccountEntry {
   readonly salt: Buffer;
   readonly hash: Buffer;
   readonly credFingerprint: string;
+}
+
+export interface ActiveAccountContact {
+  readonly role: AuthRole;
+  readonly assignedChatId: string | null;
 }
 
 export interface ActiveSession {
@@ -82,6 +90,14 @@ function scryptAsync(password: string, salt: Buffer): Promise<Buffer> {
   });
 }
 
+export async function hashPasswordAsync(
+  password: string
+): Promise<{ readonly saltHex: string; readonly hashHex: string }> {
+  const salt = randomBytes(SALT_BYTES);
+  const hash = await scryptAsync(password, salt);
+  return { saltHex: salt.toString('hex'), hashHex: hash.toString('hex') };
+}
+
 function computeCredFingerprint(
   secret: string,
   role: AuthRole,
@@ -90,6 +106,21 @@ function computeCredFingerprint(
 ): string {
   return createHmac('sha256', secret)
     .update(`${role}\u0000${username.toLowerCase()}\u0000${password}`, 'utf8')
+    .digest('hex');
+}
+
+function computeManagedFingerprint(
+  secret: string,
+  role: AuthRole,
+  usernameLower: string,
+  passwordHashHex: string,
+  active: boolean
+): string {
+  return createHmac('sha256', secret)
+    .update(
+      `${role}\u0000${usernameLower}\u0000${passwordHashHex}\u0000${active ? '1' : '0'}`,
+      'utf8'
+    )
     .digest('hex');
 }
 
@@ -115,11 +146,11 @@ function firstForwardedProto(req: IncomingMessage): string {
 
 export class AuthService {
   private readonly db: MetricsDB;
+  private readonly sessionSecret: string;
   private readonly sessionTtlSec: number;
   private readonly cookieSecureMode: AuthCookieSecureMode;
   public readonly publicViewerEnabled: boolean;
-  private readonly accountsByLower = new Map<string, AccountEntry>();
-  private readonly fingerprintByRole = new Map<AuthRole, string>();
+  private readonly superAdmin: AccountEntry;
   private readonly dummySalt: Buffer;
   private readonly dummyHash: Buffer;
   private readonly sessionCache = new Map<string, CachedAuthSession>();
@@ -131,24 +162,16 @@ export class AuthService {
     nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
   ) {
     this.db = db;
+    this.sessionSecret = settings.authSessionSecret;
     this.sessionTtlSec = settings.authSessionTtlSec;
     this.cookieSecureMode = settings.authCookieSecure;
     this.publicViewerEnabled = settings.authPublicViewer;
 
-    this.registerAccount(
+    this.superAdmin = this.buildSuperAdminEntry(
       settings.authSessionSecret,
-      'admin',
       settings.authAdminUser,
       settings.authAdminPass
     );
-    if (settings.authViewerUser !== null && settings.authViewerPass !== null) {
-      this.registerAccount(
-        settings.authSessionSecret,
-        'viewer',
-        settings.authViewerUser,
-        settings.authViewerPass
-      );
-    }
 
     this.dummySalt = randomBytes(SALT_BYTES);
     this.dummyHash = scryptSync(randomBytes(SALT_BYTES), this.dummySalt, SCRYPT_KEYLEN, {
@@ -160,29 +183,67 @@ export class AuthService {
     this.db.pruneExpiredAuthSessions(nowSec);
   }
 
-  private registerAccount(
-    secret: string,
-    role: AuthRole,
-    username: string,
-    password: string
-  ): void {
+  private buildSuperAdminEntry(secret: string, username: string, password: string): AccountEntry {
     const salt = randomBytes(SALT_BYTES);
     const hash = scryptSync(password, salt, SCRYPT_KEYLEN, {
       N: SCRYPT_N,
       r: SCRYPT_R,
       p: SCRYPT_P
     });
-    const credFingerprint = computeCredFingerprint(secret, role, username, password);
-    const entry: AccountEntry = {
+    const credFingerprint = computeCredFingerprint(secret, 'admin', username, password);
+    return {
       username,
       usernameLower: username.toLowerCase(),
-      role,
+      role: 'admin',
       salt,
       hash,
       credFingerprint
     };
-    this.accountsByLower.set(entry.usernameLower, entry);
-    this.fingerprintByRole.set(role, credFingerprint);
+  }
+
+  public isSuperAdmin(username: string): boolean {
+    return username.trim().toLowerCase() === this.superAdmin.usernameLower;
+  }
+
+  public getSuperAdminUsername(): string {
+    return this.superAdmin.username;
+  }
+
+  public listActiveAccountContacts(): Map<string, ActiveAccountContact> {
+    const contacts = new Map<string, ActiveAccountContact>();
+    contacts.set(this.superAdmin.usernameLower, { role: 'admin', assignedChatId: null });
+    for (const user of listManagedUsers(this.db.getConnection())) {
+      if (!user.active) continue;
+      contacts.set(user.username_lower, {
+        role: user.role,
+        assignedChatId: user.role === 'viewer' ? user.telegram_chat_id : null
+      });
+    }
+    return contacts;
+  }
+
+  public isDeliveryAuthorized(usernameLower: string, chatId: string): boolean {
+    const normUser = usernameLower.trim().toLowerCase();
+    if (normUser === this.superAdmin.usernameLower) return true;
+    const row = getManagedUser(this.db.getConnection(), normUser);
+    if (!row || !row.active) return false;
+    if (row.role === 'admin') return true;
+    return (
+      row.telegram_chat_id !== null && row.telegram_chat_id === normalizeTelegramChatId(chatId)
+    );
+  }
+
+  public revokeUserSessions(usernameLower: string): void {
+    const norm = usernameLower.trim().toLowerCase();
+    for (const [tokenHash, entry] of this.sessionCache) {
+      if (entry.username.toLowerCase() === norm) {
+        this.sessionCache.delete(tokenHash);
+      }
+    }
+    this.db
+      .getConnection()
+      .prepare('DELETE FROM auth_sessions WHERE LOWER(username) = ?')
+      .run(norm);
   }
 
   private pruneRateLimitForIp(ipKey: string, nowSec: number): number[] {
@@ -201,29 +262,11 @@ export class AuthService {
   private recordFailure(ipKey: string, nowSec: number): void {
     const active = this.pruneRateLimitForIp(ipKey, nowSec);
     active.push(nowSec);
-    if (!this.failedAttemptsByIp.has(ipKey) && this.failedAttemptsByIp.size >= RATE_LIMIT_MAX_IPS) {
-      const oldestKey = this.failedAttemptsByIp.keys().next().value;
-      if (oldestKey !== undefined) this.failedAttemptsByIp.delete(oldestKey);
-    }
-    this.failedAttemptsByIp.set(ipKey, active);
+    setLruEntry(this.failedAttemptsByIp, ipKey, active, RATE_LIMIT_MAX_IPS);
   }
 
   private cachePut(tokenHash: string, entry: CachedAuthSession): void {
-    if (this.sessionCache.has(tokenHash)) {
-      this.sessionCache.delete(tokenHash);
-    } else if (this.sessionCache.size >= MAX_CACHED_SESSIONS) {
-      const oldestKey = this.sessionCache.keys().next().value;
-      if (oldestKey !== undefined) this.sessionCache.delete(oldestKey);
-    }
-    this.sessionCache.set(tokenHash, entry);
-  }
-
-  public pruneExpiredCache(
-    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
-  ): void {
-    for (const [tokenHash, entry] of this.sessionCache) {
-      if (entry.expiresAt <= nowSec) this.sessionCache.delete(tokenHash);
-    }
+    setLruEntry(this.sessionCache, tokenHash, entry, MAX_CACHED_SESSIONS);
   }
 
   public async authenticate(
@@ -240,17 +283,62 @@ export class AuthService {
       return { status: 'rate_limited', retryAfterSec };
     }
 
-    const normUser = username.trim().toLowerCase();
-    const account = this.accountsByLower.get(normUser);
-    const derived = await scryptAsync(password, account ? account.salt : this.dummySalt);
-    const expectedHash = account ? account.hash : this.dummyHash;
-    const matched =
-      derived.length === expectedHash.length && timingSafeEqual(derived, expectedHash);
-
-    if (!account || !matched) {
+    if (password.length > MAX_AUTH_PASSWORD_LEN) {
       this.recordFailure(ipKey, nowSec);
       return { status: 'invalid_credentials' };
     }
+
+    const normUser = username.trim().toLowerCase();
+    let candidate: AccountEntry | null = null;
+    let managedHashHex: string | null = null;
+    if (normUser === this.superAdmin.usernameLower) {
+      candidate = this.superAdmin;
+    } else {
+      const row = getManagedUser(this.db.getConnection(), normUser);
+      if (row?.active) {
+        managedHashHex = row.password_hash;
+        candidate = {
+          username: row.username,
+          usernameLower: row.username_lower,
+          role: row.role,
+          salt: Buffer.from(row.password_salt, 'hex'),
+          hash: Buffer.from(row.password_hash, 'hex'),
+          credFingerprint: computeManagedFingerprint(
+            this.sessionSecret,
+            row.role,
+            row.username_lower,
+            row.password_hash,
+            row.active
+          )
+        };
+      }
+    }
+
+    const derived = await scryptAsync(password, candidate ? candidate.salt : this.dummySalt);
+    const expectedHash = candidate ? candidate.hash : this.dummyHash;
+    const matched =
+      derived.length === expectedHash.length && timingSafeEqual(derived, expectedHash);
+
+    if (!candidate || !matched) {
+      this.recordFailure(ipKey, nowSec);
+      return { status: 'invalid_credentials' };
+    }
+
+    // Anti-TOCTOU: re-verify SQLite managed account synchronously after await scryptAsync().
+    if (managedHashHex !== null) {
+      const fresh = getManagedUser(this.db.getConnection(), normUser);
+      if (
+        !fresh ||
+        !fresh.active ||
+        fresh.password_hash !== managedHashHex ||
+        fresh.role !== candidate.role
+      ) {
+        this.recordFailure(ipKey, nowSec);
+        return { status: 'invalid_credentials' };
+      }
+    }
+
+    const account = candidate;
 
     this.failedAttemptsByIp.delete(ipKey);
     const rawToken = randomBytes(SESSION_TOKEN_BYTES).toString('base64url');
@@ -306,7 +394,22 @@ export class AuthService {
       this.cachePut(tokenHash, cached);
     }
 
-    const expectedFingerprint = this.fingerprintByRole.get(cached.role);
+    const normUser = cached.username.toLowerCase();
+    let expectedFingerprint: string | null = null;
+    if (normUser === this.superAdmin.usernameLower) {
+      expectedFingerprint = this.superAdmin.credFingerprint;
+    } else {
+      const row = getManagedUser(this.db.getConnection(), normUser);
+      if (row?.active && row.role === cached.role) {
+        expectedFingerprint = computeManagedFingerprint(
+          this.sessionSecret,
+          row.role,
+          row.username_lower,
+          row.password_hash,
+          row.active
+        );
+      }
+    }
     if (
       !expectedFingerprint ||
       cached.expiresAt <= nowSec ||

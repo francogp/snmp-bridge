@@ -13,6 +13,7 @@ import {
   type HistoryFormatInput
 } from './historyQueries.ts';
 import type { HistoryWorkerQueryMessage, HistoryWorkerResponse } from './historyWorker.ts';
+import { setLruEntry } from './lruMap.ts';
 import { resolveWorkerUrl } from './workerUrl.ts';
 
 const gzipAsync = promisify(gzip);
@@ -65,13 +66,7 @@ class LruHistoryCache {
   }
 
   public set(hours: number, entry: HistoryCacheEntry): void {
-    if (this.entries.has(hours)) {
-      this.entries.delete(hours);
-    } else if (this.entries.size >= this.maxEntries) {
-      const oldestKey = this.entries.keys().next().value;
-      if (oldestKey !== undefined) this.entries.delete(oldestKey);
-    }
-    this.entries.set(hours, entry);
+    setLruEntry(this.entries, hours, entry, this.maxEntries);
   }
 }
 

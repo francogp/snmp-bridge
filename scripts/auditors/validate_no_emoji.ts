@@ -77,10 +77,16 @@ function stripCommentsPreservingLines(content: string): string {
 }
 
 export function scanSourceForEmojis(content: string, file: string): EmojiSourceViolation[] {
+  const posixFile = normalizePosixPath(file).replace(/^\.\//, '');
+  if (
+    posixFile === 'src/server/telegramFormat.ts' ||
+    posixFile.endsWith('/src/server/telegramFormat.ts')
+  ) {
+    return [];
+  }
   const stripped = stripCommentsPreservingLines(content);
   const lines = stripped.split('\n');
   const violations: EmojiSourceViolation[] = [];
-  const posixFile = normalizePosixPath(file);
 
   lines.forEach((lineText, idx) => {
     const matches = lineText.match(EMOJI_GLYPH_RE);

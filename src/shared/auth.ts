@@ -14,11 +14,6 @@ export interface AuthSessionPayload {
   readonly public_viewer_enabled: boolean;
 }
 
-export interface LoginRequestPayload {
-  readonly username: string;
-  readonly password: string;
-}
-
 export const MAX_AUTH_USERNAME_LEN = 64;
 export const MAX_AUTH_PASSWORD_LEN = 256;
 export const MIN_AUTH_PASSWORD_LEN = 8;
@@ -37,18 +32,21 @@ export const HISTORY_RANGE_OPTIONS_HOURS = [
 ] as const;
 export type HistoryRangeHours = (typeof HISTORY_RANGE_OPTIONS_HOURS)[number];
 
+const HISTORY_RANGE_SET = new Set<number>(HISTORY_RANGE_OPTIONS_HOURS);
+
+const RANGE_LABELS = new Map<number, string>([
+  [HOURS_DAY, '24h'],
+  [HOURS_WEEK, '7d'],
+  [HOURS_MONTH, '30d'],
+  [HOURS_QUARTER, '90d']
+]);
+
 export function isHistoryRangeHours(value: number): value is HistoryRangeHours {
-  return (
-    value === HOURS_DAY || value === HOURS_WEEK || value === HOURS_MONTH || value === HOURS_QUARTER
-  );
+  return HISTORY_RANGE_SET.has(value);
 }
 
 export function formatRangeLabel(hours: number): string {
-  if (hours === HOURS_DAY) return '24h';
-  if (hours === HOURS_WEEK) return '7d';
-  if (hours === HOURS_MONTH) return '30d';
-  if (hours === HOURS_QUARTER) return '90d';
-  return `${String(hours)}h`;
+  return RANGE_LABELS.get(hours) ?? `${String(hours)}h`;
 }
 
 export function isAuthSessionPayload(value: unknown): value is AuthSessionPayload {

@@ -9,7 +9,6 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 ## Local Contracts
 
 - Import test helpers strictly from `vite-plus/test`.
-- Keep legacy Python reference tests (`tests/test_*.py`) untouched until live parity verification is complete.
 - Import `fast-check` using namespace syntax (`import * as fc from 'fast-check'`), not a default export.
 - Always build `Settings` fixtures via `loadSettings({...})` (never hand-roll objects with `as Settings`: string `lanCidrs` instead of `ParsedCidr[]` silently drop every ARP row in `isIpInCidr`).
 - Track opened `MetricsDB` instances in a module array and close them in `afterEach` so assertion failures never leak SQLite handles.
@@ -20,6 +19,11 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [auth.test.ts](auth.test.ts) — Unit/integration tests for auth config validation, SQLite `v5 → v6` migration, hourly rollups, chunked abortable cleanup, and `AuthService` sliding sessions/revocation.
 - [db-migration-v4.test.ts](db-migration-v4.test.ts) — SQLite `v3 → v4 → v5 → v6 → v7` migration, `node_identities`, and snapshot compatibility tests.
 - [db-migration-v7.test.ts](db-migration-v7.test.ts) — SQLite `v6 → v7` `printer_samples` migration, `ui_thresholds_v1` backfill, and retention tests.
+- [db-migration-v9.test.ts](db-migration-v9.test.ts) — SQLite `v8 → v9` `auth_users` migration, legacy viewer session purge, `findChatIdOwnerInDb()`, and cascade delete tests.
+- [db-migration-v10.test.ts](db-migration-v10.test.ts) — SQLite `v9 → v10` unified per-alert `mode` migration and constraint tests.
+- [db-migration-v11.test.ts](db-migration-v11.test.ts) — SQLite `v10 → v11` non-destructive migration, `notify_ip_conflict`, alert splits, default-ON printer overrides, and `v9 → v11` idempotency tests.
+- [server-users-http.test.ts](server-users-http.test.ts) — HTTP integration tests for `/topology/admin/users` RBAC, uniqueness, self-lockout protection, reset, ban revocation, and cascade delete.
+- [ui-users.test.ts](ui-users.test.ts) — JSDOM tests for `Opciones → Usuarios`, WCAG 2.2 `tablist`/`tabpanel` keyboard nav, inline password reset, and 2-step delete.
 - [printer-config-and-poller.test.ts](printer-config-and-poller.test.ts) — Periodic `collectDhcpOnce()`, printer collector backoff/eviction, topology enrichment, and `GET /api/printers` tests.
 - [printer-snmp-parsers.test.ts](printer-snmp-parsers.test.ts) — Pure unit tests for OID denylist, `printerConfig.ts`, RFC 2790/3805/IANA-PRINTER-MIB, and Brother 2435 parsers.
 - [ui-printer.test.ts](ui-printer.test.ts) — UI tests for printer icon resolution, alert dedup, Spanish formatters, geometry, and reset-safe page delta.
@@ -37,6 +41,12 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [server-http-security.test.ts](server-http-security.test.ts) — Integration tests for HTTP endpoints and CIDR/auth security rules.
 - [server-live-bugfixes.test.ts](server-live-bugfixes.test.ts) — Regression tests for `winHostData` merging, IP-less LAA `wifi_client` collapsing, and SwOS `mtxrGaugeTable` temperature parsing.
 - [server-poller-and-tplink.test.ts](server-poller-and-tplink.test.ts) — Integration tests for `BridgeState` polling lifecycle, cooldown, and TP-Link error paths.
+- [server-telegram-client.test.ts](server-telegram-client.test.ts) — Unit tests for `TelegramClient` batching, rate limiting, circuit breaker, cancellation, and formatting.
+- [server-telegram-db.test.ts](server-telegram-db.test.ts) — SQLite v7→v8 migration, per-user settings, subscription caps, and delivery-state persistence tests.
+- [server-telegram-evaluator.test.ts](server-telegram-evaluator.test.ts) — Unit tests for `TelegramEvaluator` silent baseline, hold-down, anti-cascade suppression, collector-health freezing, and topology moves.
+- [server-telegram-http.test.ts](server-telegram-http.test.ts) — HTTP integration tests for `/topology/me/telegram*` RBAC, validation, CSRF, and bulk delta endpoints.
+- [shared-alert-registry.test.ts](shared-alert-registry.test.ts) — Unit tests for the dynamic alert registry, applicability rules, and shared `nodeAlerts` derivation.
+- [ui-telegram.test.ts](ui-telegram.test.ts) — JSDOM tests for `detailTelegramEditor`, `telegramSettingsTab`, bulk tri-state deltas, and role gating.
 - [server-snmp-client.test.ts](server-snmp-client.test.ts) — Mocked `execFile` tests for `SnmpClient` discovery, metrics, topology, LLDP, and QNAP probes.
 - [server-topology-and-main.test.ts](server-topology-and-main.test.ts) — Integration tests for topology assembly and all HTTP API/topology routes.
 - [server-tplink.test.ts](server-tplink.test.ts) — Unit tests for TP-Link protocol framing and client deduplication.

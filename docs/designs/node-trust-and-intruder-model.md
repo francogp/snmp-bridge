@@ -205,7 +205,7 @@ flowchart LR
 ### 6. UI, Alerts & Visual Spec (`src/ui/`)
 
 - **`src/ui/deviceIcons.ts`:** add `shield` (Font Awesome Free Solid v6 `fa-shield-halved`) and `intruder` (`fa-triangle-exclamation`) to `ALERT_ICON_KEYS` / `FA_ALERT_ICONS`.
-- **`src/ui/nodeAlerts.ts`:**
+- **`src/shared/nodeAlerts.ts`:**
   - Add `'intruder'` to `AlertCategory` and `ALERT_CATEGORY_META` (`label: 'Intruso'`, `icon: 'intruder'`).
   - When `node.is_intruder === true`, emit `{ icon: 'intruder', category: 'intruder', level: 'crit', label: 'Intruso' }` **before** the `node.type === 'camera'` and `node.source === 'offline_retained'` early `return alerts;` branches.
   - Keep `level: 'crit'` (using the existing `NodeAlert.level: AlertLevel` field, not `severity`).
@@ -317,7 +317,7 @@ flowchart LR
 
 - Replace `PUT /topology/node-critical` and `PUT /topology/node-ignore-alerts` with `PUT /topology/node-state` (`{ id, saved, alert_mode }`) and `PUT /topology/router-intruder-policy` (`{ id, detect_intruders }`). Enforce `404` on unknown `id`, `400` on invalid invariants / non-router / `hub`/`wan`, return `200 { topology, etag }` with `ETag` header. Confirm `DELETE /topology/node` keeps `{ id }`.
 
-#### 8. `src/ui/deviceIcons.ts`, `src/ui/nodeAlerts.ts`, `src/ui/layout.ts`, `src/ui/layoutSort.ts`, `src/ui/nodeColors.ts` (Modify)
+#### 8. `src/ui/deviceIcons.ts`, `src/shared/nodeAlerts.ts`, `src/ui/layout.ts`, `src/ui/layoutSort.ts`, `src/ui/nodeColors.ts` (Modify)
 
 - `deviceIcons.ts`: add `shield` and `intruder` to `ALERT_ICON_KEYS` / `FA_ALERT_ICONS`.
 - `nodeAlerts.ts`: add `'intruder'` to `AlertCategory` / `ALERT_CATEGORY_META` (`label: 'Intruso'`, `icon: 'intruder'`), migrate all 3 `node.critical` checks (lines 197, 212, 218) to `node.alert_mode === 'critical'`, emit `{ icon: 'intruder', category: 'intruder', level: 'crit', label: 'Intruso' }` **before** the `camera` and `offline_retained` early returns when `is_intruder === true`, and return `[]` only for `alert_mode === 'ignored'`. (`alertsPanel.ts` picks up the new chip automatically from `ALERT_CATEGORY_META`.)

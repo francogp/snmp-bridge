@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vite-plus/test';
 
+import { resolveDeviceKind } from '../src/shared/deviceKindResolver.ts';
 import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, isDeviceKind } from '../src/shared/deviceKinds.ts';
 import { fullestDisk } from '../src/shared/diskFormat.ts';
+import { getNodeAlerts } from '../src/shared/nodeAlerts.ts';
 import type { TopologyLink, TopologyNode, TopologyPayload } from '../src/shared/types.ts';
 import { createAlertsPanel } from '../src/ui/alertsPanel.ts';
 import { appendHypervisorEditor } from '../src/ui/detailHypervisorEditor.ts';
@@ -12,12 +14,10 @@ import {
   createFaIconSvg,
   FA_ALERT_ICONS,
   FA_DEVICE_ICONS,
-  resolveDeviceKind,
   stripeGlyphColor
 } from '../src/ui/deviceIcons.ts';
 import { nodeGauges, toggleQueuesCollapsed } from '../src/ui/gauges.ts';
 import { computeLayout, TRUNK_OFFSET_Y } from '../src/ui/layout.ts';
-import { getNodeAlerts } from '../src/ui/nodeAlerts.ts';
 import { nodeColor } from '../src/ui/nodeColors.ts';
 import { nodeSize } from '../src/ui/nodeGeometry.ts';
 import { mountTopologyWidget } from '../src/ui/plugin.ts';
@@ -611,7 +611,7 @@ describe('ui/plugin', () => {
     const panel = createAlertsPanel('http://all-cats.local', { onSelectNode: vi.fn() });
     panel.update([base]);
     const catLabels = [...panel.element.querySelectorAll('.sb-alert-chk-cat')];
-    expect(catLabels).toHaveLength(11);
+    expect(catLabels).toHaveLength(14);
     expect(catLabels.every((el) => el.classList.contains('sb-alert-chk-empty'))).toBe(true);
     panel.destroy();
   });
@@ -1639,7 +1639,8 @@ describe('ui/plugin', () => {
         icon: 'temp' as const,
         level: 'warn' as const,
         label: 'Temp 75°C',
-        category: 'temp' as const
+        category: 'temp' as const,
+        signalKey: 'temp:cpu'
       }
     ];
     const downWarnNode: TopologyNode = {
@@ -1878,7 +1879,8 @@ describe('ui/plugin', () => {
         icon: 'offline',
         level: 'crit',
         label: 'Desconectado (Crítico)',
-        category: 'offline'
+        category: 'offline',
+        signalKey: 'offline'
       }
     ]);
     expect(getNodeAlerts(normalArpHost)).toEqual([]);

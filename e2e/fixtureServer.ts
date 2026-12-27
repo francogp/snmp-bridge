@@ -11,7 +11,9 @@ import {
   type SettingsApiPayload,
   type ThresholdsConfig
 } from '../src/shared/thresholds.ts';
-import { TEST_AUTH_ENV } from '../tests/helpers/testAuth.ts';
+import type { ManagedUserSummary } from '../src/shared/users.ts';
+import { TEST_AUTH_ENV, TEST_VIEWER_PASS, TEST_VIEWER_USER } from '../tests/helpers/testAuth.ts';
+import { createFixtureTelegramHandler } from './fixtureTelegram.ts';
 
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
 
@@ -64,6 +66,7 @@ export function startTopologyFixtureServer(
     retention_days: 'default',
     db_cleanup_hour: 'default'
   };
+  const handleTelegram = createFixtureTelegramHandler(readFixtureJsonBody);
   const buildSettingsPayload = (): SettingsApiPayload => ({
     thresholds: currentThresholds,
     defaults: {
@@ -79,6 +82,71 @@ export function startTopologyFixtureServer(
     runtime: { ...currentRuntime },
     runtime_sources: { ...currentSources }
   });
+  const managedUsers: ManagedUserSummary[] = [
+    {
+      username: TEST_AUTH_ENV.AUTH_ADMIN_USER ?? 'testadmin',
+      role: 'admin',
+      active: true,
+      is_super_admin: true,
+      telegram_chat_id: null,
+      created_at: null,
+      updated_at: null
+    }
+  ];
+  const handleUsersRoute = (
+    req: IncomingMessage,
+    res: import('node:http').ServerResponse
+  ): boolean => {
+    if (!currentSession.authenticated) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ detail: 'Authentication required' }));
+      return true;
+    }
+    if (currentSession.role !== 'admin') {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ detail: 'Admin role required' }));
+      return true;
+    }
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ users: managedUsers }));
+      return true;
+    }
+    readFixtureJsonBody(req, (parsed) => {
+      const uname = typeof parsed.username === 'string' ? parsed.username.trim() : '';
+      if (req.method === 'POST') {
+        managedUsers.push({
+          username: uname,
+          role: parsed.role === 'admin' ? 'admin' : 'viewer',
+          active: true,
+          is_super_admin: false,
+          telegram_chat_id:
+            typeof parsed.telegram_chat_id === 'string' && parsed.telegram_chat_id.trim()
+              ? parsed.telegram_chat_id.trim()
+              : null,
+          created_at: 100,
+          updated_at: 100
+        });
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ users: managedUsers }));
+        return;
+      }
+      const idx = managedUsers.findIndex((u) => u.username.toLowerCase() === uname.toLowerCase());
+      if (req.method === 'PUT' && idx >= 0) {
+        const prev = managedUsers[idx];
+        managedUsers[idx] = {
+          ...prev,
+          active: typeof parsed.active === 'boolean' ? parsed.active : prev.active,
+          updated_at: 200
+        };
+      } else if (req.method === 'DELETE' && idx >= 0) {
+        managedUsers.splice(idx, 1);
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ users: managedUsers }));
+    });
+    return true;
+  };
   const srv: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (url.pathname === '/topology') {
@@ -104,15 +172,16 @@ export function startTopologyFixtureServer(
       res.end(JSON.stringify(currentSession));
       return;
     }
+    if (url.pathname === '/topology/admin/users' && handleUsersRoute(req, res)) {
+      return;
+    }
     if (url.pathname === '/topology/auth/login' && req.method === 'POST') {
       readFixtureJsonBody(req, (parsed) => {
         const username = typeof parsed.username === 'string' ? parsed.username : '';
         const password = typeof parsed.password === 'string' ? parsed.password : '';
         const isAdmin =
           username === TEST_AUTH_ENV.AUTH_ADMIN_USER && password === TEST_AUTH_ENV.AUTH_ADMIN_PASS;
-        const isViewer =
-          username === TEST_AUTH_ENV.AUTH_VIEWER_USER &&
-          password === TEST_AUTH_ENV.AUTH_VIEWER_PASS;
+        const isViewer = username === TEST_VIEWER_USER && password === TEST_VIEWER_PASS;
         if (!isAdmin && !isViewer) {
           res.writeHead(401, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ detail: 'Usuario o contraseña incorrectos' }));
@@ -140,6 +209,9 @@ export function startTopologyFixtureServer(
       };
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(currentSession));
+      return;
+    }
+    if (handleTelegram(req, res, url.pathname, currentSession)) {
       return;
     }
     if (url.pathname === '/topology/settings') {

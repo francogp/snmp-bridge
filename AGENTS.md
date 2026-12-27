@@ -47,7 +47,7 @@ Architecture governance and directives for AI agents in this repository.
 
 ## Child DOX Index
 
-- [e2e/AGENTS.md](e2e/AGENTS.md) — Playwright E2E parity tests comparing `main` and `migracion`.
+- [e2e/AGENTS.md](e2e/AGENTS.md) — Playwright E2E tests verifying the standalone TS/Vite topology UI (`dist/ui/index.html`).
 - [scripts/auditors/AGENTS.md](scripts/auditors/AGENTS.md) — Custom host auditor extension plugins.
 - [src/server/AGENTS.md](src/server/AGENTS.md) — Node.js 26 backend server, collectors, SQLite storage, and HTTP API.
 - [src/shared/AGENTS.md](src/shared/AGENTS.md) — Shared domain types and formatting utilities.

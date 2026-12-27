@@ -1,0 +1,148 @@
+// Generic accessible tooltip/toggletip styling using Popover API (`popover="hint"`),
+// CSS Anchor Positioning, and `@container anchored()` progressive enhancement.
+
+.sb-label-with-tip {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--sb-gap-xs);
+  min-inline-size: 0;
+}
+
+.sb-help-tip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.sb-help-tip-trigger {
+  border-radius: var(--sb-radius-pill);
+  background: transparent;
+  color: var(--sb-muted);
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+  border-color: transparent;
+  inline-size: 20px;
+  min-inline-size: 20px;
+  block-size: 20px;
+  min-block-size: 20px;
+  padding-block: 0;
+  padding-inline: 0;
+
+  &:focus-visible {
+    color: var(--sb-text);
+    outline: 2px solid var(--sb-blue);
+    outline-offset: 2px;
+  }
+
+  &[aria-expanded='true'] {
+    background: var(--sb-btn-hover);
+    color: var(--sb-text);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      background: var(--sb-btn-hover);
+      color: var(--sb-text);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+.sb-help-tip-popover {
+  border: 0;
+  background: transparent;
+  color: var(--sb-text);
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity 150ms ease,
+    transform 150ms ease,
+    display 150ms allow-discrete,
+    overlay 150ms allow-discrete;
+  max-inline-size: min(320px, calc(100dvw - 24px));
+  overflow: visible;
+  box-shadow: none;
+  padding-block: 0;
+  padding-inline: 0;
+
+  &:popover-open {
+    opacity: 1;
+    transform: translateY(0);
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transform: none;
+    transition: none;
+  }
+}
+
+.sb-help-tip-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-xs);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-md);
+  background: var(--sb-tooltip-bg);
+  color: var(--sb-text);
+  font-family: var(--sb-font-family);
+  font-size: var(--sb-font-size-sm);
+  line-height: 1.45;
+  box-shadow: var(--sb-shadow-menu);
+  padding-block: var(--sb-gap-md);
+  padding-inline: var(--sb-gap-md-plus);
+}
+
+.sb-help-tip-title {
+  color: var(--sb-text);
+  font-size: var(--sb-font-size-sm);
+  font-weight: var(--sb-font-weight-semibold);
+}
+
+.sb-help-tip-body {
+  margin: 0;
+  color: var(--sb-muted);
+}
+
+.sb-help-tip-example {
+  margin: 0;
+  color: var(--sb-text);
+  font-size: var(--sb-font-size-xs);
+  border-inline-start: 2px solid var(--sb-blue);
+  padding-inline-start: var(--sb-gap-md);
+}
+
+@supports (position-area: block-start) {
+  .sb-help-tip-trigger {
+    anchor-name: var(--sb-tip-anchor);
+  }
+
+  .sb-help-tip-popover {
+    margin: 0;
+    position-anchor: var(--sb-tip-anchor);
+    inset: auto;
+    position-area: block-start;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+    margin-block: var(--sb-gap-sm);
+  }
+}
+
+@supports not (position-area: block-start) {
+  .sb-help-tip-popover {
+    margin: auto;
+  }
+}

@@ -388,8 +388,6 @@ export default defineConfig({
       '.stylelintcache/**',
       '.tsbuildinfo/**',
       '**/*.d.ts',
-      'app/**',
-      'tests/test_*.py',
       ...LOCKED_SKILLS_IGNORE_PATTERNS
     ],
     overrides: [
@@ -509,8 +507,6 @@ export default defineConfig({
       '.tsbuildinfo/**',
       '**/*.d.ts',
       'package-lock.json',
-      'app/**',
-      'tests/test_*.py',
       ...LOCKED_SKILLS_IGNORE_PATTERNS
     ]
   },

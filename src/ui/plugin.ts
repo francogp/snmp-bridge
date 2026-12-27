@@ -13,6 +13,14 @@ import {
 import type { DeviceKind } from '../shared/deviceKinds.ts';
 import { countUnsavedDescendantsForRouter } from '../shared/intruder.ts';
 import type {
+  BulkTelegramBody,
+  TelegramMePayload,
+  TelegramNodeAlertModeMap,
+  TelegramTestBody,
+  TelegramTestResult,
+  UserTelegramSettingsPatch
+} from '../shared/telegram.ts';
+import type {
   SettingsApiPayload,
   SettingsUpdatePatch,
   ThresholdsConfig
@@ -26,7 +34,7 @@ import type {
   WolResult,
   WolUiState
 } from '../shared/types.ts';
-import { isNodeWolOnline } from '../shared/wol.ts';
+import { isNodeWolOnline, WOL_WAKE_TIMEOUT_MS } from '../shared/wol.ts';
 import { createAlertsPanel } from './alertsPanel.ts';
 import { destroyDetailPanel, isDetailAliasEditing, renderDetailPanel } from './detailPanel.ts';
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
@@ -54,6 +62,19 @@ import { createSearchPanel } from './searchPanel.ts';
 import { createSettingsPanel } from './settingsPanel.ts';
 import { attachSvgCamera } from './svgCamera.ts';
 import { hEl, svgEl } from './svgDom.ts';
+import {
+  fetchTelegramMeApi,
+  saveBulkTelegramAlertsApi,
+  saveNodeTelegramAlertsApi,
+  saveTelegramSettingsApi,
+  sendTelegramTestApi
+} from './telegramApi.ts';
+import {
+  requestCreateUser,
+  requestDeleteUser,
+  requestManagedUsers,
+  requestUpdateUser
+} from './usersApi.ts';
 import { openWolConfirmModal, WolHttpError } from './wolModal.ts';
 
 export type { TopologyNode, TopologyPayload, HistoryPayload };
@@ -97,7 +118,6 @@ const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_MODIFIED = 304;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const WOL_POLL_INTERVAL_MS = 5_000;
-const WOL_TIMEOUT_MS = 60_000;
 
 export function mountTopologyWidget(
   container: HTMLElement,
@@ -420,7 +440,12 @@ export function mountTopologyWidget(
       settingsPanel.update(settingsPayload, false);
       settingsPanelSyncedPayload = settingsPayload;
     }
-    if (!settingsPayload) void fetchSettings();
+    if (!settingsPayload && isAdminRole()) void fetchSettings();
+    if (isAuthenticated && telegramMePayload === null && !isAdminRole()) {
+      void fetchTelegramMe();
+    } else if (isAuthenticated && telegramMePayload !== null) {
+      syncTelegramViews();
+    }
   };
 
   const expandAncestors = (nodeId: string, data: TopologyPayload): void => {
@@ -494,6 +519,9 @@ export function mountTopologyWidget(
   let isAuthenticated = false;
   let activeLoginView: LoginViewHandle | null = null;
   let authBootErrorBox: HTMLElement | null = null;
+  let telegramMePayload: TelegramMePayload | null = null;
+  let telegramFetchSeq = 0;
+  let telegramInFlight: Promise<void> | null = null;
 
   const isAdminRole = (): boolean => currentRole === 'admin';
 
@@ -513,8 +541,10 @@ export function mountTopologyWidget(
   const applyAuthRoleUi = (): void => {
     const admin = isAdminRole();
     refreshBtn.hidden = !admin;
-    tabSettings.hidden = !admin;
-    if (!admin && main.classList.contains('sb-settings-open')) {
+    tabSettings.hidden = !isAuthenticated;
+    settingsPanel.setAuthenticated(isAuthenticated);
+    settingsPanel.setRole(admin);
+    if (!isAuthenticated && main.classList.contains('sb-settings-open')) {
       showTopoTab();
     }
     if (isAuthenticated && currentRole) {
@@ -549,6 +579,15 @@ export function mountTopologyWidget(
     }
   };
 
+  const clearTelegramState = (): void => {
+    telegramMePayload = null;
+    telegramFetchSeq += 1;
+    telegramInFlight = null;
+    settingsPanel.resetTelegramState();
+    settingsPanel.resetUsersState();
+    destroyDetailPanel(detailPanel);
+  };
+
   const resetAuthState = (): void => {
     lastEtag = null;
     historyEtags.clear();
@@ -556,7 +595,73 @@ export function mountTopologyWidget(
     isAuthenticated = false;
     currentUsername = null;
     currentRole = null;
+    clearTelegramState();
   };
+
+  const syncTelegramViews = (): void => {
+    if (destroyed) return;
+    if (activeTab === 'settings') {
+      settingsPanel.updateTelegram(telegramMePayload, lastData?.nodes ?? [], lastData?.links ?? []);
+    }
+    if (selectedNodeId !== null && lastData) {
+      const target = lastNodeById.get(selectedNodeId);
+      if (target) openDetailPanel(target, lastIncomingLink.get(target.id));
+    }
+  };
+
+  const fetchTelegramMe = async (): Promise<void> => {
+    if (!isAuthenticated || destroyed) return;
+    if (telegramInFlight) return telegramInFlight;
+    telegramFetchSeq += 1;
+    const seq = telegramFetchSeq;
+    const run = (async (): Promise<void> => {
+      try {
+        const data = await fetchTelegramMeApi(fetchFn, baseUrl);
+        if (seq !== telegramFetchSeq || destroyed || !isAuthenticated) return;
+        telegramMePayload = data;
+        syncTelegramViews();
+      } catch {
+        // Keep panel usable with retry on next open
+      } finally {
+        if (seq === telegramFetchSeq) telegramInFlight = null;
+      }
+    })();
+    telegramInFlight = run;
+    return run;
+  };
+
+  const applyTelegramMutation = async (
+    run: () => Promise<TelegramMePayload>
+  ): Promise<TelegramMePayload | null> => {
+    if (!isAuthenticated) return null;
+    const next = await run();
+    if (!destroyed && isAuthenticated) {
+      telegramMePayload = next;
+      syncTelegramViews();
+    }
+    return next;
+  };
+
+  const saveTelegramSettings = (
+    patch: UserTelegramSettingsPatch
+  ): Promise<TelegramMePayload | null> =>
+    applyTelegramMutation(() => saveTelegramSettingsApi(fetchFn, baseUrl, patch));
+
+  const sendTelegramTest = async (
+    body: TelegramTestBody
+  ): Promise<TelegramTestResult & { readonly error?: string }> => {
+    if (!isAuthenticated) return { ok: false, error: 'Sesión no iniciada.' };
+    return sendTelegramTestApi(fetchFn, baseUrl, body);
+  };
+
+  const saveTelegramNodeAlerts = (
+    nodeId: string,
+    alerts: TelegramNodeAlertModeMap
+  ): Promise<TelegramMePayload | null> =>
+    applyTelegramMutation(() => saveNodeTelegramAlertsApi(fetchFn, baseUrl, nodeId, alerts));
+
+  const saveTelegramBulkAlerts = (body: BulkTelegramBody): Promise<TelegramMePayload | null> =>
+    applyTelegramMutation(() => saveBulkTelegramAlertsApi(fetchFn, baseUrl, body));
 
   const syncHistoryRangeOptions = (retentionDays: number | null): void => {
     const allowed =
@@ -672,6 +777,7 @@ export function mountTopologyWidget(
             unmountLoginView();
             header.hidden = false;
             main.hidden = false;
+            if (isAuthenticated) clearTelegramState();
             currentRole = 'viewer';
             isAuthenticated = false;
             currentUsername = null;
@@ -699,9 +805,11 @@ export function mountTopologyWidget(
       const session = (await res.json()) as AuthSessionPayload;
       if (destroyed) return;
       const wasAdmin = isAdminRole();
+      const wasAuthenticated = isAuthenticated;
       isAuthenticated = session.authenticated;
       currentRole = session.authenticated ? session.role : 'viewer';
       currentUsername = session.authenticated ? session.username : null;
+      if (wasAuthenticated && !isAuthenticated) clearTelegramState();
       applyAuthRoleUi();
       if (wasAdmin && !isAdminRole()) {
         reportError(new Error('Tu sesión pasó a modo solo lectura.'), HTTP_FORBIDDEN);
@@ -725,6 +833,13 @@ export function mountTopologyWidget(
   const enterAppWithSession = (session: AuthSessionPayload): void => {
     clearAuthErrorBox();
     unmountLoginView();
+    const nextUser = session.authenticated ? session.username : null;
+    if (
+      (currentUsername !== null && currentUsername !== nextUser) ||
+      (isAuthenticated && !session.authenticated)
+    ) {
+      clearTelegramState();
+    }
     publicViewerEnabled = session.public_viewer_enabled;
     isAuthenticated = session.authenticated;
     currentRole = session.authenticated
@@ -732,7 +847,7 @@ export function mountTopologyWidget(
       : session.public_viewer_enabled
         ? 'viewer'
         : null;
-    currentUsername = session.authenticated ? session.username : null;
+    currentUsername = nextUser;
     header.hidden = false;
     main.hidden = false;
     applyAuthRoleUi();
@@ -986,7 +1101,7 @@ export function mountTopologyWidget(
       const result = (await res.json()) as WolResult;
       if (result.ok) {
         wolStates.set(nodeId, 'waking');
-        wolDeadlines.set(nodeId, Temporal.Now.instant().epochMilliseconds + WOL_TIMEOUT_MS);
+        wolDeadlines.set(nodeId, Temporal.Now.instant().epochMilliseconds + WOL_WAKE_TIMEOUT_MS);
         scheduleWolPoll();
       } else {
         wolStates.set(nodeId, 'error');
@@ -1051,6 +1166,17 @@ export function mountTopologyWidget(
         wolState: wolStates.get(node.id),
         onSaveWolEnabled: admin ? saveNodeWolEnabled : undefined,
         onWakeNode: admin ? handleWakeNode : undefined,
+        canConfigureTelegram: isAuthenticated,
+        telegramUsername: currentUsername ?? '',
+        telegramPayload: telegramMePayload,
+        onSaveTelegramNodeAlerts: isAuthenticated ? saveTelegramNodeAlerts : undefined,
+        onTelegramLazyLoad: () => {
+          void fetchTelegramMe();
+        },
+        onOpenTelegramSettings: () => {
+          showSettingsTab();
+          settingsPanel.openSubTab('telegram');
+        },
         onOpenHistory: (target) => {
           histFilter.value = '';
           pendingHistDeviceId = target.id;
@@ -1150,7 +1276,39 @@ export function mountTopologyWidget(
     return updated;
   };
 
-  const settingsPanel = createSettingsPanel({ onSave: saveSettings });
+  const settingsPanel = createSettingsPanel({
+    onSave: saveSettings,
+    onUsersOpen: () => {
+      if (!isAuthenticated || !isAdminRole()) return;
+      void (async (): Promise<void> => {
+        try {
+          const next = await requestManagedUsers(fetchFn, baseUrl);
+          if (!destroyed && isAuthenticated && isAdminRole()) {
+            settingsPanel.updateUsers(next);
+          }
+        } catch (err: unknown) {
+          if (!destroyed) {
+            settingsPanel.setUsersError(
+              err instanceof Error ? err.message : 'Error al cargar usuarios.'
+            );
+          }
+        }
+      })();
+    },
+    onUsersCreate: (body) => requestCreateUser(fetchFn, baseUrl, body),
+    onUsersUpdate: (body) => requestUpdateUser(fetchFn, baseUrl, body),
+    onUsersDelete: (body) => requestDeleteUser(fetchFn, baseUrl, body),
+    onTelegramSaveSettings: saveTelegramSettings,
+    onTelegramTest: sendTelegramTest,
+    onTelegramBulkSave: saveTelegramBulkAlerts,
+    onTelegramOpen: () => {
+      if (isAuthenticated && telegramMePayload === null) {
+        void fetchTelegramMe();
+      } else if (isAuthenticated && telegramMePayload !== null) {
+        syncTelegramViews();
+      }
+    }
+  });
   settingsPanel.element.style.display = 'none';
 
   const alertsPanel = createAlertsPanel(baseUrl, {

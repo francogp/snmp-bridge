@@ -28,3 +28,17 @@ export function hEl<K extends keyof HTMLElementTagNameMap>(
   if (text !== undefined) node.textContent = text;
   return node;
 }
+
+export type DomEventBindFn = (
+  el: EventTarget,
+  ev: string,
+  fn: EventListenerOrEventListenerObject,
+  bucket?: Array<() => void>
+) => void;
+
+export function createDomEventBinder(defaultBucket: Array<() => void>): DomEventBindFn {
+  return (el, ev, fn, bucket = defaultBucket) => {
+    el.addEventListener(ev, fn);
+    bucket.push(() => el.removeEventListener(ev, fn));
+  };
+}

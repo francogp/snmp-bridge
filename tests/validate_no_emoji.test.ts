@@ -91,4 +91,14 @@ describe('scripts/auditors/validate_no_emoji', () => {
     expect(violations).toHaveLength(1);
     expect(violations[0]?.glyph).toBe('🚨');
   });
+
+  it('exempts solely src/server/telegramFormat.ts for Telegram chat emojis', () => {
+    expect(
+      scanSourceForEmojis("export const icon = '🚨';", 'src/server/telegramFormat.ts')
+    ).toEqual([]);
+    expect(
+      scanSourceForEmojis("export const icon = '🚨';", 'src/server/otherTelegram.ts')
+    ).toHaveLength(1);
+    expect(scanSourceForEmojis("export const icon = '🚨';", 'src/ui/telegram.ts')).toHaveLength(1);
+  });
 });

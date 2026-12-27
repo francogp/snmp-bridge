@@ -3,6 +3,13 @@
  * and Phase 1 runtime UI/retention options (XSS-safe via textContent).
  */
 import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, type DeviceKind } from '../shared/deviceKinds.ts';
+import type {
+  BulkTelegramBody,
+  TelegramMePayload,
+  TelegramTestBody,
+  TelegramTestResult,
+  UserTelegramSettingsPatch
+} from '../shared/telegram.ts';
 import {
   METRIC_APPLICABILITY_BY_KIND,
   RUNTIME_SETTING_BOUNDS,
@@ -17,6 +24,13 @@ import {
   type ThresholdPair,
   type ThresholdsKindPatch
 } from '../shared/thresholds.ts';
+import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import type {
+  CreateUserBody,
+  DeleteUserBody,
+  UpdateUserBody,
+  UsersListPayload
+} from '../shared/users.ts';
 import { formatSettingSource } from './detailLabels.ts';
 import {
   createFaIconSvg,
@@ -25,16 +39,45 @@ import {
   FA_UI_ICONS,
   type AlertIconKey
 } from './deviceIcons.ts';
+import { createHelpTooltip } from './helpTooltip.ts';
 import { hEl } from './svgDom.ts';
+import { createTelegramSettingsTab } from './telegramSettingsTab.ts';
+import { createUsersSettingsTab } from './usersSettingsTab.ts';
+
+export type SettingsSubTab = 'general' | 'users' | 'telegram';
 
 export interface SettingsPanelOptions {
   readonly onSave: (patch: SettingsUpdatePatch) => Promise<SettingsApiPayload | null>;
+  readonly onUsersOpen?: () => void;
+  readonly onUsersCreate?: (body: CreateUserBody) => Promise<UsersListPayload>;
+  readonly onUsersUpdate?: (body: UpdateUserBody) => Promise<UsersListPayload>;
+  readonly onUsersDelete?: (body: DeleteUserBody) => Promise<UsersListPayload>;
+  readonly onTelegramSaveSettings?: (
+    patch: UserTelegramSettingsPatch
+  ) => Promise<TelegramMePayload | null>;
+  readonly onTelegramTest?: (
+    body: TelegramTestBody
+  ) => Promise<TelegramTestResult & { readonly error?: string }>;
+  readonly onTelegramBulkSave?: (body: BulkTelegramBody) => Promise<TelegramMePayload | null>;
+  readonly onTelegramOpen?: () => void;
 }
 
 export interface SettingsPanelHandle {
   readonly element: HTMLElement;
   readonly update: (payload: SettingsApiPayload, force?: boolean) => void;
   readonly setError: (message: string) => void;
+  readonly openSubTab: (tab: SettingsSubTab) => void;
+  readonly setRole: (isAdmin: boolean) => void;
+  readonly setAuthenticated: (authenticated: boolean) => void;
+  readonly updateUsers: (payload: UsersListPayload | null) => void;
+  readonly setUsersError: (message: string) => void;
+  readonly resetUsersState: () => void;
+  readonly updateTelegram: (
+    payload: TelegramMePayload | null,
+    nodes: readonly TopologyNode[],
+    links: readonly TopologyLink[]
+  ) => void;
+  readonly resetTelegramState: () => void;
   readonly destroy: () => void;
 }
 
@@ -46,6 +89,8 @@ interface MetricRowMeta {
   readonly critIcon?: AlertIconKey;
   readonly iconColor: string;
   readonly hint: string;
+  readonly helpSummary: string;
+  readonly helpExample: string;
 }
 
 const METRIC_ROWS: readonly MetricRowMeta[] = [
@@ -55,7 +100,10 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     unit: '%',
     icon: 'cpu',
     iconColor: '#38bdf8',
-    hint: 'Uso de procesador (0–100%)'
+    hint: 'Uso de procesador (0–100%)',
+    helpSummary:
+      'Porcentaje de uso sostenido de CPU. Cuando supera Alerta se marca en amarillo; al superar Crít. se marca en rojo y puede disparar aviso por Telegram si el equipo lo tiene activo.',
+    helpExample: '75% alerta, 90% crítico en routers o servidores.'
   },
   {
     key: 'mem',
@@ -63,7 +111,10 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     unit: '%',
     icon: 'mem',
     iconColor: '#a78bfa',
-    hint: 'Memoria utilizada (0–100%)'
+    hint: 'Memoria utilizada (0–100%)',
+    helpSummary:
+      'Porcentaje de memoria RAM ocupada sobre el total reportado por SNMP o exporter. Ayuda a detectar fugas de memoria o saturación antes de que el equipo se congele.',
+    helpExample: '80% alerta, 95% crítico en NAS o servidores Linux.'
   },
   {
     key: 'temp',
@@ -72,7 +123,10 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     icon: 'temp',
     critIcon: 'heat',
     iconColor: '#f59e0b',
-    hint: 'Alerta (termómetro) / Crítico (fuego)'
+    hint: 'Alerta (termómetro) / Crítico (fuego)',
+    helpSummary:
+      'Temperatura principal del chasis o CPU. Usa ícono de termómetro en estado de alerta y fuego cuando alcanza o supera el valor crítico.',
+    helpExample: '65°C alerta, 80°C crítico en hardware de rack.'
   },
   {
     key: 'hdd_temp',
@@ -80,7 +134,10 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     unit: '°C',
     icon: 'hddTemp',
     iconColor: '#fb923c',
-    hint: 'Temperatura de discos (-20–120°C)'
+    hint: 'Temperatura de discos (-20–120°C)',
+    helpSummary:
+      'Temperatura máxima reportada entre los discos físicos (SMART/SNMP). Valores sostenidos altos acortan la vida útil del arreglo RAID.',
+    helpExample: '45°C alerta, 55°C crítico en bahías de NAS.'
   },
   {
     key: 'disk',
@@ -88,7 +145,10 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     unit: '%',
     icon: 'disk',
     iconColor: '#34d399',
-    hint: 'Ocupación del volumen (0–100%)'
+    hint: 'Ocupación del volumen (0–100%)',
+    helpSummary:
+      'Porcentaje de espacio ocupado en volúmenes y particiones monitoreadas. Previene que bases de datos o logs llenen el disco.',
+    helpExample: '80% alerta, 92% crítico en volúmenes de datos.'
   },
   {
     key: 'fan',
@@ -97,15 +157,21 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     icon: 'fan',
     critIcon: 'fanStopped',
     iconColor: '#22d3ee',
-    hint: '0 RPM siempre alerta como detenido'
+    hint: '0 RPM siempre alerta como detenido',
+    helpSummary:
+      'Define tres límites enteros: Bajo (alerta si gira demasiado lento), Alto (alerta por velocidad excesiva) y Crít. (sobre-revolución). 0 RPM siempre se trata como ventilador detenido.',
+    helpExample: 'Bajo 400 RPM, Alto 4500 RPM, Crít. 6000 RPM.'
   },
   {
-    key: 'wifi_weak_rssi',
-    label: 'Señal Wi-Fi débil',
+    key: 'wifi_rssi',
+    label: 'Señal Wi-Fi',
     unit: 'dBm',
     icon: 'wifi',
     iconColor: '#60a5fa',
-    hint: 'Alerta cuando RSSI ≤ valor (-120 a 0)'
+    hint: 'Alerta cuando RSSI ≤ valor (-120 a 0; ej. -80 alerta, -85 crítico)',
+    helpSummary:
+      'Umbral descendente: cuanto más negativo es el número en dBm, peor es la señal inalámbrica. Por eso Alerta debe ser mayor que Crít.',
+    helpExample: '-75 dBm alerta, -85 dBm crítico para clientes 2.4G/5G.'
   },
   {
     key: 'printer_supply',
@@ -113,7 +179,10 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     unit: '%',
     icon: 'printerSupply',
     iconColor: '#f472b6',
-    hint: 'Alerta cuando % ≤ valor (ej. 15% alerta, 5% crítico)'
+    hint: 'Alerta cuando % ≤ valor (ej. 15% alerta, 5% crítico)',
+    helpSummary:
+      'Umbral descendente para tinta, tóner o tambor reportados por SNMP. Al bajar del valor configurado se marca la barra de la impresora en la tarjeta y en el panel de alertas.',
+    helpExample: '15% alerta, 5% crítico (o agotado si el sensor es binario).'
   }
 ];
 
@@ -123,6 +192,8 @@ interface RuntimeRowMeta {
   readonly key: RuntimeSettingKey;
   readonly label: string;
   readonly hint: string;
+  readonly helpSummary: string;
+  readonly helpExample: string;
   readonly kind: 'text' | 'number';
   readonly min?: number;
   readonly max?: number;
@@ -133,12 +204,18 @@ const RUNTIME_ROWS: readonly RuntimeRowMeta[] = [
     key: 'site_name',
     label: 'Nombre del sitio',
     hint: 'Título mostrado en el encabezado y pestaña (1–64 caracteres)',
+    helpSummary:
+      'Identifica este despliegue en el título del navegador, en el encabezado y en los mensajes de Telegram (por ejemplo, "Prueba de Telegram — Homelab"). Su valor inicial proviene de SITE_NAME en el archivo .env.',
+    helpExample: 'Homelab, CEVT Central o Sucursal Norte.',
     kind: 'text'
   },
   {
     key: 'topology_ui_refresh_seconds',
     label: 'Refresco de la interfaz (s)',
     hint: 'Intervalo de actualización automática del navegador (5–300 segundos)',
+    helpSummary:
+      'Cada cuántos segundos el navegador vuelve a pedir el estado de la topología al servidor. Valores más bajos muestran cambios más rápido pero generan más consultas.',
+    helpExample: '15 segundos para monitoreo habitual; 60 en pantallas pasivas.',
     kind: 'number',
     min: RUNTIME_SETTING_BOUNDS.topology_ui_refresh_seconds.min,
     max: RUNTIME_SETTING_BOUNDS.topology_ui_refresh_seconds.max
@@ -147,6 +224,9 @@ const RUNTIME_ROWS: readonly RuntimeRowMeta[] = [
     key: 'offline_retention_hours',
     label: 'Retención de desconectados (h)',
     hint: 'Horas antes de purgar nodos no guardados (0 = desactivar)',
+    helpSummary:
+      'Tiempo que un dispositivo temporal (no guardado manualmente) permanece visible después de desconectarse antes de eliminarse del mapa. Poné 0 para conservarlos siempre.',
+    helpExample: '24 horas para limpiar celulares de visita; 0 para auditoría.',
     kind: 'number',
     min: RUNTIME_SETTING_BOUNDS.offline_retention_hours.min,
     max: RUNTIME_SETTING_BOUNDS.offline_retention_hours.max
@@ -155,6 +235,9 @@ const RUNTIME_ROWS: readonly RuntimeRowMeta[] = [
     key: 'retention_days',
     label: 'Retención histórica (días)',
     hint: 'Días de métricas conservados en SQLite (1–365)',
+    helpSummary:
+      'Cantidad de días que se guardan las series históricas (CPU, RAM, temperatura, tráfico e impresoras) en la base SQLite antes de ser podadas por la limpieza diaria.',
+    helpExample: '30 días para uso normal; 90 días si necesitás comparar trimestres.',
     kind: 'number',
     min: RUNTIME_SETTING_BOUNDS.retention_days.min,
     max: RUNTIME_SETTING_BOUNDS.retention_days.max
@@ -163,6 +246,9 @@ const RUNTIME_ROWS: readonly RuntimeRowMeta[] = [
     key: 'db_cleanup_hour',
     label: 'Hora de limpieza diaria (UTC)',
     hint: 'Hora de ejecución de limpieza automática (0–23)',
+    helpSummary:
+      'Hora en formato 24 h UTC en la que el servidor ejecuta la poda de métricas antiguas y mantenimiento rutinario de SQLite.',
+    helpExample: '6 UTC (03:00 ART en Argentina).',
     kind: 'number',
     min: RUNTIME_SETTING_BOUNDS.db_cleanup_hour.min,
     max: RUNTIME_SETTING_BOUNDS.db_cleanup_hour.max
@@ -187,7 +273,6 @@ function metricValueEqual<K extends MetricKey>(
   b: MetricThresholds[K]
 ): boolean {
   if (key === 'fan') return fanEqual(a as FanThresholds, b as FanThresholds);
-  if (key === 'wifi_weak_rssi') return a === b;
   return pairEqual(a as ThresholdPair, b as ThresholdPair);
 }
 
@@ -299,8 +384,19 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   const secKind = hEl('section', 'sb-settings-card');
   const kindHeader = hEl('div', 'sb-settings-kind-head');
   const kindTitleWrap = hEl('div', 'sb-settings-kind-title-wrap');
-  kindTitleWrap.append(
+  const kindTitleRow = hEl('div', 'sb-label-with-tip');
+  kindTitleRow.append(
     hEl('h3', 'sb-settings-card-title', 'Excepciones por clasificación del equipo'),
+    createHelpTooltip({
+      id: 'sb-help-settings-kind-overrides',
+      label: 'Excepciones por clasificación del equipo',
+      summary:
+        'Permite sobrescribir los umbrales globales únicamente para una categoría de equipo (por ejemplo, temperaturas más estrictas para NAS o señal más exigente para cámaras Wi-Fi).',
+      example: 'En Impresora, bajar Consumible impresora a 20% alerta / 10% crítico.'
+    })
+  );
+  kindTitleWrap.append(
+    kindTitleRow,
     hEl(
       'p',
       'sb-settings-card-desc',
@@ -353,7 +449,134 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   btnsWrap.append(discardBtn, saveBtn);
   actionsBar.append(dirtyLabel, btnsWrap);
 
-  inner.append(header, errorBanner, statusBanner, secGlobal, secKind, secRuntime, actionsBar);
+  const subtabsBar = hEl('div', 'sb-settings-subtabs');
+  subtabsBar.setAttribute('role', 'tablist');
+  subtabsBar.setAttribute('aria-label', 'Secciones de configuración');
+
+  const generalTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'General y umbrales');
+  generalTabBtn.type = 'button';
+  generalTabBtn.id = 'sb-settings-subtab-general';
+  generalTabBtn.setAttribute('role', 'tab');
+  generalTabBtn.setAttribute('aria-controls', 'sb-settings-general-panel');
+  generalTabBtn.setAttribute('aria-selected', 'true');
+
+  const usersTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'Usuarios');
+  usersTabBtn.type = 'button';
+  usersTabBtn.id = 'sb-settings-subtab-users';
+  usersTabBtn.setAttribute('role', 'tab');
+  usersTabBtn.setAttribute('aria-controls', 'sb-settings-users-panel');
+  usersTabBtn.setAttribute('aria-selected', 'false');
+
+  const telegramTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'Telegram');
+  telegramTabBtn.type = 'button';
+  telegramTabBtn.id = 'sb-settings-subtab-telegram';
+  telegramTabBtn.setAttribute('role', 'tab');
+  telegramTabBtn.setAttribute('aria-controls', 'sb-settings-telegram-panel');
+  telegramTabBtn.setAttribute('aria-selected', 'false');
+  subtabsBar.append(generalTabBtn, usersTabBtn, telegramTabBtn);
+
+  const generalWrap = hEl('div', 'sb-settings-general-wrap');
+  generalWrap.id = 'sb-settings-general-panel';
+  generalWrap.setAttribute('role', 'tabpanel');
+  generalWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-general');
+  generalWrap.append(errorBanner, statusBanner, secGlobal, secKind, secRuntime, actionsBar);
+
+  const usersWrap = hEl('div', 'sb-settings-users-wrap');
+  usersWrap.id = 'sb-settings-users-panel';
+  usersWrap.setAttribute('role', 'tabpanel');
+  usersWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-users');
+  usersWrap.hidden = true;
+  let usersTab: ReturnType<typeof createUsersSettingsTab> | null = null;
+  const ensureUsersTab = (): ReturnType<typeof createUsersSettingsTab> => {
+    if (!usersTab) {
+      usersTab = createUsersSettingsTab({
+        onCreate: options.onUsersCreate,
+        onUpdate: options.onUsersUpdate,
+        onDelete: options.onUsersDelete
+      });
+      usersWrap.appendChild(usersTab.element);
+    }
+    return usersTab;
+  };
+
+  const telegramWrap = hEl('div', 'sb-settings-telegram-wrap');
+  telegramWrap.id = 'sb-settings-telegram-panel';
+  telegramWrap.setAttribute('role', 'tabpanel');
+  telegramWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-telegram');
+  telegramWrap.hidden = true;
+  let telegramTab: ReturnType<typeof createTelegramSettingsTab> | null = null;
+  const ensureTelegramTab = (): ReturnType<typeof createTelegramSettingsTab> => {
+    if (!telegramTab) {
+      telegramTab = createTelegramSettingsTab({
+        onSaveSettings: options.onTelegramSaveSettings,
+        onTest: options.onTelegramTest,
+        onBulkSave: options.onTelegramBulkSave
+      });
+      telegramWrap.appendChild(telegramTab.element);
+    }
+    return telegramTab;
+  };
+
+  let isAdminRole = true;
+  let isAuthenticated = true;
+  let activeSubTab: SettingsSubTab = 'general';
+  const applyTabVisibility = (): void => {
+    generalTabBtn.hidden = isAuthenticated && !isAdminRole;
+    usersTabBtn.hidden = !isAuthenticated || !isAdminRole;
+    telegramTabBtn.hidden = !isAuthenticated;
+  };
+  const resolveAllowedSubTab = (tab: SettingsSubTab): SettingsSubTab => {
+    if (!isAuthenticated) return 'general';
+    if (!isAdminRole) return 'telegram';
+    return tab;
+  };
+  const applySubTab = (tab: SettingsSubTab, notifyOpen = true): void => {
+    applyTabVisibility();
+    const next = resolveAllowedSubTab(tab);
+    activeSubTab = next;
+    generalWrap.hidden = next !== 'general';
+    usersWrap.hidden = next !== 'users';
+    telegramWrap.hidden = next !== 'telegram';
+    generalTabBtn.classList.toggle('sb-active', next === 'general');
+    usersTabBtn.classList.toggle('sb-active', next === 'users');
+    telegramTabBtn.classList.toggle('sb-active', next === 'telegram');
+    generalTabBtn.setAttribute('aria-selected', next === 'general' ? 'true' : 'false');
+    usersTabBtn.setAttribute('aria-selected', next === 'users' ? 'true' : 'false');
+    telegramTabBtn.setAttribute('aria-selected', next === 'telegram' ? 'true' : 'false');
+    if (next === 'users') {
+      ensureUsersTab();
+      if (notifyOpen) options.onUsersOpen?.();
+    } else if (next === 'telegram') {
+      ensureTelegramTab();
+      if (notifyOpen) options.onTelegramOpen?.();
+    }
+  };
+  const tabButtons: ReadonlyArray<readonly [SettingsSubTab, HTMLButtonElement]> = [
+    ['general', generalTabBtn],
+    ['users', usersTabBtn],
+    ['telegram', telegramTabBtn]
+  ];
+  generalTabBtn.addEventListener('click', () => applySubTab('general'));
+  usersTabBtn.addEventListener('click', () => applySubTab('users'));
+  telegramTabBtn.addEventListener('click', () => applySubTab('telegram'));
+  subtabsBar.addEventListener('keydown', (ev: KeyboardEvent) => {
+    const visible = tabButtons.filter(([, btn]) => !btn.hidden);
+    if (visible.length === 0) return;
+    const curIdx = visible.findIndex(([key]) => key === activeSubTab);
+    let nextIdx = -1;
+    if (ev.key === 'ArrowRight') nextIdx = (curIdx + 1) % visible.length;
+    else if (ev.key === 'ArrowLeft') nextIdx = (curIdx - 1 + visible.length) % visible.length;
+    else if (ev.key === 'Home') nextIdx = 0;
+    else if (ev.key === 'End') nextIdx = visible.length - 1;
+    if (nextIdx < 0) return;
+    ev.preventDefault();
+    const target = visible[nextIdx];
+    if (!target) return;
+    applySubTab(target[0]);
+    target[1].focus();
+  });
+
+  inner.append(header, subtabsBar, generalWrap, usersWrap, telegramWrap);
   root.appendChild(inner);
 
   let serverPayload: SettingsApiPayload | null = null;
@@ -372,58 +595,65 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     el.classList.toggle('sb-hidden', msg.length === 0);
   };
 
-  const buildPatch = (): SettingsUpdatePatch => {
-    if (!serverPayload || !draftGlobal || !draftRuntime) return {};
-    const globalPatch: Partial<Record<MetricKey, MetricThresholds[MetricKey]>> = {};
+  const diffGlobalThresholds = (
+    baseGlobal: MetricThresholds,
+    curGlobal: Readonly<Record<MetricKey, MetricThresholds[MetricKey]>>
+  ): Partial<Record<MetricKey, MetricThresholds[MetricKey]>> => {
+    const out: Partial<Record<MetricKey, MetricThresholds[MetricKey]>> = {};
     for (const row of METRIC_ROWS) {
       const k = row.key;
-      const cur = draftGlobal[k];
-      const base = serverPayload.thresholds.global[k];
-      if (!metricValueEqual(k, cur, base)) {
-        globalPatch[k] = cur;
-      }
+      if (!metricValueEqual(k, curGlobal[k], baseGlobal[k])) out[k] = curGlobal[k];
     }
+    return out;
+  };
 
-    const byKindPatch: Partial<Record<DeviceKind, ThresholdsKindPatch | null>> = {};
+  const diffKindThresholds = (
+    serverByKind: Partial<Record<DeviceKind, Partial<MetricThresholds>>>
+  ): Partial<Record<DeviceKind, ThresholdsKindPatch | null>> => {
+    const out: Partial<Record<DeviceKind, ThresholdsKindPatch | null>> = {};
     const allKinds = new Set<DeviceKind>([
-      ...(Object.keys(serverPayload.thresholds.by_kind) as DeviceKind[]),
+      ...(Object.keys(serverByKind) as DeviceKind[]),
       ...draftByKind.keys()
     ]);
     for (const kind of allKinds) {
-      const serverMap = serverPayload.thresholds.by_kind[kind];
+      const serverMap = serverByKind[kind];
       const draftMap = draftByKind.get(kind);
       const kindDiff: Partial<Record<MetricKey, MetricThresholds[MetricKey] | null>> = {};
       for (const row of METRIC_ROWS) {
         const k = row.key;
         const sVal = serverMap?.[k];
         const dVal = draftMap?.get(k);
-        if (dVal === undefined && sVal !== undefined) {
-          kindDiff[k] = null;
-        } else if (dVal !== undefined && sVal === undefined) {
-          kindDiff[k] = dVal;
-        } else if (dVal !== undefined && sVal !== undefined && !metricValueEqual(k, dVal, sVal)) {
+        if (dVal === undefined && sVal !== undefined) kindDiff[k] = null;
+        else if (dVal !== undefined && (sVal === undefined || !metricValueEqual(k, dVal, sVal))) {
           kindDiff[k] = dVal;
         }
       }
-      if (Object.keys(kindDiff).length > 0) {
-        byKindPatch[kind] = kindDiff as ThresholdsKindPatch;
-      }
+      if (Object.keys(kindDiff).length > 0) out[kind] = kindDiff as ThresholdsKindPatch;
     }
+    return out;
+  };
 
-    const runtimePatch: Partial<Record<RuntimeSettingKey, string | number | null>> = {};
+  const diffRuntimeSettings = (
+    payload: SettingsApiPayload,
+    curRuntime: Readonly<Record<RuntimeSettingKey, string | number>>
+  ): Partial<Record<RuntimeSettingKey, string | number | null>> => {
+    const out: Partial<Record<RuntimeSettingKey, string | number | null>> = {};
     for (const row of RUNTIME_ROWS) {
       const k = row.key;
       if (clearedRuntime.has(k)) {
-        if (serverPayload.runtime_sources[k] === 'db') {
-          runtimePatch[k] = null;
-        }
+        if (payload.runtime_sources[k] === 'db') out[k] = null;
         continue;
       }
-      if (draftRuntime[k] !== serverPayload.runtime[k]) {
-        runtimePatch[k] = draftRuntime[k];
-      }
+      if (curRuntime[k] !== payload.runtime[k]) out[k] = curRuntime[k];
     }
+    return out;
+  };
 
+  const buildPatch = (): SettingsUpdatePatch => {
+    if (!serverPayload || !draftGlobal || !draftRuntime) return {};
+    const globalPatch = diffGlobalThresholds(serverPayload.thresholds.global, draftGlobal);
+    const byKindPatch = diffKindThresholds(serverPayload.thresholds.by_kind);
+    const runtimePatch = diffRuntimeSettings(serverPayload, draftRuntime);
     const thresholdsOut =
       Object.keys(globalPatch).length > 0 || Object.keys(byKindPatch).length > 0
         ? {
@@ -433,7 +663,6 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
             ...(Object.keys(byKindPatch).length > 0 ? { by_kind: byKindPatch } : {})
           }
         : undefined;
-
     return {
       ...(thresholdsOut ? { thresholds: thresholdsOut } : {}),
       ...(Object.keys(runtimePatch).length > 0
@@ -563,29 +792,6 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       return cell;
     }
 
-    if (meta.key === 'wifi_weak_rssi') {
-      const rssi = currentVal as number;
-      const rssiIn = makeNumberInput(
-        rssi,
-        `${labelPrefix} ${meta.label}`,
-        `${namePrefix}-${meta.key}-rssi`
-      );
-      rssiIn.disabled = disabled;
-      rssiIn.addEventListener('input', () => {
-        const val = parseFinite(rssiIn);
-        if (val === null || val < -120 || val > 0) {
-          setValidation(`${labelPrefix} ${meta.label}: valor entre -120 y 0 dBm.`);
-          return;
-        }
-        setValidation('');
-        onChange(val);
-      });
-      const f = hEl('label', 'sb-settings-field');
-      f.append(hEl('span', 'sb-settings-field-lbl', '≤'), rssiIn);
-      cell.append(f, hEl('span', 'sb-settings-unit', meta.unit));
-      return cell;
-    }
-
     const pair = currentVal as ThresholdPair;
     const warnIn = makeNumberInput(
       pair.warn,
@@ -599,8 +805,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     );
     warnIn.disabled = disabled;
     critIn.disabled = disabled;
-    const isDescending = meta.key === 'printer_supply';
+    const isDescending = meta.key === 'printer_supply' || meta.key === 'wifi_rssi';
     const isPct = meta.unit === '%';
+    const isDbm = meta.unit === 'dBm';
     const emit = (): void => {
       const w = parseFinite(warnIn);
       const c = parseFinite(critIn);
@@ -610,6 +817,10 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       }
       if (isPct && (w < 0 || w > 100 || c < 0 || c > 100)) {
         setValidation(`${labelPrefix} ${meta.label}: los valores deben estar entre 0 y 100%.`);
+        return;
+      }
+      if (isDbm && (w < -120 || w > 0 || c < -120 || c > 0)) {
+        setValidation(`${labelPrefix} ${meta.label}: los valores deben estar entre -120 y 0 dBm.`);
         return;
       }
       if (isDescending) {
@@ -634,6 +845,19 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     return cell;
   };
 
+  const appendMetricTitle = (title: HTMLElement, meta: MetricRowMeta, idPrefix: string): void => {
+    title.append(
+      makeIconCell(meta),
+      hEl('span', '', meta.label),
+      createHelpTooltip({
+        id: `${idPrefix}-${meta.key}`,
+        label: meta.label,
+        summary: meta.helpSummary,
+        example: meta.helpExample
+      })
+    );
+  };
+
   const renderGlobalTable = (): void => {
     globalTableBody.textContent = '';
     if (!draftGlobal) return;
@@ -641,7 +865,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       const row = hEl('div', 'sb-settings-row');
       const info = hEl('div', 'sb-settings-row-info');
       const title = hEl('div', 'sb-settings-row-title');
-      title.append(makeIconCell(meta), hEl('span', '', meta.label));
+      appendMetricTitle(title, meta, 'sb-help-global');
       info.append(title, hEl('div', 'sb-settings-row-hint', meta.hint));
       const inputs = buildThresholdInputs(
         meta,
@@ -692,7 +916,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       const row = hEl('div', `sb-settings-row${hasOverride ? ' sb-is-override' : ''}`);
       const info = hEl('div', 'sb-settings-row-info');
       const title = hEl('div', 'sb-settings-row-title');
-      title.append(makeIconCell(meta), hEl('span', '', meta.label));
+      appendMetricTitle(title, meta, `sb-help-kind-${selectedKind}`);
       const badgeCls = isPreset
         ? 'sb-settings-badge sb-badge-preset'
         : hasOverride
@@ -760,7 +984,13 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       const title = hEl('div', 'sb-settings-row-title');
       title.append(
         hEl('span', '', meta.label),
-        hEl('span', `sb-settings-badge sb-badge-${src}`, sourceBadgeLabel(src))
+        hEl('span', `sb-settings-badge sb-badge-${src}`, sourceBadgeLabel(src)),
+        createHelpTooltip({
+          id: `sb-help-rt-${k}`,
+          label: meta.label,
+          summary: meta.helpSummary,
+          example: meta.helpExample
+        })
       );
       info.append(title, hEl('div', 'sb-settings-row-hint', meta.hint));
 
@@ -905,8 +1135,36 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       setBanner(errorBanner, message);
       syncActionBar();
     },
+    openSubTab: (tab) => {
+      applySubTab(tab);
+    },
+    setRole: (isAdmin) => {
+      isAdminRole = isAdmin;
+      applySubTab(activeSubTab, false);
+    },
+    setAuthenticated: (authenticated) => {
+      isAuthenticated = authenticated;
+      applySubTab(activeSubTab, false);
+    },
+    updateUsers: (payload) => {
+      ensureUsersTab().update(payload);
+    },
+    setUsersError: (message) => {
+      ensureUsersTab().setError(message);
+    },
+    resetUsersState: () => {
+      usersTab?.reset();
+    },
+    updateTelegram: (payload, nodes, links) => {
+      ensureTelegramTab().update(payload, nodes, links);
+    },
+    resetTelegramState: () => {
+      telegramTab?.reset();
+    },
     destroy: () => {
       for (const fn of cleanups) fn();
+      usersTab?.destroy();
+      telegramTab?.destroy();
       root.remove();
     }
   };

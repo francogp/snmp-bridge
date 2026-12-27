@@ -267,17 +267,14 @@ export const dagGraphArb: fc.Arbitrary<GeneratedTopologyGraph> = buildEdgeListGr
 export const cyclicGraphArb: fc.Arbitrary<GeneratedTopologyGraph> = buildEdgeListGraphArb(0, false);
 
 export function cloneGraph(graph: GeneratedTopologyGraph): GeneratedTopologyGraph {
+  const cloneDevice = <T extends GeneratedTopologyGraph['routers'][number]>(dev: T): T => ({
+    ...dev,
+    macs: new Set(dev.macs),
+    topo: dev.topo ? { ...dev.topo, fdb: dev.topo.fdb ? [...dev.topo.fdb] : undefined } : null
+  });
   return {
-    routers: graph.routers.map((r) => ({
-      ...r,
-      macs: new Set(r.macs),
-      topo: r.topo ? { ...r.topo, fdb: r.topo.fdb ? [...r.topo.fdb] : undefined } : null
-    })),
-    switches: graph.switches.map((s) => ({
-      ...s,
-      macs: new Set(s.macs),
-      topo: s.topo ? { ...s.topo, fdb: s.topo.fdb ? [...s.topo.fdb] : undefined } : null
-    })),
+    routers: graph.routers.map(cloneDevice),
+    switches: graph.switches.map(cloneDevice),
     lldpById: new Map(
       [...graph.lldpById.entries()].map(([k, v]) => [k, v.map((nb) => ({ ...nb }))])
     ),

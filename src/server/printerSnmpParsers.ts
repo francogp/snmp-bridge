@@ -327,6 +327,69 @@ function parseHrDevIdx(rowKey: string): string {
   return dot > 0 ? rowKey.slice(0, dot) : '1';
 }
 
+function resolveSupplyClass(classNum: number | null): PrinterSupplyClass {
+  if (classNum === SUPPLY_CLASS_RECEPTACLE) return 'receptacle';
+  if (classNum === SUPPLY_CLASS_CONSUMED) return 'consumed';
+  return 'other';
+}
+
+function resolveSupplyState(rawLevel: number, supplyClass: PrinterSupplyClass): PrinterSupplyState {
+  if (rawLevel === SUPPLY_LEVEL_SOME_REMAINING) return 'some_remaining';
+  if (rawLevel === SUPPLY_LEVEL_UNKNOWN || rawLevel === SUPPLY_LEVEL_OTHER) return 'unknown';
+  if (rawLevel === 0 && supplyClass !== 'receptacle') return 'empty';
+  return 'ok';
+}
+
+function computeSupplyLevelPct(rawLevel: number, maxCapacity: number): number | null {
+  if (maxCapacity <= 0 || rawLevel < 0) return null;
+  return Math.min(PCT_MAX, Math.max(PCT_MIN, Math.round((rawLevel / maxCapacity) * PCT_MAX)));
+}
+
+function resolveColorantValue(
+  row: ReadonlyMap<number, string>,
+  rowKey: string,
+  colorantMap: ReadonlyMap<string, ReadonlyMap<number, string>>
+): string | null {
+  const colorantIdxRaw = row.get(COL_SUPPLY_COLORANT_IDX);
+  const colorantIdx = colorantIdxRaw ? parseIntVal(colorantIdxRaw) : null;
+  if (!colorantIdx || colorantIdx <= 0) return null;
+  const hrDevIdx = parseHrDevIdx(rowKey);
+  return decodeSnmpText(
+    colorantMap.get(`${hrDevIdx}.${String(colorantIdx)}`)?.get(COL_COLORANT_VALUE)
+  );
+}
+
+function parsePrinterSupplyRow(
+  rowKey: string,
+  index: number,
+  row: ReadonlyMap<number, string>,
+  colorantMap: ReadonlyMap<string, ReadonlyMap<number, string>>
+): PrinterSupply {
+  const colorantValue = resolveColorantValue(row, rowKey, colorantMap);
+  const supplyClass = resolveSupplyClass(parseIntVal(row.get(COL_SUPPLY_CLASS) ?? ''));
+  const typeNum = parseIntVal(row.get(COL_SUPPLY_TYPE) ?? '');
+  const kind: PrinterSupplyKind = (typeNum !== null && SUPPLY_TYPE_MAP.get(typeNum)) || 'other';
+  const name = decodeSnmpText(row.get(COL_SUPPLY_DESCR)) ?? `Supply ${String(index)}`;
+  const unitNum = parseIntVal(row.get(COL_SUPPLY_UNIT) ?? '');
+  const unit = unitNum !== null ? (SUPPLY_UNIT_MAP.get(unitNum) ?? null) : null;
+  const maxCapacity = parseIntVal(row.get(COL_SUPPLY_MAX) ?? '') ?? SUPPLY_LEVEL_OTHER;
+  const rawLevel = parseIntVal(row.get(COL_SUPPLY_LEVEL) ?? '') ?? SUPPLY_LEVEL_UNKNOWN;
+  const color = inferInkColor(colorantValue, name);
+  return {
+    index,
+    key: `${supplyClass}:${kind}:${color}:${String(index)}`,
+    name,
+    supply_class: supplyClass,
+    kind,
+    color,
+    raw_level: rawLevel,
+    max_capacity: maxCapacity,
+    level_pct: computeSupplyLevelPct(rawLevel, maxCapacity),
+    unit,
+    state: resolveSupplyState(rawLevel, supplyClass)
+  };
+}
+
 export function parsePrinterSupplies(
   suppliesTableOid: string,
   supplyRows: readonly KvRow[],
@@ -341,56 +404,7 @@ export function parsePrinterSupplies(
   for (const rowKey of keys) {
     const row = suppliesMap.get(rowKey);
     if (!row) continue;
-    const index = parseRowIndex(rowKey, seq++);
-    const hrDevIdx = parseHrDevIdx(rowKey);
-    const colorantIdxRaw = row.get(COL_SUPPLY_COLORANT_IDX);
-    const colorantIdx = colorantIdxRaw ? parseIntVal(colorantIdxRaw) : null;
-    const colorantValue =
-      colorantIdx && colorantIdx > 0
-        ? decodeSnmpText(
-            colorantMap.get(`${hrDevIdx}.${String(colorantIdx)}`)?.get(COL_COLORANT_VALUE)
-          )
-        : null;
-    const classNum = parseIntVal(row.get(COL_SUPPLY_CLASS) ?? '');
-    const supplyClass: PrinterSupplyClass =
-      classNum === SUPPLY_CLASS_RECEPTACLE
-        ? 'receptacle'
-        : classNum === SUPPLY_CLASS_CONSUMED
-          ? 'consumed'
-          : 'other';
-    const typeNum = parseIntVal(row.get(COL_SUPPLY_TYPE) ?? '');
-    const kind: PrinterSupplyKind = (typeNum !== null && SUPPLY_TYPE_MAP.get(typeNum)) || 'other';
-    const name = decodeSnmpText(row.get(COL_SUPPLY_DESCR)) ?? `Supply ${String(index)}`;
-    const unitNum = parseIntVal(row.get(COL_SUPPLY_UNIT) ?? '');
-    const unit = unitNum !== null ? (SUPPLY_UNIT_MAP.get(unitNum) ?? null) : null;
-    const maxCapacity = parseIntVal(row.get(COL_SUPPLY_MAX) ?? '') ?? SUPPLY_LEVEL_OTHER;
-    const rawLevel = parseIntVal(row.get(COL_SUPPLY_LEVEL) ?? '') ?? SUPPLY_LEVEL_UNKNOWN;
-    const levelPct =
-      maxCapacity > 0 && rawLevel >= 0
-        ? Math.min(PCT_MAX, Math.max(PCT_MIN, Math.round((rawLevel / maxCapacity) * PCT_MAX)))
-        : null;
-    const state: PrinterSupplyState =
-      rawLevel === SUPPLY_LEVEL_SOME_REMAINING
-        ? 'some_remaining'
-        : rawLevel === SUPPLY_LEVEL_UNKNOWN || rawLevel === SUPPLY_LEVEL_OTHER
-          ? 'unknown'
-          : rawLevel === 0 && supplyClass !== 'receptacle'
-            ? 'empty'
-            : 'ok';
-    const color = inferInkColor(colorantValue, name);
-    out.push({
-      index,
-      key: `${supplyClass}:${kind}:${color}:${String(index)}`,
-      name,
-      supply_class: supplyClass,
-      kind,
-      color,
-      raw_level: rawLevel,
-      max_capacity: maxCapacity,
-      level_pct: levelPct,
-      unit,
-      state
-    });
+    out.push(parsePrinterSupplyRow(rowKey, parseRowIndex(rowKey, seq++), row, colorantMap));
   }
   return out;
 }

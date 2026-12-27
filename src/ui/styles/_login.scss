@@ -1,3 +1,5 @@
+@use 'controls';
+
 $login-font-headline: 1.5rem;
 $login-font-title: 1.25rem;
 $login-font-submit: 0.9375rem;
@@ -252,11 +254,9 @@ $login-pass-pad-end: 46px;
 }
 
 .sb-login-input {
-  border: 1px solid var(--sb-login-input-border);
+  @include controls.control-surface;
+
   border-radius: var(--sb-radius-md);
-  background: var(--sb-login-input-bg);
-  color: var(--sb-text);
-  font-family: var(--sb-font-family);
   font-size: var(--sb-font-size-xl);
   line-height: 1.5;
   inline-size: 100%;
@@ -264,19 +264,9 @@ $login-pass-pad-end: 46px;
   padding-block: var(--sb-gap-md-plus);
   padding-inline: var(--sb-gap-lg);
 
-  &:focus-visible {
-    outline: 2px solid var(--sb-blue);
-    outline-offset: 2px;
-    border-color: var(--sb-blue);
-  }
-
   &:is(:autofill, :-webkit-autofill) {
     border-color: var(--sb-blue);
     box-shadow: $login-autofill-ring;
-  }
-
-  &[aria-invalid='true'] {
-    border-color: var(--sb-red);
   }
 }
 

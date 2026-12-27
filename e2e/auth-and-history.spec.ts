@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { TEST_AUTH_ENV } from '../tests/helpers/testAuth.ts';
+import { TEST_VIEWER_PASS, TEST_VIEWER_USER } from '../tests/helpers/testAuth.ts';
 import { startTopologyFixtureServer } from './fixtureServer.ts';
 
 const SAMPLE_TOPOLOGY = {
@@ -40,20 +40,24 @@ test('Option B login view renders unauthenticated and signs in as viewer read-on
     await expect(page.locator('#sb-login-username')).toHaveAttribute('placeholder', 'Tu usuario');
     await expect(page.locator('.sb-login-brand')).toBeVisible();
 
-    await page.fill('#sb-login-username', TEST_AUTH_ENV.AUTH_VIEWER_USER ?? 'testviewer');
+    await page.fill('#sb-login-username', TEST_VIEWER_USER);
     await page.fill('#sb-login-password', 'wrong-password');
     await page.click('.sb-login-submit');
     await expect(page.locator('.sb-login-alert')).toContainText(
       'Usuario o contraseña incorrectos.'
     );
 
-    await page.fill('#sb-login-password', TEST_AUTH_ENV.AUTH_VIEWER_PASS ?? '');
+    await page.fill('#sb-login-password', TEST_VIEWER_PASS);
     await page.click('.sb-login-submit');
 
     await page.waitForSelector('.sb-topo-view');
-    await expect(page.locator('#sb-tab-settings')).toBeHidden();
+    await expect(page.locator('#sb-tab-settings')).toBeVisible();
     await expect(page.locator('#sb-btn-refresh')).toBeHidden();
     await expect(page.locator('#sb-auth-badge')).toContainText('Solo lectura');
+    await page.click('#sb-tab-settings');
+    await expect(page.locator('#sb-settings-subtab-general')).toBeHidden();
+    await expect(page.locator('#sb-settings-subtab-users')).toBeHidden();
+    await expect(page.locator('#sb-settings-subtab-telegram')).toBeVisible();
   } finally {
     await srv.close();
   }

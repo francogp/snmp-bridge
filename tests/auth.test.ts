@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { AuthService, SESSION_RENEW_INTERVAL_SEC } from '../src/server/auth.ts';
 import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB, SCHEMA_VERSION } from '../src/server/db.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { updateManagedUser } from '../src/server/usersDb.ts';
+import { MAX_AUTH_PASSWORD_LEN } from '../src/shared/auth.ts';
+import { seedTestManagedUser, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const openDbs: MetricsDB[] = [];
@@ -49,11 +51,10 @@ function baseEnv(overrides: Record<string, string | undefined> = {}): NodeJS.Pro
 }
 
 describe('loadSettings auth validation', () => {
-  it('loads valid admin and viewer credentials with defaults', () => {
+  it('loads valid super-admin credentials with defaults', () => {
     const s = loadSettings(baseEnv());
     expect(s.authPublicViewer).toBe(false);
     expect(s.authAdminUser).toBe('testadmin');
-    expect(s.authViewerUser).toBe('testviewer');
     expect(s.authSessionTtlSec).toBe(7 * 86400);
     expect(s.authCookieSecure).toBe('auto');
     expect(s.authSessionSecret).toHaveLength(64);
@@ -65,68 +66,20 @@ describe('loadSettings auth validation', () => {
     expect(a.authSessionSecret).toBe(b.authSessionSecret);
   });
 
-  it('rejects missing or placeholder admin/viewer credentials', () => {
+  it('rejects missing or placeholder admin credentials', () => {
     expect(() => loadSettings(baseEnv({ AUTH_ADMIN_USER: undefined }))).toThrow(/AUTH_ADMIN_USER/);
     expect(() =>
       loadSettings(baseEnv({ AUTH_ADMIN_PASS: 'change-me-strong-admin-password' }))
     ).toThrow(/AUTH_ADMIN_PASS/);
-    expect(() => loadSettings(baseEnv({ AUTH_VIEWER_PASS: 'admin123' }))).toThrow(
-      /AUTH_VIEWER_PASS/
-    );
-    expect(() => loadSettings(baseEnv({ AUTH_VIEWER_PASS: 'short1' }))).toThrow(/AUTH_VIEWER_PASS/);
-    expect(() => loadSettings(baseEnv({ AUTH_VIEWER_PASS: 'your-viewer-pass' }))).toThrow(
-      /AUTH_VIEWER_PASS/
-    );
   });
 
-  it('rejects duplicate admin and viewer usernames case-insensitively', () => {
-    expect(() =>
-      loadSettings(baseEnv({ AUTH_ADMIN_USER: 'Admin', AUTH_VIEWER_USER: 'admin' }))
-    ).toThrow(/distinct/i);
-  });
-
-  it('allows omitted viewer credentials to disable the viewer account and requires both when set', () => {
-    const publicViewer = loadSettings(
-      baseEnv({
-        AUTH_PUBLIC_VIEWER: 'true',
-        AUTH_VIEWER_USER: undefined,
-        AUTH_VIEWER_PASS: undefined
-      })
+  it('fails loudly when legacy AUTH_VIEWER_USER or AUTH_VIEWER_PASS is set', () => {
+    expect(() => loadSettings(baseEnv({ AUTH_VIEWER_USER: 'legacyviewer' }))).toThrow(
+      /AUTH_VIEWER_USER and AUTH_VIEWER_PASS were removed/i
     );
-    expect(publicViewer.authPublicViewer).toBe(true);
-    expect(publicViewer.authViewerUser).toBeNull();
-    expect(publicViewer.authViewerPass).toBeNull();
-
-    const adminOnly = loadSettings(
-      baseEnv({
-        AUTH_PUBLIC_VIEWER: 'false',
-        AUTH_VIEWER_USER: undefined,
-        AUTH_VIEWER_PASS: undefined
-      })
+    expect(() => loadSettings(baseEnv({ AUTH_VIEWER_PASS: 'LegacyViewerPass!99' }))).toThrow(
+      /AUTH_VIEWER_USER and AUTH_VIEWER_PASS were removed/i
     );
-    expect(adminOnly.authPublicViewer).toBe(false);
-    expect(adminOnly.authViewerUser).toBeNull();
-    expect(adminOnly.authViewerPass).toBeNull();
-
-    expect(() =>
-      loadSettings(
-        baseEnv({
-          AUTH_PUBLIC_VIEWER: 'true',
-          AUTH_VIEWER_USER: 'onlyuser',
-          AUTH_VIEWER_PASS: undefined
-        })
-      )
-    ).toThrow(/Both AUTH_VIEWER_USER and AUTH_VIEWER_PASS must be set together/i);
-
-    expect(() =>
-      loadSettings(
-        baseEnv({
-          AUTH_PUBLIC_VIEWER: 'false',
-          AUTH_VIEWER_USER: 'onlyuser',
-          AUTH_VIEWER_PASS: undefined
-        })
-      )
-    ).toThrow(/Both AUTH_VIEWER_USER and AUTH_VIEWER_PASS must be set together/i);
   });
 
   it('validates AUTH_SESSION_TTL_DAYS, AUTH_SESSION_SECRET, AUTH_COOKIE_SECURE, and RETENTION_DAYS max', () => {
@@ -187,8 +140,8 @@ describe('SQLite v6 migration, rollups, and chunked cleanup', () => {
     const db = new MetricsDB(dbPath, 30);
     db.open();
     openDbs.push(db);
-    expect(SCHEMA_VERSION).toBe(7);
-    expect(db.getMeta('schema_version')).toBe('7');
+    expect(SCHEMA_VERSION).toBe(11);
+    expect(db.getMeta('schema_version')).toBe('11');
     expect(db.getNodeOverrides().get('dev:AA:BB:CC:DD:EE:FF')?.display_name).toBe('NAS');
     expect(db.getNodeOverrides().get('dev:AA:BB:CC:DD:EE:FF')?.wol_enabled).toBe(true);
   });
@@ -268,5 +221,67 @@ describe('AuthService sliding sessions and revocation', () => {
     );
     const auth2 = new AuthService(settings2, db, 1_000_000 + SESSION_RENEW_INTERVAL_SEC + 20);
     expect(auth2.resolveSession(cookie, 1_000_000 + SESSION_RENEW_INTERVAL_SEC + 20)).toBeNull();
+  });
+
+  it('authenticates SQLite managed users, enforces MAX_AUTH_PASSWORD_LEN, and revokes sessions', async () => {
+    const { db, dbPath } = makeTempDb(30);
+    const settings = loadSettings(baseEnv({ DB_PATH: dbPath }));
+    const auth = new AuthService(settings, db, 1_000_000);
+    const conn = db.getConnection();
+
+    await seedTestManagedUser(conn, 'testadmin', {
+      username: 'Ana',
+      password: 'AnaStrongPassword!1',
+      role: 'viewer',
+      telegramChatId: '@AnaChat',
+      nowTs: 1_000_000
+    });
+    await seedTestManagedUser(conn, 'testadmin', {
+      username: 'SubAdmin',
+      password: 'SubAdminPassword!1',
+      role: 'admin',
+      nowTs: 1_000_000
+    });
+
+    expect(auth.isSuperAdmin('TESTADMIN')).toBe(true);
+    expect(auth.isSuperAdmin('SubAdmin')).toBe(false);
+    expect(auth.getSuperAdminUsername()).toBe('testadmin');
+
+    // Oversized password rejected pre-scrypt
+    const tooLong = await auth.authenticate(
+      'Ana',
+      'x'.repeat(MAX_AUTH_PASSWORD_LEN + 1),
+      '127.0.0.1',
+      1_000_000
+    );
+    expect(tooLong.status).toBe('invalid_credentials');
+
+    // Valid viewer login + delivery authorization
+    const login = await auth.authenticate('ana', 'AnaStrongPassword!1', '127.0.0.1', 1_000_001);
+    expect(login.status).toBe('ok');
+    if (login.status !== 'ok') return;
+
+    const contacts = auth.listActiveAccountContacts();
+    expect(contacts.get('testadmin')).toEqual({ role: 'admin', assignedChatId: null });
+    expect(contacts.get('ana')).toEqual({ role: 'viewer', assignedChatId: '@anachat' });
+    expect(contacts.get('subadmin')).toEqual({ role: 'admin', assignedChatId: null });
+
+    expect(auth.isDeliveryAuthorized('ana', '@AnaChat')).toBe(true);
+    expect(auth.isDeliveryAuthorized('ana', '999999999')).toBe(false);
+    expect(auth.isDeliveryAuthorized('subadmin', '999999999')).toBe(true);
+    expect(auth.isDeliveryAuthorized('testadmin', '-1005785295871')).toBe(true);
+
+    // Revoking sessions clears LRU cache and DB
+    const anaCookie = `sb_session=${login.rawToken}`;
+    expect(auth.resolveSession(anaCookie, 1_000_010)?.session.username).toBe('Ana');
+    updateManagedUser(
+      conn,
+      { username_lower: 'ana', active: false, now_ts: 1_000_020 },
+      'testadmin'
+    );
+    auth.revokeUserSessions('ana');
+    expect(auth.resolveSession(anaCookie, 1_000_020)).toBeNull();
+    expect(auth.isDeliveryAuthorized('ana', '@AnaChat')).toBe(false);
+    expect(auth.listActiveAccountContacts().has('ana')).toBe(false);
   });
 });

@@ -17,7 +17,6 @@ import { TEST_AUTH_ENV, loginTestAdmin } from '../tests/helpers/testAuth.ts';
 const SITE_NAME = 'Homelab';
 const REFRESH_SEC = '30';
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
-const LEGACY_HTML_PATH = resolve(process.cwd(), 'app', 'static', 'topology.html');
 const PARITY_ETAG = '"parity-etag-1"';
 
 const FIXTURE_TOPOLOGY = {
@@ -260,39 +259,30 @@ async function waitForTopology(page: Page, baseUrl: string): Promise<void> {
   await expect(page.locator('svg path').first()).toBeAttached();
 }
 
-test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)', () => {
-  test('header controls, legend, SVG nodes/links, detail panel, history, prefs, and refresh match', async ({
+test.describe('Playwright parity: TS/Vite topology UI', () => {
+  test('header controls, legend, SVG nodes/links, detail panel, history, prefs, and refresh work', async ({
     browser
   }) => {
-    const mainUrl = process.env.PARITY_MAIN_URL;
     const tsUrl = process.env.PARITY_TS_URL;
 
-    const mainSrv = mainUrl ? null : await startParityServer(LEGACY_HTML_PATH, false);
     const tsSrv = tsUrl ? null : await startParityServer(join(DIST_UI_DIR, 'index.html'), true);
-    const effectiveMainUrl = mainUrl ?? mainSrv?.url ?? '';
     const effectiveTsUrl = tsUrl ?? tsSrv?.url ?? '';
 
-    const mainCtx = await browser.newContext();
     const tsCtx = await browser.newContext();
-    const mainPage = await mainCtx.newPage();
     const tsPage = await tsCtx.newPage();
 
     try {
-      await waitForTopology(mainPage, effectiveMainUrl);
       await waitForTopology(tsPage, effectiveTsUrl);
       if (tsSrv) {
         await expect(tsPage.locator('#app')).toHaveAttribute('data-refresh-seconds', REFRESH_SEC);
       }
 
-      // 1. Header controls & button labels parity (normalize diacritics for Topología / Histórico)
+      // 1. Header controls & button labels (normalize diacritics for Topología / Histórico)
       const stripDiacritics = (text: string): string =>
         text
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '')
           .toLowerCase();
-      const mainHeaderText = stripDiacritics(
-        (await mainPage.locator('header').textContent()) ?? ''
-      );
       const tsHeaderText = stripDiacritics((await tsPage.locator('header').textContent()) ?? '');
       for (const label of [
         'Refrescar',
@@ -301,23 +291,12 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         'Historico',
         'Expandir hosts'
       ]) {
-        expect(mainHeaderText).toContain(stripDiacritics(label));
         expect(tsHeaderText).toContain(stripDiacritics(label));
       }
 
-      // 2. Legend item count and exact text parity
-      const mainLegendTexts = await mainPage.locator('.lg-item').allTextContents();
+      // 2. Legend item count and group titles
       const tsLegendTexts = await tsPage.locator('.sb-lg-item').allTextContents();
-      const normalizeLegend = (arr: string[]): string[] =>
-        arr
-          .map((t) =>
-            t
-              .trim()
-              .normalize('NFD')
-              .replaceAll(/\p{Diacritic}/gu, '')
-          )
-          .sort((a, b) => a.localeCompare(b));
-      expect(normalizeLegend(tsLegendTexts)).toEqual(normalizeLegend(mainLegendTexts));
+      expect(tsLegendTexts.length).toBeGreaterThanOrEqual(10);
       const tsLegendGroups = await tsPage.locator('.sb-lg-group-title').allTextContents();
       expect(tsLegendGroups.map((t) => t.trim())).toEqual([
         'Equipos',
@@ -326,7 +305,7 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         'Alertas'
       ]);
 
-      // 3. SVG topology node labels & links parity
+      // 3. SVG topology node labels & links
       for (const nodeLabel of [
         'MikroTik-Core',
         'ether1-WAN',
@@ -336,70 +315,49 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
         'Archer-AX55',
         'MyPhone'
       ]) {
-        await expect(mainPage.locator('svg')).toContainText(nodeLabel);
         await expect(tsPage.locator('svg.sb-svg')).toContainText(nodeLabel);
       }
 
-      const mainLinkCount = await mainPage.locator('svg path').count();
       const tsLinkCount = await tsPage.locator('svg.sb-svg .sb-layer-links path').count();
-      expect(tsLinkCount).toBe(mainLinkCount);
+      expect(tsLinkCount).toBe(FIXTURE_TOPOLOGY.links.length);
 
-      // 3b. Detail panel parity (click MikroTik-Core, verify drawer opens and closes)
-      await mainPage
-        .locator('svg g')
-        .filter({ hasText: 'MikroTik-Core' })
-        .locator('rect')
-        .first()
-        .click({ position: { x: 12, y: 12 } });
+      // 3b. Detail panel (click MikroTik-Core, verify drawer opens and closes)
       await tsPage
         .locator('svg.sb-svg .sb-layer-nodes > g')
         .filter({ hasText: 'MikroTik-Core' })
         .locator('text')
         .first()
         .click();
-      await expect(mainPage.locator('#detail-panel')).toBeVisible();
       await expect(tsPage.locator('.sb-detail-panel')).toBeVisible();
-      await expect(mainPage.locator('#detail-panel')).toContainText('192.168.88.1');
       await expect(tsPage.locator('.sb-detail-panel')).toContainText('192.168.88.1');
-      await mainPage.locator('#detail-panel .dp-close').click();
       await tsPage.locator('.sb-detail-panel .sb-dp-close').click();
-      await expect(mainPage.locator('#detail-panel')).toBeHidden();
       await expect(tsPage.locator('.sb-detail-panel')).toBeHidden();
 
-      // 4. Status bar collectors parity
+      // 4. Status bar collectors
       for (const collector of ['Router', 'Switch', 'Wi-Fi', 'NVR']) {
-        await expect(mainPage.locator('#status-bar')).toContainText(collector);
         await expect(tsPage.locator('.sb-status-row')).toContainText(collector);
       }
 
-      // 5. History 24h view parity
-      await mainPage.locator('#tab-hist').click();
+      // 5. History 24h view
       await tsPage.locator('#sb-tab-hist').click();
-      await expect(mainPage.locator('.chart-card').first()).toBeVisible();
       await expect(tsPage.locator('.sb-chart-card').first()).toBeVisible();
-      const mainChartCount = await mainPage.locator('.chart-card').count();
       const tsChartCount = await tsPage.locator('.sb-chart-card').count();
-      // migracion adds extra history charts (e.g., per-port/NVR), so require at least main parity
-      expect(tsChartCount).toBeGreaterThanOrEqual(mainChartCount);
+      expect(tsChartCount).toBeGreaterThanOrEqual(4);
 
       // Return to topology and verify expand_all_hosts + refresh persistence
-      await mainPage.locator('#tab-topo').click();
       await tsPage.locator('#sb-tab-topo').click();
 
-      await mainPage.locator('#chk-expand-all').check();
       await tsPage.locator('#sb-chk-expand-all').check();
-      await mainPage.locator('#btn-refresh').click();
       await tsPage.locator('#sb-btn-refresh').click();
 
-      if (mainSrv && tsSrv) {
+      if (tsSrv) {
         await expect
           .poll(() => tsPage.evaluate(() => window.localStorage.getItem('sb_pref_expand_all:')))
           .toBe('1');
-        await expect.poll(() => mainSrv.getRefreshCount()).toBeGreaterThanOrEqual(1);
         await expect.poll(() => tsSrv.getRefreshCount()).toBeGreaterThanOrEqual(1);
       }
 
-      // 6. ETag 304 parity on /topology/data
+      // 6. ETag 304 on /topology/data
       const tsData = await tsPage.request.get(`${effectiveTsUrl}/topology/data`);
       expect(tsData.status()).toBe(200);
       const etag = tsData.headers().etag ?? '';
@@ -409,9 +367,7 @@ test.describe('Playwright parity: main (legacy HTML) vs migracion (TS/Vite UI)',
       });
       expect(tsNotMod.status()).toBe(304);
     } finally {
-      await mainCtx.close();
       await tsCtx.close();
-      if (mainSrv) await mainSrv.close();
       if (tsSrv) await tsSrv.close();
     }
   });

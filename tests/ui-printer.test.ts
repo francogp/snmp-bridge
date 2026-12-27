@@ -4,6 +4,9 @@
  */
 import { describe, expect, it } from 'vite-plus/test';
 
+import { ALERT_CATEGORY_META } from '../src/shared/alertRegistry.ts';
+import { resolveDeviceKind } from '../src/shared/deviceKindResolver.ts';
+import { getNodeAlerts } from '../src/shared/nodeAlerts.ts';
 import { DEFAULT_THRESHOLDS } from '../src/shared/thresholds.ts';
 import type { PrinterTelemetry, TopologyNode } from '../src/shared/types.ts';
 import {
@@ -17,9 +20,7 @@ import {
   formatPrinterSupplyKind,
   formatPrinterSupplyState
 } from '../src/ui/detailLabels.ts';
-import { resolveDeviceKind } from '../src/ui/deviceIcons.ts';
 import { computeResetSafePageDelta, renderHistoryCharts } from '../src/ui/historyView.ts';
-import { ALERT_CATEGORY_META, getNodeAlerts } from '../src/ui/nodeAlerts.ts';
 import { nodeSize } from '../src/ui/nodeGeometry.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
 import { drawLinkLabel } from '../src/ui/rendererLinkLabels.ts';
@@ -93,7 +94,8 @@ describe('UI printer integration', () => {
   it('auto-resolves device kind to printer without mutating manual icon_kind', () => {
     expect(resolveDeviceKind(makeHostNode(makePrinter()))).toBe('printer');
     expect(resolveDeviceKind(makeHostNode(makePrinter(), { icon_kind: 'iot' }))).toBe('iot');
-    expect(ALERT_CATEGORY_META.get('printer')?.label).toBe('Impresora');
+    expect(ALERT_CATEGORY_META.get('printer_supply')?.label).toBe('Consumibles');
+    expect(ALERT_CATEGORY_META.get('printer_fault')?.label).toBe('Atasco / error');
   });
 
   it('ignores printer offline/warmup flags, evaluates dynamic thresholds, protects receptacle 0%, and prefers crit on ink dedup', () => {
@@ -279,7 +281,7 @@ describe('UI printer integration', () => {
       })
     );
     const alerts = getNodeAlerts(node, DEFAULT_THRESHOLDS);
-    expect(alerts.filter((a) => a.category === 'printer')).toHaveLength(1);
+    expect(alerts.filter((a) => a.category === 'printer_supply')).toHaveLength(1);
     expect(alerts[0]?.label).toContain('8%');
   });
 

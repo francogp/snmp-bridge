@@ -1,6 +1,7 @@
 /**
  * Metric gauge entries and color thresholds for the SVG topology UI.
  */
+import { resolveDeviceKind } from '../shared/deviceKindResolver.ts';
 import { fullestDisk, shortDiskLabel } from '../shared/diskFormat.ts';
 import {
   DEFAULT_THRESHOLDS,
@@ -9,7 +10,6 @@ import {
   type ThresholdsConfig
 } from '../shared/thresholds.ts';
 import type { TopologyNode } from '../shared/types.ts';
-import { resolveDeviceKind } from './deviceIcons.ts';
 import {
   COLOR_CRIT,
   COLOR_OK,

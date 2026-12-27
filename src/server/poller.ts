@@ -37,7 +37,8 @@ import {
   type WifiBand,
   type WolResult
 } from '../shared/types.ts';
-import { isManagedInfraId, isNodeWolOnline } from '../shared/wol.ts';
+import { isManagedInfraId, isNodeWolOnline, WOL_WAKE_TIMEOUT_MS } from '../shared/wol.ts';
+import type { ActiveAccountContact } from './auth.ts';
 import type { HistoryFormatInput } from './historyQueries.ts';
 import { collectDhcpBatch } from './pollerDhcpCollector.ts';
 import { collectAllPrinters, type PrinterDataEntry } from './pollerPrinterCollector.ts';
@@ -53,6 +54,16 @@ import {
   computeNextSettingsState,
   resolveEffectiveRuntimeSettings
 } from './pollerSettings.ts';
+import {
+  buildCollectorHealthSnapshot,
+  initPollerTelegram,
+  TELEGRAM_RESOLVED_TTL_SEC
+} from './pollerTelegram.ts';
+import type { TelegramClient } from './telegramClient.ts';
+import { deleteTelegramNodeData, pruneTelegramDeliveryState } from './telegramDb.ts';
+import type { TelegramEvaluator } from './telegramEvaluator.ts';
+
+export type RebuildReason = 'poll' | 'mutation' | 'discovery_progress' | 'wol_probe';
 
 function isWirelessWifiBand(band: WifiBand | undefined): boolean {
   return band === '2.4G' || band === '5G' || band === '6G';
@@ -74,6 +85,7 @@ export function shouldUpdateLastBand(
 import { isIpInCidr, type Settings } from './config.ts';
 import {
   MAX_AUTO_ANCHOR_AGE_SEC,
+  type CameraHistoryEntry,
   type DbNodeIdentity,
   type DbNodeOverride,
   type DbOfflineNode,
@@ -128,7 +140,6 @@ const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_BAD_GATEWAY = 502;
 
 const WOL_FAST_PROBE_INTERVAL_MS = 5_000;
-const WOL_FAST_PROBE_WINDOW_MS = 60_000;
 const WOL_GLOBAL_MAX_PER_WINDOW = 5;
 const WOL_GLOBAL_WINDOW_MS = 10_000;
 const ANCHOR_REFRESH_INTERVAL_SEC = 300;
@@ -283,6 +294,12 @@ export class BridgeState {
   private static readonly RUNTIME_SETTINGS_META_KEY = 'runtime_settings_v1';
   private snapshotDirty = false;
   private lastRefreshMono = 0;
+  private cameraHistory = new Map<string, CameraHistoryEntry>();
+  private firstPollAllDone = false;
+  private firstPrinterPollSettled: boolean;
+  private telegramStopInFlight: Promise<void> | null = null;
+  public readonly telegramClient: TelegramClient;
+  public readonly telegramEvaluator: TelegramEvaluator;
 
   public constructor(
     settings: Settings,
@@ -295,6 +312,10 @@ export class BridgeState {
     this.snmp = snmp;
     this.tplink = tplink;
     this.initialDiscoveryDone = !settings.snmpDiscoveryEnabled;
+    this.firstPrinterPollSettled = !settings.printerEnabled;
+    const tg = initPollerTelegram(settings, db, () => this.s);
+    this.telegramClient = tg.client;
+    this.telegramEvaluator = tg.evaluator;
     this.oui = new OuiResolver(
       db,
       settings.ouiSourceUrl,
@@ -418,6 +439,12 @@ export class BridgeState {
     }
   }
 
+  public async waitForTelegramStop(): Promise<void> {
+    if (this.telegramStopInFlight) {
+      await this.telegramStopInFlight;
+    }
+  }
+
   public stop(): void {
     this.stopped = true;
     if (this.cleanupTimer !== null) {
@@ -433,6 +460,7 @@ export class BridgeState {
       this.wolProbeTimer = null;
     }
     this.wakingTargets.clear();
+    this.telegramStopInFlight ??= this.telegramClient.stop();
     this.flushSnapshot();
     for (const t of this.timers) {
       clearInterval(t);
@@ -472,7 +500,8 @@ export class BridgeState {
         this.collectDhcpOnce(skipOpts)
       ]);
       await this.collectWinOnce();
-      this.rebuildTopology();
+      this.firstPollAllDone = true;
+      this.rebuildTopology(undefined, undefined, 'poll');
       if (this.s.printerEnabled && !this.stopped) {
         void this.collectPrintersOnce();
       }
@@ -578,7 +607,7 @@ export class BridgeState {
       let discoveredBatch = 0;
       this.discoveryTotal = candidates.length;
       this.discoveryDone = 0;
-      if (this.discoveryTotal > 0) this.rebuildTopology();
+      if (this.discoveryTotal > 0) this.rebuildTopology(undefined, undefined, 'discovery_progress');
       await runWithConcurrency(candidates, this.s.snmpDiscoveryConcurrency, async (ipStr) => {
         try {
           const info = await this.snmp.probeDevice(ipStr);
@@ -610,7 +639,7 @@ export class BridgeState {
         } finally {
           this.discoveryDone += 1;
           if (this.discoveryDone % 4 === 0 || this.discoveryDone === this.discoveryTotal) {
-            this.rebuildTopology();
+            this.rebuildTopology(undefined, undefined, 'discovery_progress');
           }
         }
       });
@@ -626,7 +655,7 @@ export class BridgeState {
       this.discoveryInFlight = false;
       this.discoveryDone = 0;
       this.discoveryTotal = 0;
-      this.rebuildTopology();
+      this.rebuildTopology(undefined, undefined, 'poll');
     }
   }
 
@@ -664,36 +693,59 @@ export class BridgeState {
     return this.routerQueuesByHost.get(target.hostname) ?? [];
   }
 
+  private mapWithComputedRates<
+    T extends {
+      readonly in_octets?: number | null;
+      readonly out_octets?: number | null;
+      readonly bytes_in?: number | null;
+      readonly bytes_out?: number | null;
+    }
+  >(
+    items: readonly T[],
+    keyOf: (item: T) => string,
+    monoNow: number,
+    uptimeSec: number | null,
+    inOf: (item: T) => number | null,
+    outOf: (item: T) => number | null
+  ): Array<T & { rx_mbps: number | null; tx_mbps: number | null }> {
+    return items.map((item) => {
+      const key = keyOf(item);
+      const inVal = inOf(item);
+      const outVal = outOf(item);
+      const [rx, tx] = computeRate(
+        this.prevRates.get(key) ?? null,
+        monoNow,
+        uptimeSec,
+        inVal,
+        outVal
+      );
+      this.prevRates.set(key, [monoNow, uptimeSec, inVal, outVal]);
+      return { ...item, rx_mbps: rx, tx_mbps: tx };
+    });
+  }
+
   private async collectRouterDeviceMetrics(
     dev: ManagedDevice,
     nowTs: number,
     monoNow: number
   ): Promise<void> {
     const m = await this.snmp.collectRouterMetrics(dev.ip, dev.sys_descr);
-    const interfaces = m.interfaces.map((it) => {
-      const key = `${dev.id}:${it.name}`;
-      const [rx, tx] = computeRate(
-        this.prevRates.get(key) ?? null,
-        monoNow,
-        m.uptime_sec,
-        it.in_octets,
-        it.out_octets
-      );
-      this.prevRates.set(key, [monoNow, m.uptime_sec, it.in_octets, it.out_octets]);
-      return { ...it, rx_mbps: rx, tx_mbps: tx };
-    });
-    const rawQueues = (m.queues ?? []).map((q) => {
-      const key = `${dev.id}:queue:${q.name}`;
-      const [rx, tx] = computeRate(
-        this.prevRates.get(key) ?? null,
-        monoNow,
-        m.uptime_sec,
-        q.bytes_in,
-        q.bytes_out
-      );
-      this.prevRates.set(key, [monoNow, m.uptime_sec, q.bytes_in, q.bytes_out]);
-      return { ...q, rx_mbps: rx, tx_mbps: tx };
-    });
+    const interfaces = this.mapWithComputedRates(
+      m.interfaces,
+      (it) => `${dev.id}:${it.name}`,
+      monoNow,
+      m.uptime_sec,
+      (it) => it.in_octets,
+      (it) => it.out_octets
+    );
+    const rawQueues = this.mapWithComputedRates(
+      m.queues ?? [],
+      (q) => `${dev.id}:queue:${q.name}`,
+      monoNow,
+      m.uptime_sec,
+      (q) => q.bytes_in,
+      (q) => q.bytes_out
+    );
     const restQueues = this.getRestQueuesForDevice(dev);
     const queues = restQueues.length ? mergeQueueHierarchy(rawQueues, restQueues) : rawQueues;
     dev.metrics = { ...m, interfaces, queues };
@@ -732,18 +784,14 @@ export class BridgeState {
     monoNow: number
   ): Promise<void> {
     const m = await this.snmp.collectSwitchMetrics(dev.ip, dev.version, dev.sys_descr);
-    const ports = m.ports.map((p) => {
-      const key = `${dev.id}:${p.port}`;
-      const [rx, tx] = computeRate(
-        this.prevRates.get(key) ?? null,
-        monoNow,
-        m.uptime_sec,
-        p.in_octets,
-        p.out_octets
-      );
-      this.prevRates.set(key, [monoNow, m.uptime_sec, p.in_octets, p.out_octets]);
-      return { ...p, rx_mbps: rx, tx_mbps: tx };
-    });
+    const ports = this.mapWithComputedRates(
+      m.ports,
+      (p) => `${dev.id}:${p.port}`,
+      monoNow,
+      m.uptime_sec,
+      (p) => p.in_octets,
+      (p) => p.out_octets
+    );
     dev.metrics = { ...m, ports };
     dev.last_ok_ts = nowTs;
     dev.miss_count = 0;
@@ -812,7 +860,7 @@ export class BridgeState {
           dev.miss_count += 1;
         }
       });
-      if (!opts?.skipRebuild) this.rebuildTopology();
+      if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
     })();
     this.metricsInFlight = task;
     try {
@@ -929,7 +977,7 @@ export class BridgeState {
       const temp = typeof stats.temp_c === 'number' ? stats.temp_c : null;
       this.db.writeDeviceSample(nowTs, ipStr, cpu, mem, up, temp);
     });
-    if (!opts?.skipRebuild) this.rebuildTopology();
+    if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
   }
 
   public async collectTopoOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
@@ -949,7 +997,7 @@ export class BridgeState {
           // Keep last topology snapshot
         }
       });
-      if (!opts?.skipRebuild) this.rebuildTopology();
+      if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
       await this.discoverHostSnmpv3(opts);
     })();
     this.topoInFlight = task;
@@ -990,7 +1038,7 @@ export class BridgeState {
           );
         }
       }
-      if (!opts?.skipRebuild) this.rebuildTopology();
+      if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
     })();
     this.wifiInFlight = task;
     try {
@@ -1013,12 +1061,12 @@ export class BridgeState {
         this.nvrData = data;
         this.nvrLastOkTs = nowTs;
         this.nvrLastErr = null;
-        this.db.updateAndGetCameraHistory(nowTs, data.cameras);
+        this.cameraHistory = this.db.updateAndGetCameraHistory(nowTs, data.cameras);
         this.db.writeDeviceSample(nowTs, 'nvr', null, data.mem_used_pct, data.uptime_sec);
       } catch (err) {
         this.nvrLastErr = err instanceof Error ? err.message : String(err);
       }
-      if (!opts?.skipRebuild) this.rebuildTopology();
+      if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
     })();
     this.nvrInFlight = task;
     try {
@@ -1056,7 +1104,7 @@ export class BridgeState {
         this.dhcpConflicts = batchState.dhcpConflicts;
         this.lastDhcpFingerprint = nextFp;
         if (nextFp !== prevFp && !opts?.skipRebuild && !this.pollInFlight && !this.stopped) {
-          this.rebuildTopology();
+          this.rebuildTopology(undefined, undefined, 'poll');
         }
       })
       .finally(() => {
@@ -1108,6 +1156,8 @@ export class BridgeState {
       await this.printerInFlight;
       return;
     }
+    const wasFirstUnsettled = !this.firstPrinterPollSettled;
+    let rebuilt = false;
     const run = async (): Promise<void> => {
       const res = await collectAllPrinters({
         settings: this.s,
@@ -1130,13 +1180,19 @@ export class BridgeState {
       if (this.stopped) return;
       this.printerLastCollectedAt = res.collectedAt;
       this.printerLastError = res.lastError;
+      this.firstPrinterPollSettled = true;
       if (res.changed) {
-        this.rebuildTopology();
+        rebuilt = true;
+        this.rebuildTopology(undefined, undefined, 'poll');
       }
     };
     const p = run().finally(() => {
+      this.firstPrinterPollSettled = true;
       this.deletedPrinterKeys.clear();
       this.printerInFlight = null;
+      if (wasFirstUnsettled && !rebuilt && !this.stopped) {
+        this.rebuildTopology(undefined, undefined, 'poll');
+      }
     });
     this.printerInFlight = p;
     await p;
@@ -1299,6 +1355,8 @@ export class BridgeState {
     }
     const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
     this.db.linkNodeIdentityWithMerge(nodeId, normMac, nowTs);
+    this.telegramClient.cancelNode(secondaryId);
+    this.telegramEvaluator.handleNodeMerged(secondaryId, nodeId);
     this.reloadNodeIdentities();
     this.nodeOverrides = this.db.getNodeOverrides();
     this.offlineNodes = this.db.getOfflineNodes();
@@ -1371,6 +1429,9 @@ export class BridgeState {
     this.db.clearOfflineNodes([nodeId]);
     this.db.deleteNodeOverride(nodeId);
     this.db.deleteNodeIdentitiesForNode(nodeId);
+    deleteTelegramNodeData(this.db.getConnection(), nodeId);
+    this.telegramClient.cancelNode(nodeId);
+    this.telegramEvaluator.evictNode(nodeId);
     for (const [k, ident] of this.nodeIdentities) {
       if (ident.node_id === nodeId) this.nodeIdentities.delete(k);
     }
@@ -1416,6 +1477,10 @@ export class BridgeState {
     const isNowRetained = isRetainedState(saved, alertMode);
     const nextOv = this.db.setNodeState(nodeId, saved, alertMode, nowTs);
     this.nodeOverrides.set(nextOv.node_id, nextOv);
+    if (alertMode === 'ignored') {
+      this.telegramClient.cancelNode(nodeId);
+      this.telegramEvaluator.silenceNode(nodeId);
+    }
     if (wasRetained && !isNowRetained && !this.isLiveConnectedNode(nodeId) && offlineRow) {
       this.db.resetOfflineSinceTs(nodeId, nowTs);
       this.offlineNodes.set(nodeId, { ...offlineRow, offline_since_ts: nowTs });
@@ -1548,7 +1613,7 @@ export class BridgeState {
 
     this.wolCooldownByMac.set(normMac, nowMs);
     this.wolGlobalTimestamps.push(nowMs);
-    this.scheduleWolFastProbe(normMac, nowMs + WOL_FAST_PROBE_WINDOW_MS);
+    this.scheduleWolFastProbe(normMac, nowMs + WOL_WAKE_TIMEOUT_MS);
     return {
       ok: true,
       node_id: nodeId,
@@ -1588,7 +1653,7 @@ export class BridgeState {
       ]);
       const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
       const localRows = this.readStickyLocalArp(nowTs);
-      this.rebuildTopology(nowTs, localRows);
+      this.rebuildTopology(nowTs, localRows, 'wol_probe');
       if (needsSnmp) await this.discoverHostSnmpv3();
 
       for (const mac of this.wakingTargets.keys()) {
@@ -1644,10 +1709,19 @@ export class BridgeState {
     if (this.cleanupTimer !== null && nextCleanupHour !== prevCleanupHour) {
       this.rescheduleDailyCleanup();
     }
+    this.telegramClient.setSiteName(this.getEffectiveRuntimeSettings().siteName);
     if (patch.runtime?.offline_retention_hours !== undefined) {
       this.rebuildTopology();
     }
     return this.getSettingsPayload();
+  }
+
+  public setAuthAccountHooks(
+    resolveActiveAccounts: () => Map<string, ActiveAccountContact>,
+    isDeliveryAllowed: (usernameLower: string, chatId: string) => boolean
+  ): void {
+    this.telegramEvaluator.setActiveAccountsResolver(resolveActiveAccounts);
+    this.telegramClient.setDeliveryAllowedChecker(isDeliveryAllowed);
   }
 
   private recordLastKnownNode(
@@ -1767,6 +1841,9 @@ export class BridgeState {
     if (rawRuntime !== null) {
       this.runtimeOverrides = validateRuntimeSettingsOverrides(JSON.parse(rawRuntime));
     }
+    this.cameraHistory = this.db.getCameraHistory();
+    this.telegramClient.setSiteName(this.getEffectiveRuntimeSettings().siteName);
+    this.telegramEvaluator.hydrateFromDb();
   }
 
   public setLocalArpReader(
@@ -1813,6 +1890,8 @@ export class BridgeState {
       }
     }
     this.db.pruneExpiredAuthSessions(nowTs);
+    pruneTelegramDeliveryState(this.db.getConnection(), nowTs - TELEGRAM_RESOLVED_TTL_SEC);
+    this.telegramEvaluator.reloadDeliveryStateFromDb();
     this.historyVersion += 1;
   }
 
@@ -1853,7 +1932,8 @@ export class BridgeState {
 
   public rebuildTopology(
     nowTsParam?: number,
-    localArpRowsParam?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>
+    localArpRowsParam?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>,
+    reason: RebuildReason = 'mutation'
   ): void {
     const nowTs =
       nowTsParam ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
@@ -1869,6 +1949,7 @@ export class BridgeState {
       oui: this.oui,
       nvrData: this.nvrData,
       nvrLastErr: this.nvrLastErr,
+      cameraHistory: this.cameraHistory,
       wifiData: this.wifiData,
       dhcpLeases: this.dhcpLeases,
       dhcpConflicts: this.dhcpConflicts,
@@ -1917,6 +1998,34 @@ export class BridgeState {
     }
     if (reconnectedIds.length > 0) this.db.clearOfflineNodes(reconnectedIds);
     this.syncOfflineTransitions(liveConnectedIds, presentIds, nowTs);
+    if (reason === 'poll') {
+      const baselineReady =
+        this.firstPollAllDone &&
+        (!this.s.snmpDiscoveryEnabled || this.initialDiscoveryDone) &&
+        (!this.s.printerEnabled || this.firstPrinterPollSettled);
+      this.telegramEvaluator.evaluate(
+        payload.nodes,
+        payload.links,
+        this.nodeOverrides,
+        buildCollectorHealthSnapshot({
+          nowTs,
+          nodes: payload.nodes,
+          lastKnownNodes: this.lastKnownNodes,
+          nodeIdentities: this.nodeIdentities,
+          printerData: this.printerData,
+          printerBackoffUntil: this.printerBackoffUntil,
+          devices: this.devices,
+          wifiStale:
+            this.s.tplinkEnabled && (this.wifiData.stale || this.wifiData.last_ok_ts === null),
+          nvrStale: this.s.nvrEnabled && (this.nvrData === null || this.nvrLastErr !== null),
+          printerStale: this.s.printerEnabled && Boolean(this.buildPrinterCollectorStatus()?.stale)
+        }),
+        this.thresholdsConfig,
+        nowTs,
+        baselineReady,
+        this.offlineNodes
+      );
+    }
     this.topologyPayload = payload;
     this.topologyEtag = etag;
     this.topologyJson = json;

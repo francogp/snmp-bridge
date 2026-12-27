@@ -1057,6 +1057,13 @@ export function appendNvrNodes(
   const nvrMac = nvr.mac ?? (nvrHostKey ? (lanArpByIp.get(nvrHostKey) ?? null) : null);
   if (nvrMac) placedMacs.add(nvrMac);
   const nvrStatus = input.nvrLastErr ? 'stale' : 'up';
+  const cameraRows = nvr.cameras.map((cam) => {
+    const hist = input.cameraHistory?.get(String(cam.id));
+    const everOnline = cam.online || Boolean(hist?.ever_online);
+    const dropped = !cam.online && everOnline;
+    return { cam, everOnline, dropped };
+  });
+  const camerasDroppedCount = cameraRows.filter((r) => r.dropped).length;
   pushNode({
     id: nvrId,
     name: firstNonEmpty(nvr.device_name, input.settings.nvrHost) ?? nvrId,
@@ -1070,6 +1077,7 @@ export function appendNvrNodes(
     hdd_temp_c: nvr.hdd.temp_c ?? null,
     cameras_online: nvr.cameras_online,
     cameras_total: nvr.cameras_total,
+    cameras_dropped_count: camerasDroppedCount,
     hdd: {
       status: nvr.hdd.status,
       temp_c: nvr.hdd.temp_c,
@@ -1088,6 +1096,11 @@ export function appendNvrNodes(
       drives: nvr.hdd.drives.map((d) => ({
         ...d,
         smart_status: d.smart_status ?? undefined
+      })),
+      cameras: cameraRows.map(({ cam, everOnline, dropped }) => ({
+        ...cam,
+        ever_online: everOnline,
+        dropped
       }))
     }
   });
@@ -1100,7 +1113,7 @@ export function appendNvrNodes(
       ...(nvrLink.label ? { label: nvrLink.label } : {})
     });
   }
-  for (const cam of nvr.cameras) {
+  for (const { cam, everOnline, dropped } of cameraRows) {
     const camId = `cam:${cam.id}`;
     const camStatus = cam.online ? 'up' : 'down';
     pushNode({
@@ -1108,7 +1121,9 @@ export function appendNvrNodes(
       name: `${cam.label} ${cam.name}`,
       type: 'camera',
       ip: cam.ip,
-      status: camStatus
+      status: camStatus,
+      ever_online: everOnline,
+      dropped
     });
     links.push({ source: nvrId, target: camId, status: camStatus });
   }

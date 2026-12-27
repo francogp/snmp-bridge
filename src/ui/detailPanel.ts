@@ -2,12 +2,14 @@
  * Side detail panel DOM renderer (XSS-safe via textContent).
  */
 import { isEligiblePhysicalMac } from '../shared/deviceIdentity.ts';
+import { resolveDeviceKind } from '../shared/deviceKindResolver.ts';
 import {
   DEVICE_KIND_LABELS_ES,
   DEVICE_KINDS,
   type DeviceKind,
   isDeviceKind
 } from '../shared/deviceKinds.ts';
+import type { TelegramMePayload, TelegramNodeAlertModeMap } from '../shared/telegram.ts';
 import {
   DEFAULT_THRESHOLDS,
   resolveThresholdsForKind,
@@ -35,13 +37,8 @@ import {
   type UnlinkNodeMacHandler
 } from './detailMacLinkEditor.ts';
 import { appendDetailSections } from './detailTables.ts';
-import {
-  createFaIconSvg,
-  FA_ALERT_ICONS,
-  FA_DEVICE_ICONS,
-  FA_UI_ICONS,
-  resolveDeviceKind
-} from './deviceIcons.ts';
+import { createDetailTelegramEditor, type DetailTelegramHandle } from './detailTelegramEditor.ts';
+import { createFaIconSvg, FA_ALERT_ICONS, FA_DEVICE_ICONS, FA_UI_ICONS } from './deviceIcons.ts';
 import { hEl } from './svgDom.ts';
 
 export type SaveNodeStateHandler = (
@@ -155,11 +152,22 @@ export interface DetailPanelOptions {
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
   readonly onWakeNode?: WakeNodeHandler;
   readonly onOpenHistory?: (node: TopologyNode) => void;
+  readonly canConfigureTelegram?: boolean;
+  readonly telegramUsername?: string;
+  readonly telegramPayload?: TelegramMePayload | null;
+  readonly onSaveTelegramNodeAlerts?: (
+    nodeId: string,
+    alerts: TelegramNodeAlertModeMap
+  ) => Promise<TelegramMePayload | null>;
+  readonly onTelegramLazyLoad?: () => void;
+  readonly onOpenTelegramSettings?: () => void;
 }
 
 interface DetailPanelSession {
   nodeId: string;
   readOnly: boolean;
+  canConfigureTelegram: boolean;
+  username: string;
   globalSig: string;
   aliasSig: string;
   hypervisorSig: string;
@@ -172,6 +180,7 @@ interface DetailPanelSession {
   titleEl: HTMLElement;
   chipsHost: HTMLElement;
   alertControlsHost: HTMLElement;
+  telegramHost: HTMLElement;
   aliasHost: HTMLElement;
   hypervisorHost: HTMLElement;
   macLinkHost: HTMLElement;
@@ -182,6 +191,7 @@ interface DetailPanelSession {
   deleteHost: HTMLElement;
   chartsHost: HTMLElement;
   alertHandle: AlertModeHandle | null;
+  telegramHandle: DetailTelegramHandle | null;
   aliasCleanup: (() => void) | null;
   hypervisorCleanup: (() => void) | null;
   macLinkCleanup: (() => void) | null;
@@ -1121,8 +1131,10 @@ function updateDetailSession(
   cbs: DetailCallbacks,
   unsavedDescendantCount: number,
   thresholdsConfig?: ThresholdsConfig,
-  wolState?: WolUiState
+  wolState?: WolUiState,
+  telegramPayload?: TelegramMePayload | null
 ): void {
+  existing.telegramHandle?.sync(node, telegramPayload ?? null);
   if (existing.globalSig === sigs.globalSig) {
     panel.style.display = 'block';
     return;
@@ -1230,6 +1242,9 @@ export function renderDetailPanel(
   const effWakeNode = readOnly ? undefined : panelOptions?.onWakeNode;
   const onOpenHistory = panelOptions?.onOpenHistory;
   const wolState = panelOptions?.wolState;
+  const canConfigureTelegram = panelOptions?.canConfigureTelegram === true;
+  const telegramUsername = panelOptions?.telegramUsername ?? '';
+  const telegramPayload = panelOptions?.telegramPayload ?? null;
 
   const sigs = computeDetailSignatures(
     node,
@@ -1239,7 +1254,13 @@ export function renderDetailPanel(
     wolState
   );
   const existing = panelSessions.get(panel);
-  if (existing && existing.nodeId === node.id && existing.readOnly === readOnly) {
+  if (
+    existing &&
+    existing.nodeId === node.id &&
+    existing.readOnly === readOnly &&
+    existing.canConfigureTelegram === canConfigureTelegram &&
+    existing.username === telegramUsername
+  ) {
     updateDetailSession(
       panel,
       existing,
@@ -1262,7 +1283,8 @@ export function renderDetailPanel(
       },
       unsavedDescendantCount,
       thresholdsConfig,
-      wolState
+      wolState,
+      telegramPayload
     );
     return;
   }
@@ -1284,6 +1306,7 @@ export function renderDetailPanel(
   head.appendChild(closeBtn);
 
   const alertControlsHost = hEl('div', 'sb-dp-alerts-slot');
+  const telegramHost = hEl('div', 'sb-dp-telegram-slot');
   const aliasHost = hEl('div', 'sb-dp-alias-slot');
   const hypervisorHost = hEl('div', 'sb-dp-hypervisor-slot');
   const macLinkHost = hEl('div', 'sb-dp-maclink-slot');
@@ -1298,6 +1321,7 @@ export function renderDetailPanel(
     head,
     wolHost,
     alertControlsHost,
+    telegramHost,
     aliasHost,
     hypervisorHost,
     macLinkHost,
@@ -1317,6 +1341,16 @@ export function renderDetailPanel(
           effSaveRouterIntruderPolicy,
           unsavedDescendantCount
         )
+      : null;
+  const telegramHandle =
+    canConfigureTelegram && panelOptions?.onSaveTelegramNodeAlerts && node.type !== 'hub'
+      ? createDetailTelegramEditor(telegramHost, {
+          node,
+          payload: telegramPayload,
+          onSave: panelOptions.onSaveTelegramNodeAlerts,
+          onLazyLoad: panelOptions.onTelegramLazyLoad,
+          onOpenSettings: panelOptions.onOpenTelegramSettings
+        })
       : null;
   const aliasCleanup = effSaveAlias ? appendAliasEditor(aliasHost, node, effSaveAlias) : null;
   const hypervisorCleanup =
@@ -1343,6 +1377,8 @@ export function renderDetailPanel(
   const session: DetailPanelSession = {
     nodeId: node.id,
     readOnly,
+    canConfigureTelegram,
+    username: telegramUsername,
     globalSig: sigs.globalSig,
     aliasSig: sigs.aliasSig,
     hypervisorSig: sigs.hypervisorSig,
@@ -1355,6 +1391,7 @@ export function renderDetailPanel(
     titleEl,
     chipsHost,
     alertControlsHost,
+    telegramHost,
     aliasHost,
     hypervisorHost,
     macLinkHost,
@@ -1365,6 +1402,7 @@ export function renderDetailPanel(
     deleteHost,
     chartsHost,
     alertHandle,
+    telegramHandle,
     aliasCleanup,
     hypervisorCleanup,
     macLinkCleanup,
@@ -1375,6 +1413,7 @@ export function renderDetailPanel(
   panelSessions.set(panel, session);
   panelCleanups.set(panel, () => {
     session.alertHandle?.cleanup();
+    session.telegramHandle?.cleanup();
     session.aliasCleanup?.();
     session.hypervisorCleanup?.();
     session.macLinkCleanup?.();

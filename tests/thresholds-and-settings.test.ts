@@ -14,6 +14,7 @@ import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
+import { getNodeAlerts } from '../src/shared/nodeAlerts.ts';
 import {
   applyThresholdsPatch,
   DEFAULT_THRESHOLDS,
@@ -23,7 +24,6 @@ import {
 import type { TopologyNode } from '../src/shared/types.ts';
 import { ALERT_ICON_KEYS, FA_ALERT_ICONS } from '../src/ui/deviceIcons.ts';
 import { nodeGauges } from '../src/ui/gauges.ts';
-import { getNodeAlerts } from '../src/ui/nodeAlerts.ts';
 import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 const openDbs: MetricsDB[] = [];
@@ -104,8 +104,8 @@ describe('thresholds & icon uniqueness', () => {
     expect(byCat('mem')[0]?.icon).toBe('mem');
     // NAS temp 68 >= 65 warn and < 78 crit => thermometer 'temp', NOT fire 'heat'
     expect(byCat('temp').find((a) => a.label.startsWith('Temp '))?.icon).toBe('temp');
-    expect(byCat('temp').find((a) => a.label.startsWith('HDD '))?.icon).toBe('hddTemp');
-    expect(byCat('disk').some((a) => a.icon === 'hddHealth')).toBe(true);
+    expect(byCat('hdd_temp').find((a) => a.label.startsWith('HDD '))?.icon).toBe('hddTemp');
+    expect(byCat('hdd_health').some((a) => a.icon === 'hddHealth')).toBe(true);
     expect(byCat('disk').some((a) => a.icon === 'disk')).toBe(true);
     expect(byCat('fan')[0]?.icon).toBe('fanStopped');
 
@@ -150,7 +150,7 @@ describe('thresholds & icon uniqueness', () => {
     ).toThrow(/low_warn < high_warn < high_crit/i);
     expect(() =>
       validateSettingsUpdatePatch({
-        runtime: { wifi_weak_rssi: 10 }
+        runtime: { wifi_rssi: 10 }
       })
     ).toThrow(/Unknown key/i);
   });

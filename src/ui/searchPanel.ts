@@ -2,7 +2,7 @@
  * Floating topology node search/filter bar placed above the color legend (Option A).
  */
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
-import { hEl } from './svgDom.ts';
+import { createDomEventBinder, hEl } from './svgDom.ts';
 
 export interface SearchPanelOptions {
   readonly onQueryChange: (query: string) => void;
@@ -107,11 +107,13 @@ export function createSearchPanel(options: SearchPanelOptions): SearchPanelHandl
     input.focus();
   };
 
-  input.addEventListener('input', onInput);
-  input.addEventListener('keydown', onKeyDown);
-  prevBtn.addEventListener('click', onPrev);
-  nextBtn.addEventListener('click', onNext);
-  clearBtn.addEventListener('click', onClear);
+  const cleanups: Array<() => void> = [];
+  const bind = createDomEventBinder(cleanups);
+  bind(input, 'input', onInput);
+  bind(input, 'keydown', onKeyDown as EventListener);
+  bind(prevBtn, 'click', onPrev);
+  bind(nextBtn, 'click', onNext);
+  bind(clearBtn, 'click', onClear);
 
   return {
     element: wrapper,
@@ -119,11 +121,7 @@ export function createSearchPanel(options: SearchPanelOptions): SearchPanelHandl
     setMatchState,
     clear,
     destroy: () => {
-      input.removeEventListener('input', onInput);
-      input.removeEventListener('keydown', onKeyDown);
-      prevBtn.removeEventListener('click', onPrev);
-      nextBtn.removeEventListener('click', onNext);
-      clearBtn.removeEventListener('click', onClear);
+      for (const fn of cleanups) fn();
     }
   };
 }

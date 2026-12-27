@@ -3,7 +3,7 @@
 Lightweight Node.js 26 / TypeScript bridge (migrated from the legacy FastAPI reference) that **zero-config auto-discovers N routers, N switches, and end-host telemetry** across one or more subnets (`LAN_CIDRS`), with zero hardcoded device lists or vendor tables:
 
 - **Multi-router & multi-switch auto-discovery** (`SNMPv3 authPriv` SHA/AES + `SNMPv2c`): discovers devices via ARP + bounded sweep (`<= 1024` hosts), deduplicates by chassis MAC, infers parent-child links using **LLDP** (filtering flooded L2 ports) + **downlink-only FDB rooted BFS** from WAN-backed routers, and parses SwOS port layouts dynamically from `sysDescr`.
-- **Dynamic multi-MAC port classifier** (`app/port_classifier.py`): distinguishes **`virtual_host` (`Hipervisor / VMs`)**, **`multi_nic` (`Multi-interfaz`)**, **`hub` (`No admin`)**, and provisional **`pending` (`Escaneando…`)** during the initial sweep using a **SQLite-cached IEEE OUI database** (with offline fallback), IEEE 802 **LAA (`U/L`)** bit, `/40` prefix/sequence clustering, and LLDP `sysCapEnabled` bitmask. Includes a `node_overrides` SQLite table ready for future UI annotations.
+- **Dynamic multi-MAC port classifier** (`src/server/portClassifier.ts`): distinguishes **`virtual_host` (`Hipervisor / VMs`)**, **`multi_nic` (`Multi-interfaz`)**, **`hub` (`No admin`)**, and provisional **`pending` (`Escaneando…`)** during the initial sweep using a **SQLite-cached IEEE OUI database** (with offline fallback), IEEE 802 **LAA (`U/L`)** bit, `/40` prefix/sequence clustering, and LLDP `sysCapEnabled` bitmask. Includes a `node_overrides` SQLite table ready for future UI annotations.
 - **Public / DMZ host zone**: hosts with globally routable IPs (`ip.is_global`) are automatically tagged `zone: "public"` and rendered **always visible** in a sky-blue dashed lateral band beside the primary router/WAN (never collapsed inside `+N hosts`).
 - **Multi-homed Linux / QNAP SNMPv3 hosts**: probes LAN ARP entries across all routers + `SNMP_PORT_OVERRIDES` + local `/proc/net/arp`, matches telemetry on **any IP** belonging to the same MAC, filters invalid `temp_c <= 0`, and collects CPU, real RAM, uptime, OS, storage (`hrStorageTable` / `QNAP NAS-MIB`), and sensors (`LM-SENSORS-MIB`, `NET-SNMP-EXTEND-MIB` `hw_temp`/`hw_fan`, `QNAP NAS-MIB`).
 - **Rich naming hierarchy (router-first)**: prioritizes `custom_name` → **router DHCP/ARP comment** → **router DHCP hostname** → `parent_tag` (parent port label) → `real_name` (device `sysName` / Linux hostname) → `ip` → `mac` across routers, switches, APs, Wi-Fi clients, and hosts. Tooltip and side panel expose all distinct names and `Otras IPs`.
@@ -12,7 +12,7 @@ Lightweight Node.js 26 / TypeScript bridge (migrated from the legacy FastAPI ref
 - **Windows hosts** (optional, auto-discovered): `windows_exporter v0.32.2` (`:9182`) with `dmi` (`windows_dmi_info`) and `performancecounter` (`Thermal Zone Information`).
 - **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, native modular TypeScript port of [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U) / [PyPI](https://pypi.org/project/tplinkrouterc6u/) supporting `TplinkRouterSG`, `AX`, and `classic` dialects), and **multi-router RouterOS v7 REST API** (optional, comma-separated `ROUTER_REST_URL` with shared defaults + optional per-router `ROUTER_REST_CREDENTIALS` JSON overrides for DHCP leases, ARP comments, and per-router Simple Queue hierarchy).
 
-Stores raw history for `min(RETENTION_DAYS, 7)` days and hourly rollups (plus full `RETENTION_DAYS` raw `printer_samples`) up to `RETENTION_DAYS` (`<= 365`) in local SQLite (`WAL`, `SCHEMA_VERSION = 7`), offloads history serialization/gzip/ETag and IEEE OUI parsing to `worker_threads`, protects the web UI with sliding 7-day `HttpOnly` session auth (`Admin` + optional `Viewer` in `.env`, Option B split-screen NOC login), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + multi-range (`24h`/`7d`/`30d`/`90d`) charts UI (`/topology?embed=1`).
+Stores raw history for `min(RETENTION_DAYS, 7)` days and hourly rollups (plus full `RETENTION_DAYS` raw `printer_samples`) up to `RETENTION_DAYS` (`<= 365`) in local SQLite (`WAL`, `SCHEMA_VERSION = 10`), offloads history serialization/gzip/ETag and IEEE OUI parsing to `worker_threads`, protects the web UI with sliding 7-day `HttpOnly` session auth (immutable super-admin in `.env` + managed SQLite `admin`/`viewer` accounts in `Settings -> Users`, Option B split-screen NOC login), supports per-user opt-in **Telegram** alert notifications (`TELEGRAM_*` in `.env`, dynamic alert registry, per-user `viewer` Chat ID whitelist, default OFF), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + multi-range (`24h`/`7d`/`30d`/`90d`) charts UI (`/topology?embed=1`).
 
 ## Interactive Topology UI Controls (`/topology`)
 
@@ -22,8 +22,9 @@ Stores raw history for `min(RETENTION_DAYS, 7)` days and hourly rollups (plus fu
 - **`Centrar todo`**: fit entire visible graph into the viewport.
 - **`Refrescar`**: clears negative discovery cache, reloads `node_overrides`, re-probes `sysName`/`sysDescr` for all known devices, polls metrics/topology, and rebuilds the graph.
 - **`Mostrar estados`** (browser-persisted checkbox next to `Expandir hosts` in `localStorage` via `src/ui/localPrefs.ts`, default ON — legacy `/topology/prefs` removed): toggles the integrated right-side **Rack Ear** trust/status strip (`Guardado`, `Crítico`, `Intruso`, `Ignorar alarmas`) while keeping alert badges visible.
-- **Session authentication & RBAC (`AUTH_*` in `.env`)**: supports `Admin` (required) and `Viewer` (optional — leave `AUTH_VIEWER_USER`/`AUTH_VIEWER_PASS` empty to disable Viewer login; set `AUTH_PUBLIC_VIEWER=true` to allow read-only LAN access without login). Sliding 7-day `HttpOnly; SameSite=Lax` sessions (`12h` renewal throttle, `AUTH_COOKIE_SECURE=auto|true|false`) are stored hashed in SQLite `auth_sessions` and revoked immediately on logout or `.env` credential rotation.
-- **Node trust & intruder model (`SCHEMA_VERSION = 7`)**: supports `Guardado` (never pruned), `Normal`, `Crítico` (red offline alert), and `Ignorar alarmas` (requires `Guardado`), plus per-router `Detectar intrusos` policy (nearest-ancestor BFS). `wan` nodes can be saved/marked critical; only `hub` is rejected (`HTTP 400`). Unused empty NVR camera slots are excluded from intruder detection. Intruders are never hidden in collapsed groups or `Caché ARP / Desconectados`, and offline/ARP intruders keep a dashed red border. **Migration note**: upgrading from `v2/v3/v4/v5/v6` is additive in-place (preserving `node_overrides` and history); older legacy schemas drop and recreate SQLite tables.
+- **Session authentication, multi-user SQLite & RBAC (`AUTH_*` in `.env` + `/topology/admin/users`)**: requires `AUTH_ADMIN_USER` / `AUTH_ADMIN_PASS` as the immutable root super-admin in `.env` (`AUTH_VIEWER_USER` / `AUTH_VIEWER_PASS` were removed and fail loudly at startup if set). Additional `admin` and `viewer` accounts are managed live from **Settings → `Usuarios`** (`auth_users` SQLite table, `scrypt` async hashing, immediate session + Telegram revocation on deactivate/delete). Set `AUTH_PUBLIC_VIEWER=true` to allow read-only LAN access without login (`/topology/admin/users` and `/topology/me/telegram*` still return `401` unconditionally when unauthenticated). Sliding 7-day `HttpOnly; SameSite=Lax` sessions (`12h` renewal throttle, `AUTH_COOKIE_SECURE=auto|true|false`) are stored hashed in SQLite `auth_sessions`.
+- **Node trust & intruder model (`SCHEMA_VERSION = 10`)**: supports `Guardado` (never pruned), `Normal`, `Crítico` (red offline alert), and `Ignorar alarmas` (requires `Guardado`), plus per-router `Detectar intrusos` policy (nearest-ancestor BFS). `wan` nodes can be saved/marked critical; only `hub` is rejected (`HTTP 400`). Unused empty NVR camera slots are excluded from intruder detection. Intruders are never hidden in collapsed groups or `Caché ARP / Desconectados`, and offline/ARP intruders keep a dashed red border. **Migration note**: upgrading from `v2..v9` runs inside `BEGIN IMMEDIATE` (preserving `node_overrides`, history, and `auth_users`; `v9 -> v10` resets Telegram tables to the per-alert `mode` schema); older legacy schemas drop and recreate SQLite tables.
+- **Per-user Telegram opt-in alerts (`TELEGRAM_*` in `.env`, `/topology/me/telegram*`)**: both `Admin` and `Viewer` can configure their own Telegram chat/thread destination, global events (`new_intruder`, `topology_move`, recovery), and per-node alert subscriptions (default OFF) from the collapsible section in the node detail drawer or bulk-edit them from **Settings → Telegram**. Alert types are derived dynamically from `src/shared/alertRegistry.ts` and `src/shared/nodeAlerts.ts`. See [TELEGRAM.md](TELEGRAM.md) for the step-by-step setup guide and [docs/designs/telegram-opt-in-alerts.md](docs/designs/telegram-opt-in-alerts.md) for the full design.
 - **Grouped legend & AP contrast**: legend entries are grouped under `Equipos`, `Cableado y estado`, `Inalámbrico`, and `Alertas`; AP EasyMesh uses magenta (`#ec4899`) to contrast clearly against Wi-Fi 2.4 GHz (`#14b8a6`).
 
 ## Quick Start (GHCR + Docker Compose / Arcane)
@@ -151,8 +152,6 @@ npm run test:coverage
 npm run test:matrix:deep
 # Playwright E2E parity standalone (requires Chromium via `playwright install chromium`):
 npm run test:e2e
-# Legacy Python reference unit tests:
-python3 -m unittest discover -s tests -v
 ```
 
 SQLite data lives in the named Docker volume `snmp-bridge-data` (no manual `mkdir`/`chown` needed). With `latest` + `pull_policy: always`, redeploying automatically pulls the newest CI-tested image.
@@ -198,6 +197,7 @@ collector:
 | `GET /topology/data`             | `ALLOWED_CIDRS` | Topology snapshot with `ETag` / `304` support                                     |
 | `POST /topology/refresh`         | `ALLOWED_CIDRS` | Single-flight forced refresh (clears caches, refreshes `sysName`, `10s` cooldown) |
 | `GET /topology/history?hours=24` | `ALLOWED_CIDRS` | Multi-range (`24h`/`7d`/`30d`/`90d`) chart series from SQLite worker pool         |
+| `/topology/me/telegram*`         | Session cookie  | Per-user Telegram opt-in settings, test send, and node/bulk alert subscriptions   |
 
 ## Security Notes
 
@@ -209,6 +209,12 @@ collector:
 
 - **iFrame widget:** `http://<BRIDGE_BIND_HOST>:<BRIDGE_PORT>/topology?embed=1`
 - **Custom Widgets v2:** API Source pointing to `http://<BRIDGE_BIND_HOST>:<BRIDGE_PORT>` with encrypted header `X-API-Key`.
+
+## Documentation
+
+- [TELEGRAM.md](TELEGRAM.md) — Step-by-step Telegram bot setup, `Chat ID` / `Thread ID` discovery, `.env` configuration, UI opt-in guide, and troubleshooting.
+- [docs/designs/telegram-opt-in-alerts.md](docs/designs/telegram-opt-in-alerts.md) — Architecture, SQLite `SCHEMA_VERSION = 10` schema, HTTP contracts, and anti-flapping state machine for Telegram alerts.
+- [.env.example](.env.example) — Complete environment variable reference.
 
 ## License
 

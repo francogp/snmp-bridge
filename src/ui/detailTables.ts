@@ -1,6 +1,7 @@
 /**
  * Table section builders for the topology node detail panel.
  */
+import { resolveDeviceKind } from '../shared/deviceKindResolver.ts';
 import { cleanDiskName, fmtGb } from '../shared/diskFormat.ts';
 import {
   DEFAULT_THRESHOLDS,
@@ -32,7 +33,6 @@ import {
   isHealthyDiskStatus,
   isHealthySmartStatus
 } from './detailLabels.ts';
-import { resolveDeviceKind } from './deviceIcons.ts';
 import { QUEUE_MAX_DEPTH } from './gauges.ts';
 import { hEl } from './svgDom.ts';
 

@@ -1,8 +1,8 @@
 # Per-User Opt-In Telegram Alerts & Dynamic Alarm Registry
 
 - **Author:** Franco Gastón Pellegrini
-- **Status:** Design Ready for Implementation (5-Round EGM Review Complete)
-- **SQLite Schema Version:** `SCHEMA_VERSION = 8` (additive `v2..v7` -> `v8` migration)
+- **Status:** Implemented (superseded for auth/whitelist by `SCHEMA_VERSION = 9` — `auth_users` + per-user `viewer` Chat ID whitelist managed in `Settings -> Users`, replacing `AUTH_VIEWER_*` and `TELEGRAM_ACCESS_MODE`)
+- **SQLite Schema Version:** `SCHEMA_VERSION = 9` (additive `v2..v8` -> `v9` migration)
 - **Date:** 2026-12-26
 
 > **UI Language Note:** Repository code, comments, HTTP keys, and this design document are in English (`documentation.language: 'en'`). User-facing UI labels rendered inside `snmp-bridge` are in Spanish (quoted inline inside backticks below verbatim).
@@ -50,13 +50,13 @@ This design connects `snmp-bridge` to the official Telegram Bot API using enviro
 
 ## Risks & Mitigations
 
-| Risk                                                           | Impact                               | Mitigation                                                                                                                                                                                                                                                                                                                                                       | Accepted v1 Trade-Off                                   |
-| :------------------------------------------------------------- | :----------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------ |
-| `TELEGRAM_BOT_TOKEN` leak via URL in logs/errors               | Full bot compromise                  | `redactTelegramSecrets()` applied to URLs, messages, and `err.cause`; token never stored in SQLite, snapshots, or HTTP responses                                                                                                                                                                                                                                 | Rotating the bot token requires container restart       |
-| RBAC escalation / anonymous write (`AUTH_PUBLIC_VIEWER`)       | Leak of `.env` channel or SQLite DoS | `/topology/me/telegram*` requires `resolved !== null`; `viewer` blocked from `effectiveUseDefaultChannel` (`403`); `TELEGRAM_DEFAULT_CHAT_ID` never serialized; `5_000` subscription cap and `50`/user queue cap with `admin` priority                                                                                                                           | Maximum 2 `.env` accounts in current auth architecture  |
-| Alert storms (startup, parent switch/collector drop, flapping) | Spam and HTTP `429`                  | Silent baseline (`state = 'baseline'`), post-crash reconciliation, `60s` hold-down, per-`signalKey` hysteresis, transitive parent-child suppression (excluding `wan`), `CollectorHealthSnapshot` (including `failingPrinterNodeIds`), metric freeze when offline/stale, `15s` batching, and rate limiting (`20/min` group/channel, `1/s` private, `25/s` global) | Minimum delivery latency is `holdDownSec + <=15s` batch |
-| Permanent `400`/`403` retry loops or `SIGTERM` mid-batch       | API hammering/bans or DB close race  | `onDeliveryDropped` moves un-ACKed persistent `sent` rows to `'baseline'` (halting retries and phantom recovery) + `600s` per-destination circuit-breaker; bounded `<= 2s` flush in `waitForTelegramStop()` awaited before `db.close()`                                                                                                                          | Best-effort delivery (dropped after 3 retries)          |
-| SQLite WAL contention (`node:sqlite` + `historyWorker`)        | Event-loop stalls every `30s`        | Write-through RAM cache in `telegramEvaluator` (zero `SELECT` on poll) + single `BEGIN IMMEDIATE` delta transaction per poll                                                                                                                                                                                                                                     | Requires explicit cache sync hooks on every mutation    |
+| Risk                                                           | Impact                                  | Mitigation                                                                                                                                                                                                                                                                                                                                                       | Accepted v1 Trade-Off                                   |
+| :------------------------------------------------------------- | :-------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------ |
+| `TELEGRAM_BOT_TOKEN` leak via URL in logs/errors               | Full bot compromise                     | `redactTelegramSecrets()` applied to URLs, messages, and `err.cause`; token never stored in SQLite, snapshots, or HTTP responses                                                                                                                                                                                                                                 | Rotating the bot token requires container restart       |
+| RBAC escalation / anonymous write (`AUTH_PUBLIC_VIEWER`)       | Unauthorized alert writes or SQLite DoS | `/topology/me/telegram*` requires `resolved !== null`; `viewer` destination fields blocked (`403`); `5_000` subscription cap and `50`/user queue cap with `admin` priority                                                                                                                                                                                       | Maximum 2 `.env` accounts in current auth architecture  |
+| Alert storms (startup, parent switch/collector drop, flapping) | Spam and HTTP `429`                     | Silent baseline (`state = 'baseline'`), post-crash reconciliation, `60s` hold-down, per-`signalKey` hysteresis, transitive parent-child suppression (excluding `wan`), `CollectorHealthSnapshot` (including `failingPrinterNodeIds`), metric freeze when offline/stale, `15s` batching, and rate limiting (`20/min` group/channel, `1/s` private, `25/s` global) | Minimum delivery latency is `holdDownSec + <=15s` batch |
+| Permanent `400`/`403` retry loops or `SIGTERM` mid-batch       | API hammering/bans or DB close race     | `onDeliveryDropped` moves un-ACKed persistent `sent` rows to `'baseline'` (halting retries and phantom recovery) + `600s` per-destination circuit-breaker; bounded `<= 2s` flush in `waitForTelegramStop()` awaited before `db.close()`                                                                                                                          | Best-effort delivery (dropped after 3 retries)          |
+| SQLite WAL contention (`node:sqlite` + `historyWorker`)        | Event-loop stalls every `30s`           | Write-through RAM cache in `telegramEvaluator` (zero `SELECT` on poll) + single `BEGIN IMMEDIATE` delta transaction per poll                                                                                                                                                                                                                                     | Requires explicit cache sync hooks on every mutation    |
 
 ---
 
@@ -112,7 +112,7 @@ This design connects `snmp-bridge` to the official Telegram Bot API using enviro
   - `cpu` / `mem` / `fan`: `METRIC_APPLICABILITY_BY_KIND[kind].includes(key)`
 - `getApplicableTelegramAlerts(node, existingKeys?)`: returns `[]` for `hub`; otherwise returns applicable descriptors unioned with any `existingKeys` already subscribed on that node (prevents losing subscriptions when editing offline nodes).
 
-### `[NEW]` `nodeAlerts.ts` (under `src/shared/`) & `[DELETE]` `src/ui/nodeAlerts.ts`
+### `[NEW]` `nodeAlerts.ts` (under `src/shared/`) & `[DELETE]` old UI `nodeAlerts.ts`
 
 - Move `getNodeAlerts()`, `AlertLevel`, and `NodeAlert` into `nodeAlerts.ts` under `src/shared/` (zero backward-compatible re-exports).
 - Add required `readonly signalKey: string` to `NodeAlert`:
@@ -233,19 +233,17 @@ export interface TelegramNotificationEvent {
 
 ---
 
-## Phase 2 — `src/server/` (`.env`, `httpPostJson`, SQLite `SCHEMA_VERSION = 8`)
+## Phase 2 — `src/server/` (`.env`, `httpPostJson`, SQLite `SCHEMA_VERSION = 8`, later bumped to `9`)
 
 ### `[MODIFY]` `src/server/config.ts` & `.env.example`
 
 - Add `resolveTelegramSettings(env)`:
   - `TELEGRAM_ENABLED` (default `false`)
   - `TELEGRAM_BOT_TOKEN` (`^[0-9]{6,15}:[A-Za-z0-9_-]{20,80}$`)
-  - `TELEGRAM_DEFAULT_CHAT_ID` (`TELEGRAM_CHAT_ID_RE`)
-  - `TELEGRAM_DEFAULT_THREAD_ID` (`1..2_147_483_647`)
   - `TELEGRAM_TIMEOUT_SECONDS` (default `10`, range `2..60`)
   - `TELEGRAM_HOLD_DOWN_SECONDS` (default `60`, range `0..3600`)
   - `TELEGRAM_COOLDOWN_SECONDS` (default `300`, range `0..86400`)
-- Fail loudly on any non-empty malformed value even when `TELEGRAM_ENABLED=false`. Fail loudly if `TELEGRAM_ENABLED=true` without a valid token, or if `TELEGRAM_DEFAULT_THREAD_ID` is set without `TELEGRAM_DEFAULT_CHAT_ID` or with a positive private chat ID.
+- Fail loudly on any non-empty malformed value even when `TELEGRAM_ENABLED=false`. Fail loudly if `TELEGRAM_ENABLED=true` without a valid token.
 
 ### `[MODIFY]` `src/server/httpClient.ts`
 
@@ -254,7 +252,7 @@ export interface TelegramNotificationEvent {
 
 ### `[MODIFY]` `src/server/db.ts` & `[NEW]` `telegramDb.ts` (under `src/server/`)
 
-- Bump `SCHEMA_VERSION = 8`, add `const SCHEMA_V7 = 7;`.
+- Original Telegram migration bumped `SCHEMA_VERSION = 8`, adding `const SCHEMA_V7 = 7;` (subsequently superseded by `SCHEMA_VERSION = 9` for `auth_users` and unconditional `401` on unauthenticated `/topology/me/telegram*`).
 - Update `initializeOrResetSchema()` and `runAdditiveMigration()` to accept `storedVersion: 2 | 3 | 4 | 5 | 6 | 7`, chaining `if (storedVersion < SCHEMA_V7) migrateV6ToV7(db); if (storedVersion < SCHEMA_VERSION) migrateV7ToV8(db);`.
 - Add the 3 new tables to `DROP_ALL_TABLES_SQL`.
 - `migrateV7ToV8(db)` executes inside `runAdditiveMigration()`'s existing `BEGIN IMMEDIATE` transaction (never opens a nested transaction):
@@ -473,7 +471,7 @@ CREATE INDEX IF NOT EXISTS idx_tg_delivery_cleanup ON telegram_delivery_state(st
 
 - **Server:** `src/server/config.ts`, `src/server/httpClient.ts`, `src/server/db.ts`, `src/server/poller.ts`, `src/server/topologyBuilder.ts`, `src/server/topologyNodes.ts`, `src/server/main.ts`
 - **Shared:** `src/shared/thresholds.ts`
-- **UI:** `src/ui/alertsPanel.ts`, `src/ui/detailFields.ts`, `src/ui/detailFieldExtra.ts`, `src/ui/detailLabels.ts`, `src/ui/detailPanel.ts`, `src/ui/detailTables.ts`, `src/ui/deviceIcons.ts`, `src/ui/gauges.ts`, `src/ui/historyView.ts`, `src/ui/metricThresholds.ts`, `src/ui/nodeSearch.ts`, `src/ui/plugin.ts`, `src/ui/renderer.ts`, `src/ui/rendererCards.ts`, `src/ui/settingsPanel.ts`, `src/ui/styles/topology.scss` (`[DELETE] src/ui/nodeAlerts.ts`)
+- **UI:** `src/ui/alertsPanel.ts`, `src/ui/detailFields.ts`, `src/ui/detailFieldExtra.ts`, `src/ui/detailLabels.ts`, `src/ui/detailPanel.ts`, `src/ui/detailTables.ts`, `src/ui/deviceIcons.ts`, `src/ui/gauges.ts`, `src/ui/historyView.ts`, `src/ui/metricThresholds.ts`, `src/ui/nodeSearch.ts`, `src/ui/plugin.ts`, `src/ui/renderer.ts`, `src/ui/rendererCards.ts`, `src/ui/settingsPanel.ts`, `src/ui/styles/topology.scss` (`[DELETE]` old UI `nodeAlerts.ts`)
 - **Existing tests:** `tests/db-migration-v4.test.ts`, `tests/db-migration-v7.test.ts`, `tests/server-live-bugfixes.test.ts`, `tests/auth.test.ts`, `tests/port-anchors.test.ts`, `tests/thresholds-and-settings.test.ts`, `tests/node-trust-model.test.ts`, `tests/ip-conflicts.test.ts`, `tests/ui-detail-labels.test.ts`, `tests/ui-printer.test.ts`, `tests/ui-topology.test.ts` (including `signalKey: 'temp:cpu'` at L1639-1646 and `signalKey: 'offline'` at L1869-1878), `tests/ui-login-prefs.test.ts`, `tests/ui-plugin-interactions.test.ts`, `tests/validate_no_emoji.test.ts`, `e2e/auth-and-history.spec.ts` (L54: `#sb-tab-settings` visible for authenticated `viewer` opening `Telegram` with `General y umbrales` hidden, hidden for anonymous `public_viewer`), `e2e/fixtureServer.ts`
 - **Auditor & docs (English):** `scripts/auditors/validate_no_emoji.ts`, `scripts/auditors/AGENTS.md`, `src/shared/AGENTS.md`, `src/server/AGENTS.md`, `src/ui/AGENTS.md`, `src/ui/styles/AGENTS.md`, `tests/AGENTS.md`, `e2e/AGENTS.md`, `.env.example`, `README.md`
 

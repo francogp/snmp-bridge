@@ -16,7 +16,7 @@ Host project custom auditor extensions registered in `.auditor/audit.config.ts`.
 
 ## Key Files
 
-- [validate_no_emoji.ts](validate_no_emoji.ts) — Bans raw emojis and Unicode UI pictographs in `src/{ui,server,shared}` so all icons use inline Font Awesome Free SVGs.
+- [validate_no_emoji.ts](validate_no_emoji.ts) — Bans raw emojis and Unicode UI pictographs in `src/{ui,server,shared}` so all icons use inline Font Awesome Free SVGs (single-file exemption for `src/server/telegramFormat.ts` outbound Telegram messages).
 
 ## Work Guidance
 

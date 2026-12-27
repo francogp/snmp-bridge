@@ -2,20 +2,16 @@
  * Permanent collapsible right-hand alerts sidebar (XSS-safe via textContent).
  * Independent from the click-to-open node detail panel.
  */
+import { ALERT_CATEGORY_META, type AlertCategory } from '../shared/alertRegistry.ts';
+import { getNodeAlerts, type NodeAlert } from '../shared/nodeAlerts.ts';
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type { TopologyNode } from '../shared/types.ts';
 import { createFaIconSvg, FA_ALERT_ICONS, FA_UI_ICONS, type AlertIconKey } from './deviceIcons.ts';
-import {
-  ALERT_CATEGORY_META,
-  type AlertCategory,
-  getNodeAlerts,
-  type NodeAlert
-} from './nodeAlerts.ts';
 import { resolveNodeTitleText } from './nodeTitle.ts';
 import { renderStandaloneNodeCardSvg } from './rendererCards.ts';
 import { hEl } from './svgDom.ts';
 
-export interface AlertsPanelState {
+interface AlertsPanelState {
   readonly collapsed: boolean;
   readonly filtersCollapsed: boolean;
   readonly showCrit: boolean;

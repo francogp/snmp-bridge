@@ -12,7 +12,14 @@ import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import type { TplinkClientLike } from '../src/server/pollerUtils.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
-import { loginTestAdmin, loginTestViewer, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import {
+  loginTestAdmin,
+  loginTestViewer,
+  seedTestManagedUser,
+  TEST_AUTH_ENV,
+  TEST_VIEWER_PASS,
+  TEST_VIEWER_USER
+} from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -91,7 +98,12 @@ describe('HTTP authentication and RBAC matrix', () => {
   });
 
   it('allows viewer read-only GETs and blocks all mutations with 403', async () => {
-    const { baseUrl } = await startTestServer();
+    const { baseUrl, db } = await startTestServer();
+    await seedTestManagedUser(db.getConnection(), 'testadmin', {
+      username: TEST_VIEWER_USER,
+      password: TEST_VIEWER_PASS,
+      role: 'viewer'
+    });
     const viewerCookie = await loginTestViewer(baseUrl);
 
     expect(
@@ -179,9 +191,7 @@ describe('HTTP authentication and RBAC matrix', () => {
 
   it('supports AUTH_PUBLIC_VIEWER=true for read-only LAN access and admin elevation', async () => {
     const { baseUrl } = await startTestServer({
-      AUTH_PUBLIC_VIEWER: 'true',
-      AUTH_VIEWER_USER: undefined,
-      AUTH_VIEWER_PASS: undefined
+      AUTH_PUBLIC_VIEWER: 'true'
     });
     const sess = await (await fetch(`${baseUrl}/topology/auth/session`)).json();
     expect(sess).toEqual({

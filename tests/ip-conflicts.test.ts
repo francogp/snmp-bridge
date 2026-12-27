@@ -204,7 +204,8 @@ describe('IP conflict UI icon & chip layout', () => {
   });
 
   it('orders ip_conflict category right after intruder and renders ip_mac_pairs in chips', async () => {
-    const { ALERT_CATEGORY_META, getNodeAlerts } = await import('../src/ui/nodeAlerts.ts');
+    const { ALERT_CATEGORY_META } = await import('../src/shared/alertRegistry.ts');
+    const { getNodeAlerts } = await import('../src/shared/nodeAlerts.ts');
     const { computeMultiIpChipLayout } = await import('../src/ui/nodeIpChips.ts');
     const keys = [...ALERT_CATEGORY_META.keys()];
     expect(keys.indexOf('intruder')).toBe(0);

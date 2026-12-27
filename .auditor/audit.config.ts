@@ -2,7 +2,7 @@ import { defineAuditConfig } from '@francogp/auditor';
 
 export default defineAuditConfig({
   name: 'snmp-bridge',
-  auditorVersion: '10.25.4-build.20261225-010937',
+  auditorVersion: '10.26.0-build.20261227-034245',
   paths: {
     enabled: true,
     srcRoots: ['src'],
@@ -19,20 +19,20 @@ export default defineAuditConfig({
     storesRoots: [],
     composablesRoots: [],
     typesRoots: [],
-    stylesRoots: [],
+    stylesRoots: ['src/ui/styles'],
     logicRoots: [],
     loggerFiles: [],
     toolingFiles: [],
     exemptFiles: [],
-    includeTestsInCodeAudit: false,
-    ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**', 'app/**', 'tests/test_*.py'],
+    includeTestsInCodeAudit: true,
+    ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**'],
     ignoredDirs: [],
     unignoreDirs: [],
     ignoredPatterns: []
   },
   persistence: {
-    enabled: false,
-    engine: 'none',
+    enabled: true,
+    engine: 'sqlite',
     schemaQualified: false,
     authorizedSaveFiles: [],
     saveKeyPrefixes: [],
@@ -81,13 +81,20 @@ export default defineAuditConfig({
   styles: {
     enabled: true,
     globalUtilityClasses: [],
-    canonicalButtonVariants: [],
+    canonicalButtonVariants: [
+      'sb-btn',
+      'sb-btn-sm',
+      'sb-btn-xs',
+      'sb-btn-primary',
+      'sb-btn-danger',
+      'sb-btn-icon'
+    ],
     heavyEffectPaths: [],
     zLayersEnabled: true,
     lineHeightOverlapCheck: true,
     stylelint: {
       enabled: true,
-      ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**', 'app/**', 'tests/test_*.py'],
+      ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**'],
       order: {
         enabled: true,
         enforceHasBlockPartitioning: true
@@ -101,7 +108,7 @@ export default defineAuditConfig({
   },
   stylelint: {
     enabled: true,
-    ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**', 'app/**', 'tests/test_*.py'],
+    ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**'],
     order: {
       enabled: true,
       enforceHasBlockPartitioning: true
@@ -122,9 +129,9 @@ export default defineAuditConfig({
       cache: true
     },
     precompress: {
-      enabled: false,
+      enabled: true,
       server: 'nginx',
-      spa: false,
+      spa: true,
       report: 'summary',
       threshold: 512
     },
@@ -238,9 +245,11 @@ export default defineAuditConfig({
     security: {
       enabled: true
     },
+    // Protocol-mandated MD5 (CWE-327): Hikvision HTTP Digest Auth and TP-Link Classic LuCI login.
+    exemptPaths: ['src/server/httpClient.ts', 'src/server/tplinkClassicProtocol.ts'],
     enforceTargets: true,
     enforceTemporalCoupling: false,
-    maxTargetPriority: 'high',
+    maxTargetPriority: 'medium',
     similarCode: {
       enabled: true,
       threshold: 0.95,
@@ -259,7 +268,7 @@ export default defineAuditConfig({
     showCascade: true,
     duplicates: {
       enabled: true,
-      nearMiss: false,
+      nearMiss: true,
       mode: 'exact'
     },
     viz: {
@@ -360,20 +369,11 @@ export default defineAuditConfig({
     enabled: true,
     failOn: 'high',
     allowList: [],
-    includeDev: false
+    includeDev: true
   },
   coverage: {
     enabled: true,
-    exemptGlobs: [
-      {
-        glob: 'requirements.txt',
-        reason: 'Legacy Python reference dependency manifest retained during migration'
-      },
-      {
-        glob: 'tests/__init__.py',
-        reason: 'Legacy Python reference test package marker retained during migration'
-      }
-    ],
+    exemptGlobs: [],
     acknowledgedDegradations: [
       {
         glob: 'scripts/**',
@@ -441,7 +441,7 @@ export default defineAuditConfig({
   },
   docker: {
     enabled: true,
-    ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**', 'app/**', 'tests/test_*.py'],
+    ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**'],
     exemptPaths: [],
     exemptFiles: [],
     requireComposeHealthchecks: true
@@ -460,9 +460,9 @@ export default defineAuditConfig({
   },
   modernWebGuidance: {
     enabled: true,
-    ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**', 'app/**', 'tests/test_*.py'],
+    ignoreGlobs: ['node_modules/**', 'dist/**', 'scratch/**'],
     exemptPaths: [],
-    exemptRules: ['js/structured-clone'],
+    exemptRules: [],
     exemptFiles: [],
     maxFiles: 5000
   },

@@ -1,0 +1,199 @@
+// Canonical Single Source of Truth for all form inputs, selects, checkboxes/radios,
+// and button variants across the topology UI, detail drawer, settings, and login view.
+
+@mixin control-surface {
+  border: 1px solid var(--sb-input-border);
+  border-radius: var(--sb-radius-sm);
+  background: var(--sb-input-bg);
+  color: var(--sb-text);
+  font-family: var(--sb-font-family);
+  font-size: var(--sb-font-size-md);
+  line-height: 1.4;
+  transition: border-color 140ms ease;
+  min-inline-size: 0;
+  min-block-size: 36px;
+  padding-block: var(--sb-gap-sm-plus);
+  padding-inline: var(--sb-gap-md-plus);
+
+  &:focus-visible {
+    outline: 2px solid var(--sb-blue);
+    outline-offset: 1px;
+    border-color: var(--sb-blue);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  &::placeholder {
+    color: var(--sb-muted);
+    opacity: 1;
+  }
+
+  &[aria-invalid='true'] {
+    border-color: var(--sb-red);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &:not(:disabled):hover {
+      border-color: var(--sb-input-border-hover);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+.sb-input {
+  @include control-surface;
+
+  display: block;
+  inline-size: 100%;
+
+  &[type='number'] {
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (pointer: coarse) {
+    font-size: var(--sb-font-size-xl);
+    min-block-size: 44px;
+  }
+}
+
+.sb-select {
+  @include control-surface;
+
+  inline-size: auto;
+  cursor: pointer;
+
+  option {
+    background: var(--sb-panel);
+    color: var(--sb-text);
+  }
+
+  @media (pointer: coarse) {
+    font-size: var(--sb-font-size-xl);
+    min-block-size: 44px;
+  }
+}
+
+.sb-topo-root {
+  input[type='checkbox'],
+  input[type='radio'] {
+    margin: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+    inline-size: 16px;
+    block-size: 16px;
+    accent-color: var(--sb-blue);
+
+    &:focus-visible {
+      outline: 2px solid var(--sb-blue);
+      outline-offset: 2px;
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
+}
+
+.sb-btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--sb-gap-sm);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+  background: var(--sb-btn-bg);
+  color: var(--sb-text);
+  font-size: var(--sb-font-size-md);
+  line-height: 1.4;
+  cursor: pointer;
+  min-block-size: 30px;
+  padding-block: var(--sb-gap-xs);
+  padding-inline: var(--sb-gap-md-plus);
+  -webkit-tap-highlight-color: transparent;
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover:not(:disabled) {
+      border-color: var(--sb-muted);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--sb-blue);
+    outline-offset: 2px;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  &.sb-active {
+    background: var(--sb-blue);
+    color: var(--sb-text-inverse);
+    border-color: var(--sb-blue);
+  }
+}
+
+.sb-btn svg {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.sb-btn-sm {
+  font-size: var(--sb-font-size-sm);
+  min-block-size: 32px;
+  padding-block: var(--sb-gap-sm);
+  padding-inline: var(--sb-gap-md-plus);
+}
+
+.sb-btn-xs {
+  font-size: var(--sb-font-size-xs);
+  min-block-size: 28px;
+  padding-block: var(--sb-gap-xs);
+  padding-inline: var(--sb-gap-md);
+}
+
+.sb-btn-icon {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-inline-size: 32px;
+  padding-inline: var(--sb-gap-md);
+}
+
+.sb-btn-primary {
+  background: var(--sb-blue);
+  color: var(--sb-text-inverse);
+  border-color: var(--sb-blue);
+
+  &:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &:not(:disabled):hover {
+      background: color-mix(in sRGB, var(--sb-blue) 86%, var(--sb-text));
+    }
+  }
+}
+
+.sb-btn-danger {
+  background: var(--sb-red-bg);
+  color: var(--sb-red-text);
+  border-color: color-mix(in sRGB, var(--sb-red) 70%, var(--sb-border));
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover:not(:disabled) {
+      background: color-mix(in sRGB, var(--sb-red) 30%, transparent);
+      border-color: var(--sb-red);
+    }
+  }
+}

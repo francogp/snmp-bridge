@@ -15,7 +15,7 @@ import {
 const BUSY_TIMEOUT_MS = 5_000;
 const GZIP_LEVEL = 6;
 
-export interface HistoryWorkerInitData {
+interface HistoryWorkerInitData {
   readonly dbPath: string;
 }
 
@@ -24,11 +24,11 @@ export interface HistoryWorkerQueryMessage extends HistoryFormatInput {
   readonly id: number;
 }
 
-export interface HistoryWorkerCloseMessage {
+interface HistoryWorkerCloseMessage {
   readonly type: 'close';
 }
 
-export type HistoryWorkerRequest = HistoryWorkerQueryMessage | HistoryWorkerCloseMessage;
+type HistoryWorkerRequest = HistoryWorkerQueryMessage | HistoryWorkerCloseMessage;
 
 export type HistoryWorkerResponse =
   | {

@@ -16,7 +16,8 @@ import {
   buildMagicPacket,
   computeDirectedBroadcast,
   isNodeWolOnline,
-  isWolStandbyPort
+  isWolStandbyPort,
+  WOL_WAKE_TIMEOUT_MS
 } from '../src/shared/wol.ts';
 import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
@@ -63,6 +64,10 @@ describe('shared/wol', () => {
     expect(isWolStandbyPort('up', null, 0)).toBe(false);
     expect(isWolStandbyPort('down', 100, 0)).toBe(false);
     expect(isWolStandbyPort('up', 100, 1)).toBe(false);
+  });
+
+  it('uses a 240s shared WoL wake timeout covering slow NAS/hypervisor boots', () => {
+    expect(WOL_WAKE_TIMEOUT_MS).toBe(240_000);
   });
 });
 

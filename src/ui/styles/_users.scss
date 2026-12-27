@@ -1,0 +1,160 @@
+// Scoped styles for admin-only Users & Telegram whitelist tab (`Opciones -> Usuarios`).
+// Uses strictly --sb-* CSS tokens and keeps max nesting depth <= 3.
+
+.sb-users-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-lg);
+}
+
+.sb-users-form {
+  display: grid;
+  align-items: end;
+  gap: var(--sb-gap-md-plus);
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+}
+
+.sb-users-form .sb-btn {
+  min-block-size: 36px;
+}
+
+.sb-users-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-xs);
+}
+
+.sb-users-field-label {
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-xs);
+  font-weight: var(--sb-font-weight-semibold);
+}
+
+.sb-users-feedback {
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+  background: var(--sb-green-bg);
+  color: var(--sb-green-text);
+  font-size: var(--sb-font-size-sm);
+  padding-block: var(--sb-gap-sm);
+  padding-inline: var(--sb-gap-md-plus);
+}
+
+.sb-users-feedback[hidden] {
+  display: none;
+}
+
+.sb-users-feedback-error {
+  background: var(--sb-red-bg);
+  color: var(--sb-red-text);
+  border-color: var(--sb-red);
+}
+
+.sb-users-table-wrap {
+  overflow-x: auto;
+}
+
+.sb-users-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-sm);
+}
+
+.sb-users-row-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-sm);
+  padding: var(--sb-gap-md);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-md);
+  background: var(--sb-panel);
+}
+
+.sb-users-row {
+  display: grid;
+  align-items: center;
+  gap: var(--sb-gap-sm);
+  grid-template-columns: minmax(9rem, 1.2fr) minmax(6rem, 0.7fr) minmax(10rem, 1.2fr) auto;
+}
+
+.sb-users-row-protected {
+  grid-template-columns: minmax(9rem, 1.2fr) minmax(6rem, 0.7fr) minmax(10rem, 1.2fr) auto auto;
+  padding: var(--sb-gap-md);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-md);
+  background: var(--sb-panel);
+}
+
+.sb-users-cell-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sb-gap-sm);
+}
+
+.sb-users-username {
+  color: var(--sb-text);
+  font-size: var(--sb-font-size-md);
+  font-weight: var(--sb-font-weight-semibold);
+}
+
+.sb-users-cell-meta {
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-sm);
+}
+
+.sb-users-badge {
+  border-radius: var(--sb-radius-pill);
+  font-size: var(--sb-font-size-xs);
+  font-weight: var(--sb-font-weight-semibold);
+  line-height: 1.4;
+  padding-block: var(--sb-gap-2xs);
+  padding-inline: var(--sb-gap-sm);
+}
+
+.sb-users-badge-root {
+  background: var(--sb-amber-bg);
+  color: var(--sb-amber-text);
+}
+
+.sb-users-badge-active {
+  background: var(--sb-green-bg);
+  color: var(--sb-green-text);
+}
+
+.sb-users-badge-inactive {
+  background: var(--sb-red-bg);
+  color: var(--sb-red-text);
+}
+
+.sb-users-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sb-gap-xs);
+}
+
+.sb-users-actions .sb-btn {
+  min-block-size: 36px;
+}
+
+.sb-users-inline-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--sb-gap-sm);
+  padding-block-start: var(--sb-gap-sm);
+  border-block-start: 1px dashed var(--sb-border);
+}
+
+.sb-users-empty {
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-sm);
+}
+
+@media (pointer: coarse) {
+  .sb-users-form .sb-btn,
+  .sb-users-actions .sb-btn {
+    min-block-size: 44px;
+  }
+}

@@ -80,25 +80,41 @@ function resolveHistoryBucketSeconds(hours: number): number {
   return BUCKET_LONG_SEC;
 }
 
-function mapRouterRow(r: Record<string, unknown>): HistorySampleRouter {
-  return {
-    ts: Number(r.bts ?? r.ts_hour ?? 0),
-    cpu_pct_avg: numOrNull(r.cpu_pct_avg),
-    cpu_pct_max: numOrNull(r.cpu_pct_max),
-    mem_used_pct_avg: numOrNull(r.mem_used_pct_avg),
-    temp_c_avg: numOrNull(r.temp_c_avg),
-    temp_c_max: numOrNull(r.temp_c_max)
+function makeEnsureTsMap<T>(outer: Map<string, Map<number, T>>): (key: string) => Map<number, T> {
+  return (key: string): Map<number, T> => {
+    let map = outer.get(key);
+    if (!map) {
+      map = new Map<number, T>();
+      outer.set(key, map);
+    }
+    return map;
   };
 }
 
+function mapMetricRow<T>(r: Record<string, unknown>, fields: readonly string[]): T {
+  const out: Record<string, unknown> = { ts: Number(r.bts ?? r.ts_hour ?? 0) };
+  for (const field of fields) {
+    out[field] = numOrNull(r[field]);
+  }
+  return out as T;
+}
+
+const ROUTER_METRIC_FIELDS = [
+  'cpu_pct_avg',
+  'cpu_pct_max',
+  'mem_used_pct_avg',
+  'temp_c_avg',
+  'temp_c_max'
+] as const;
+
+const WAN_METRIC_FIELDS = ['rx_mbps_avg', 'tx_mbps_avg', 'rx_mbps_max', 'tx_mbps_max'] as const;
+
+function mapRouterRow(r: Record<string, unknown>): HistorySampleRouter {
+  return mapMetricRow<HistorySampleRouter>(r, ROUTER_METRIC_FIELDS);
+}
+
 function mapWanRow(r: Record<string, unknown>): HistorySampleWan {
-  return {
-    ts: Number(r.bts ?? r.ts_hour ?? 0),
-    rx_mbps_avg: numOrNull(r.rx_mbps_avg),
-    tx_mbps_avg: numOrNull(r.tx_mbps_avg),
-    rx_mbps_max: numOrNull(r.rx_mbps_max),
-    tx_mbps_max: numOrNull(r.tx_mbps_max)
-  };
+  return mapMetricRow<HistorySampleWan>(r, WAN_METRIC_FIELDS);
 }
 
 function sortSeriesByTs<T extends { readonly ts: number }>(map: ReadonlyMap<number, T>): T[] {
@@ -212,14 +228,7 @@ function queryDeviceSeries(
   useHourly: boolean
 ): Map<string, HistorySampleRouter[]> {
   const byDev = new Map<string, Map<number, HistorySampleRouter>>();
-  const ensure = (dev: string): Map<number, HistorySampleRouter> => {
-    let map = byDev.get(dev);
-    if (!map) {
-      map = new Map<number, HistorySampleRouter>();
-      byDev.set(dev, map);
-    }
-    return map;
-  };
+  const ensure = makeEnsureTsMap(byDev);
   if (useHourly) {
     const hourlyRows = db
       .prepare(
@@ -282,14 +291,7 @@ function querySwitchPortsSingle(
   switchDevice: string
 ): Map<string, HistorySamplePort[]> {
   const byPort = new Map<string, Map<number, HistorySamplePort>>();
-  const ensure = (ifName: string): Map<number, HistorySamplePort> => {
-    let map = byPort.get(ifName);
-    if (!map) {
-      map = new Map<number, HistorySamplePort>();
-      byPort.set(ifName, map);
-    }
-    return map;
-  };
+  const ensure = makeEnsureTsMap(byPort);
   if (useHourly) {
     const hourlyRows = db
       .prepare(
@@ -408,7 +410,7 @@ export function queryHistory(
   };
 }
 
-export function querySwitchPortHistoryAll(
+function querySwitchPortHistoryAll(
   db: Database,
   hours: number,
   deviceIds: readonly string[],

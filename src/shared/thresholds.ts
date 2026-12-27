@@ -23,7 +23,7 @@ export interface MetricThresholds {
   readonly hdd_temp: ThresholdPair;
   readonly disk: ThresholdPair;
   readonly fan: FanThresholds;
-  readonly wifi_weak_rssi: number;
+  readonly wifi_rssi: ThresholdPair;
   readonly printer_supply: ThresholdPair;
 }
 
@@ -88,7 +88,7 @@ export const DEFAULT_THRESHOLDS: ThresholdsConfig = {
     hdd_temp: { warn: 48, crit: 55 },
     disk: { warn: 80, crit: 90 },
     fan: { low_warn: 800, high_warn: 6000, high_crit: 7200 },
-    wifi_weak_rssi: -80,
+    wifi_rssi: { warn: -80, crit: -85 },
     printer_supply: { warn: 15, crit: 5 }
   },
   by_kind: {
@@ -113,7 +113,7 @@ const METRIC_BOUNDS = {
   hdd_temp: { min: -20, max: 120 },
   disk: { min: 0, max: 100 },
   fan: { min: 1, max: 30000 },
-  wifi_weak_rssi: { min: -120, max: 0 },
+  wifi_rssi: { min: -120, max: 0 },
   printer_supply: { min: 0, max: 100 }
 } as const;
 
@@ -124,7 +124,7 @@ const ALL_METRICS: readonly MetricKey[] = [
   'hdd_temp',
   'disk',
   'fan',
-  'wifi_weak_rssi',
+  'wifi_rssi',
   'printer_supply'
 ];
 
@@ -140,8 +140,8 @@ const RUNTIME_KEY_SET: ReadonlySet<string> = new Set<RuntimeSettingKey>(RUNTIME_
 
 const SERVER_NO_WIFI: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'hdd_temp', 'disk', 'fan'];
 const NET_INFRA_METRICS: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'fan'];
-const CLIENT_WIFI_METRICS: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'disk', 'wifi_weak_rssi'];
-const IOT_WIFI_METRICS: readonly MetricKey[] = ['wifi_weak_rssi'];
+const CLIENT_WIFI_METRICS: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'disk', 'wifi_rssi'];
+const IOT_WIFI_METRICS: readonly MetricKey[] = ['wifi_rssi'];
 
 export const METRIC_APPLICABILITY_BY_KIND: Readonly<Record<DeviceKind, readonly MetricKey[]>> = {
   router: NET_INFRA_METRICS,
@@ -149,7 +149,7 @@ export const METRIC_APPLICABILITY_BY_KIND: Readonly<Record<DeviceKind, readonly 
   server: SERVER_NO_WIFI,
   nas: SERVER_NO_WIFI,
   vm: ['cpu', 'mem', 'temp', 'disk'],
-  pc: ['cpu', 'mem', 'temp', 'hdd_temp', 'disk', 'fan', 'wifi_weak_rssi'],
+  pc: ['cpu', 'mem', 'temp', 'hdd_temp', 'disk', 'fan', 'wifi_rssi'],
   laptop: CLIENT_WIFI_METRICS,
   phone: IOT_WIFI_METRICS,
   tablet: IOT_WIFI_METRICS,
@@ -161,10 +161,10 @@ export const METRIC_APPLICABILITY_BY_KIND: Readonly<Record<DeviceKind, readonly 
   gamepad: IOT_WIFI_METRICS,
   iot: IOT_WIFI_METRICS,
   ups: ['temp', 'fan'],
-  printer: ['temp', 'wifi_weak_rssi', 'printer_supply'],
-  camera: ['wifi_weak_rssi'],
+  printer: ['temp', 'wifi_rssi', 'printer_supply'],
+  camera: ['wifi_rssi'],
   nvr: ['mem', 'hdd_temp', 'disk', 'fan'],
-  ap: ['cpu', 'mem', 'temp', 'fan', 'wifi_weak_rssi'],
+  ap: ['cpu', 'mem', 'temp', 'fan', 'wifi_rssi'],
   hub: [],
   wan: [],
   generic: ALL_METRICS
@@ -183,9 +183,20 @@ export function resolveThresholdsForKind(
     hdd_temp: ov.hdd_temp ?? config.global.hdd_temp,
     disk: ov.disk ?? config.global.disk,
     fan: ov.fan ?? config.global.fan,
-    wifi_weak_rssi: ov.wifi_weak_rssi ?? config.global.wifi_weak_rssi,
+    wifi_rssi: ov.wifi_rssi ?? config.global.wifi_rssi,
     printer_supply: ov.printer_supply ?? config.global.printer_supply
   };
+}
+
+export type FanStatus = 'ok' | 'low_warn' | 'high_warn' | 'stopped' | 'high_crit';
+
+export function evalFanStatus(rpm: number, fanThresholds: FanThresholds): FanStatus | null {
+  if (!Number.isFinite(rpm) || rpm < 0) return null;
+  if (rpm === 0) return 'stopped';
+  if (rpm >= fanThresholds.high_crit) return 'high_crit';
+  if (rpm < fanThresholds.low_warn) return 'low_warn';
+  if (rpm >= fanThresholds.high_warn) return 'high_warn';
+  return 'ok';
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -282,13 +293,8 @@ function validateMetricValue<K extends MetricKey>(
   if (key === 'fan') {
     return validateFanThresholds(raw, label) as MetricThresholds[K];
   }
-  if (key === 'wifi_weak_rssi') {
-    return assertFiniteInRange(
-      raw,
-      METRIC_BOUNDS.wifi_weak_rssi.min,
-      METRIC_BOUNDS.wifi_weak_rssi.max,
-      label
-    ) as MetricThresholds[K];
+  if (key === 'wifi_rssi') {
+    return validateDescendingPair(raw, METRIC_BOUNDS.wifi_rssi, label) as MetricThresholds[K];
   }
   if (key === 'printer_supply') {
     return validateDescendingPair(raw, METRIC_BOUNDS.printer_supply, label) as MetricThresholds[K];
@@ -346,11 +352,10 @@ export function validateThresholdsConfig(raw: unknown): ThresholdsConfig {
     ),
     disk: validatePair(raw.global.disk, METRIC_BOUNDS.disk, 'thresholds.global.disk'),
     fan: validateFanThresholds(raw.global.fan, 'thresholds.global.fan'),
-    wifi_weak_rssi: assertFiniteInRange(
-      raw.global.wifi_weak_rssi,
-      METRIC_BOUNDS.wifi_weak_rssi.min,
-      METRIC_BOUNDS.wifi_weak_rssi.max,
-      'thresholds.global.wifi_weak_rssi'
+    wifi_rssi: validateDescendingPair(
+      raw.global.wifi_rssi,
+      METRIC_BOUNDS.wifi_rssi,
+      'thresholds.global.wifi_rssi'
     ),
     printer_supply: validateDescendingPair(
       raw.global.printer_supply,

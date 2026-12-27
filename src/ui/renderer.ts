@@ -1,6 +1,7 @@
 /**
  * SVG topology renderer using orthogonal shared-trunk bus routing and textContent-only escaping.
  */
+import { getNodeAlerts, type NodeAlert } from '../shared/nodeAlerts.ts';
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type {
   CollectorsMap,
@@ -20,7 +21,6 @@ import {
   TRUNK_OFFSET_Y
 } from './layout.ts';
 import { isInactiveOrArpHost } from './layoutHostState.ts';
-import { getNodeAlerts, type NodeAlert } from './nodeAlerts.ts';
 import { nodeSize } from './nodeGeometry.ts';
 import { renderTopologyNode, type NodeCardCallbacks } from './rendererCards.ts';
 import { renderTopologyLink } from './rendererLinks.ts';

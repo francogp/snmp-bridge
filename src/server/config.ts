@@ -11,6 +11,7 @@ import {
   MIN_AUTH_SESSION_SECRET_LEN
 } from '../shared/auth.ts';
 import { hasControlChar } from '../shared/normalize.ts';
+import { TELEGRAM_LIMITS } from '../shared/telegram.ts';
 import { RUNTIME_SETTING_BOUNDS, type RuntimeSettingKey } from '../shared/thresholds.ts';
 import {
   assertSafeSnmpConfValue,
@@ -21,7 +22,7 @@ import {
 } from './printerConfig.ts';
 import { parseRouterRestTargets, type RouterRestTarget } from './routerRestConfig.ts';
 
-export type { PrinterSnmpCredential, PrinterSnmpTarget } from './printerConfig.ts';
+export type { PrinterSnmpTarget } from './printerConfig.ts';
 
 export type { RouterRestTarget };
 
@@ -183,11 +184,90 @@ export interface Settings {
   readonly authPublicViewer: boolean;
   readonly authAdminUser: string;
   readonly authAdminPass: string;
-  readonly authViewerUser: string | null;
-  readonly authViewerPass: string | null;
   readonly authSessionSecret: string;
   readonly authSessionTtlSec: number;
   readonly authCookieSecure: AuthCookieSecureMode;
+
+  readonly telegramEnabled: boolean;
+  readonly telegramBotToken: string | null;
+  readonly telegramProtectContent: boolean;
+  readonly telegramTimeoutSeconds: number;
+  readonly telegramHoldDownSeconds: number;
+  readonly telegramCooldownSeconds: number;
+}
+
+const TELEGRAM_BOT_TOKEN_RE = /^[0-9]{6,15}:[A-Za-z0-9_-]{20,80}$/;
+const DEFAULT_TELEGRAM_TIMEOUT_SEC = 10;
+const MIN_TELEGRAM_TIMEOUT_SEC = 2;
+const MAX_TELEGRAM_TIMEOUT_SEC = 60;
+const DEFAULT_TELEGRAM_HOLD_DOWN_SEC = 60;
+const MAX_TELEGRAM_HOLD_DOWN_SEC = 3600;
+const DEFAULT_TELEGRAM_COOLDOWN_SEC = 300;
+
+export function resolveTelegramSettings(
+  env: NodeJS.ProcessEnv
+): Pick<
+  Settings,
+  | 'telegramEnabled'
+  | 'telegramBotToken'
+  | 'telegramProtectContent'
+  | 'telegramTimeoutSeconds'
+  | 'telegramHoldDownSeconds'
+  | 'telegramCooldownSeconds'
+> {
+  const telegramEnabled = readBool(env, 'TELEGRAM_ENABLED', false);
+  const rawToken = readStr(env, 'TELEGRAM_BOT_TOKEN');
+  if (rawToken && !TELEGRAM_BOT_TOKEN_RE.test(rawToken)) {
+    throw new Error('TELEGRAM_BOT_TOKEN format is invalid');
+  }
+  if (telegramEnabled && !rawToken) {
+    throw new Error('TELEGRAM_BOT_TOKEN is required when TELEGRAM_ENABLED=true');
+  }
+
+  const telegramTimeoutSeconds = readInt(
+    env,
+    'TELEGRAM_TIMEOUT_SECONDS',
+    DEFAULT_TELEGRAM_TIMEOUT_SEC,
+    MIN_TELEGRAM_TIMEOUT_SEC
+  );
+  if (telegramTimeoutSeconds > MAX_TELEGRAM_TIMEOUT_SEC) {
+    throw new Error(
+      `TELEGRAM_TIMEOUT_SECONDS must be <= ${String(MAX_TELEGRAM_TIMEOUT_SEC)}, got ${String(telegramTimeoutSeconds)}`
+    );
+  }
+  const telegramHoldDownSeconds = readInt(
+    env,
+    'TELEGRAM_HOLD_DOWN_SECONDS',
+    DEFAULT_TELEGRAM_HOLD_DOWN_SEC,
+    0
+  );
+  if (telegramHoldDownSeconds > MAX_TELEGRAM_HOLD_DOWN_SEC) {
+    throw new Error(
+      `TELEGRAM_HOLD_DOWN_SECONDS must be <= ${String(MAX_TELEGRAM_HOLD_DOWN_SEC)}, got ${String(telegramHoldDownSeconds)}`
+    );
+  }
+  const telegramCooldownSeconds = readInt(
+    env,
+    'TELEGRAM_COOLDOWN_SECONDS',
+    DEFAULT_TELEGRAM_COOLDOWN_SEC,
+    0
+  );
+  if (telegramCooldownSeconds > TELEGRAM_LIMITS.cooldownMax) {
+    throw new Error(
+      `TELEGRAM_COOLDOWN_SECONDS must be <= ${String(TELEGRAM_LIMITS.cooldownMax)}, got ${String(telegramCooldownSeconds)}`
+    );
+  }
+
+  const telegramProtectContent = readBool(env, 'TELEGRAM_PROTECT_CONTENT', false);
+
+  return {
+    telegramEnabled,
+    telegramBotToken: rawToken || null,
+    telegramProtectContent,
+    telegramTimeoutSeconds,
+    telegramHoldDownSeconds,
+    telegramCooldownSeconds
+  };
 }
 
 const DEFAULT_WOL_COOLDOWN_SEC = 20;
@@ -377,8 +457,6 @@ function resolveAuthSettings(
   | 'authPublicViewer'
   | 'authAdminUser'
   | 'authAdminPass'
-  | 'authViewerUser'
-  | 'authViewerPass'
   | 'authSessionSecret'
   | 'authSessionTtlSec'
   | 'authCookieSecure'
@@ -387,21 +465,10 @@ function resolveAuthSettings(
   const authAdminUser = assertValidAuthUsername('AUTH_ADMIN_USER', readStr(env, 'AUTH_ADMIN_USER'));
   const authAdminPass = assertValidAuthPassword('AUTH_ADMIN_PASS', readStr(env, 'AUTH_ADMIN_PASS'));
 
-  const rawViewerUser = readStr(env, 'AUTH_VIEWER_USER');
-  const rawViewerPass = readStr(env, 'AUTH_VIEWER_PASS');
-  let authViewerUser: string | null = null;
-  let authViewerPass: string | null = null;
-
-  if (rawViewerUser || rawViewerPass) {
-    if (!rawViewerUser || !rawViewerPass) {
-      throw new Error('Both AUTH_VIEWER_USER and AUTH_VIEWER_PASS must be set together');
-    }
-    authViewerUser = assertValidAuthUsername('AUTH_VIEWER_USER', rawViewerUser);
-    authViewerPass = assertValidAuthPassword('AUTH_VIEWER_PASS', rawViewerPass);
-  }
-
-  if (authViewerUser !== null && authAdminUser.toLowerCase() === authViewerUser.toLowerCase()) {
-    throw new Error('AUTH_ADMIN_USER and AUTH_VIEWER_USER must be distinct');
+  if (readStr(env, 'AUTH_VIEWER_USER') || readStr(env, 'AUTH_VIEWER_PASS')) {
+    throw new Error(
+      'AUTH_VIEWER_USER and AUTH_VIEWER_PASS were removed; manage viewer and admin users in Options -> Users'
+    );
   }
 
   const rawSessionSecret = readStr(env, 'AUTH_SESSION_SECRET');
@@ -444,8 +511,6 @@ function resolveAuthSettings(
     authPublicViewer,
     authAdminUser,
     authAdminPass,
-    authViewerUser,
-    authViewerPass,
     authSessionSecret,
     authSessionTtlSec: ttlDays * SECONDS_PER_DAY,
     authCookieSecure: parseAuthCookieSecure(readStr(env, 'AUTH_COOKIE_SECURE', 'auto'))
@@ -585,6 +650,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     );
   }
   const authSettings = resolveAuthSettings(env, apiKey);
+  const telegramSettings = resolveTelegramSettings(env);
 
   return {
     bindHost: readStr(env, 'BRIDGE_BIND_HOST', '127.0.0.1'),
@@ -709,6 +775,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     ouiFetchTimeout: readInt(env, 'OUI_FETCH_TIMEOUT_SECONDS', DEFAULT_OUI_TIMEOUT, 3),
     wolBroadcastAddr,
     wolCooldownSeconds: wolCooldownRaw,
-    ...authSettings
+    ...authSettings,
+    ...telegramSettings
   };
 }

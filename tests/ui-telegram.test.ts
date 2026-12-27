@@ -177,7 +177,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     expect(
       firstRow.querySelector('button.sb-tg-row-pill[aria-label="CPU crítica — Solo alerta"]')
     ).not.toBeNull();
-    expect(firstRow.textContent).toContain('2/5');
+    expect(firstRow.textContent).toContain('2/6');
 
     // Select r1 only
     const r1Chk = firstRow.querySelector('input[type="checkbox"]') as HTMLInputElement;

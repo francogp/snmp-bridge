@@ -1328,8 +1328,8 @@ export function renderDetailPanel(
     iconHost,
     kvHost,
     sectionsHost,
-    deleteHost,
-    chartsHost
+    chartsHost,
+    deleteHost
   );
 
   const alertHandle =

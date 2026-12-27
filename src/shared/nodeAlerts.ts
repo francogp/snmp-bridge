@@ -9,7 +9,7 @@ import {
   formatPrinterInkColor,
   formatSmartStatus
 } from './alertLabels.ts';
-import type { AlertCategory, AlertLevel } from './alertRegistry.ts';
+import { type AlertCategory, type AlertLevel, hasValidRssi } from './alertRegistry.ts';
 import { type AlertIconKey, resolveDeviceKind } from './deviceKindResolver.ts';
 import { fullestDisk } from './diskFormat.ts';
 import {
@@ -244,16 +244,20 @@ function pushFanAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAle
 }
 
 function pushWifiAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAlert[]): void {
+  const isAp = node.type === 'ap';
   const isWifiTarget =
     node.type === 'wifi_client' ||
+    isAp ||
     (node.type === 'host' && node.rssi !== null && node.rssi !== undefined);
-  if (!isWifiTarget || node.band === 'wired') return;
-  if (node.rssi === null || node.rssi === undefined || node.rssi === 0) return;
+  if (!isWifiTarget || (!isAp && node.band === 'wired')) return;
+  if (!hasValidRssi(node.rssi)) return;
   if (node.rssi <= th.wifi_rssi.crit) {
     alerts.push({
       icon: 'wifi',
       level: 'crit',
-      label: `Señal crítica (${node.rssi} dBm)`,
+      label: isAp
+        ? `Señal backhaul crítica (${node.rssi} dBm)`
+        : `Señal crítica (${node.rssi} dBm)`,
       category: 'wifi',
       signalKey: 'wifi'
     });
@@ -261,7 +265,7 @@ function pushWifiAlerts(node: TopologyNode, th: MetricThresholds, alerts: NodeAl
     alerts.push({
       icon: 'wifi',
       level: 'warn',
-      label: `Señal débil (${node.rssi} dBm)`,
+      label: isAp ? `Señal backhaul débil (${node.rssi} dBm)` : `Señal débil (${node.rssi} dBm)`,
       category: 'wifi',
       signalKey: 'wifi'
     });

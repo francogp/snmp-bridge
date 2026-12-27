@@ -1,6 +1,7 @@
 /**
  * Topology node builders for routers, switches, hosts, NVR cameras, and Wi-Fi devices.
  */
+import { hasValidRssi } from '../shared/alertRegistry.ts';
 import { numOrNull } from '../shared/format.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import { formatRouterFallbackLinkLabel } from '../shared/routerFallbackLabels.ts';
@@ -1129,6 +1130,16 @@ export function appendNvrNodes(
   }
 }
 
+export function resolveApBackhaulRssi(backhaul: BackhaulInfo | null | undefined): number | null {
+  if (!backhaul) return null;
+  let best: number | null = null;
+  for (const band of [backhaul.g5, backhaul.g24]) {
+    if (!band || !hasValidRssi(band.rssi)) continue;
+    if (best === null || band.rssi > best) best = band.rssi;
+  }
+  return best;
+}
+
 function formatBackhaulLabel(backhaul: BackhaulInfo | null | undefined): string | undefined {
   if (!backhaul) return undefined;
   const parts: string[] = [];
@@ -1151,6 +1162,48 @@ export function formatWifiClientLinkLabel(band: WifiBand, rssi: number | null): 
     return `${band} ${String(rssi)}dBm`;
   }
   return band !== 'unknown' ? band : undefined;
+}
+
+function buildApTopologyNode(
+  input: TopologyBuildInput,
+  ap: TopologyBuildInput['wifiData']['aps'][number],
+  apMac: string | null,
+  apId: string,
+  apStatus: 'up' | 'stale'
+): TopologyNode {
+  const apOv = input.nodeOverrides?.get(apId);
+  const apLease = apMac ? input.dhcpLeases.get(apMac) : undefined;
+  const apRealName = firstNonEmpty(ap.name, ap.model);
+  const apCustomName = firstNonEmpty(apOv?.display_name);
+  const apBackhaulRssi = resolveApBackhaulRssi(ap.backhaul);
+  return {
+    id: apId,
+    name: resolveCanonicalNodeName({
+      id: apId,
+      customName: apCustomName,
+      lease: apLease,
+      deviceName: apRealName,
+      ip: ap.ip,
+      mac: apMac
+    }),
+    real_name: apRealName,
+    custom_name: apCustomName,
+    alias: firstNonEmpty(apLease?.comment),
+    ...(apLease?.disabled ? { arp_disabled: true } : {}),
+    type: 'ap',
+    ip: ap.ip,
+    mac: apMac,
+    model: ap.model || undefined,
+    firmware_version: ap.firmware_version ?? null,
+    hardware_version: ap.hardware_version ?? null,
+    location: ap.location ?? null,
+    role: ap.role ?? null,
+    status: apStatus,
+    cpu_pct: ap.cpu_pct,
+    mem_used_pct: ap.mem_used_pct,
+    ...(ap.backhaul ? { backhaul: ap.backhaul } : {}),
+    ...(apBackhaulRssi !== null ? { rssi: apBackhaulRssi } : {})
+  };
 }
 
 export function appendWifiNodes(
@@ -1176,36 +1229,7 @@ export function appendWifiNodes(
 
   const apStatus = input.wifiData.stale ? 'stale' : 'up';
   for (const { ap, apMac, apId } of resolvedAps) {
-    const apOv = input.nodeOverrides?.get(apId);
-    const apLease = apMac ? input.dhcpLeases.get(apMac) : undefined;
-    const apRealName = firstNonEmpty(ap.name, ap.model);
-    const apCustomName = firstNonEmpty(apOv?.display_name);
-    pushNode({
-      id: apId,
-      name: resolveCanonicalNodeName({
-        id: apId,
-        customName: apCustomName,
-        lease: apLease,
-        deviceName: apRealName,
-        ip: ap.ip,
-        mac: apMac
-      }),
-      real_name: apRealName,
-      custom_name: apCustomName,
-      alias: firstNonEmpty(apLease?.comment),
-      ...(apLease?.disabled ? { arp_disabled: true } : {}),
-      type: 'ap',
-      ip: ap.ip,
-      mac: apMac,
-      model: ap.model || undefined,
-      firmware_version: ap.firmware_version ?? null,
-      hardware_version: ap.hardware_version ?? null,
-      location: ap.location ?? null,
-      role: ap.role ?? null,
-      status: apStatus,
-      cpu_pct: ap.cpu_pct,
-      mem_used_pct: ap.mem_used_pct
-    });
+    pushNode(buildApTopologyNode(input, ap, apMac, apId, apStatus));
     const parentMac = normalizeMac(ap.parent_mac);
     const parentApId = parentMac && parentMac !== apMac ? apIdByMac.get(parentMac) : undefined;
     if (parentApId) {

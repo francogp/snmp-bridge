@@ -2,9 +2,10 @@
 // Uses strictly --sb-* CSS tokens and keeps max nesting depth <= 3.
 
 .sb-tg-node-section {
-  margin-top: var(--sb-gap-md-plus);
-  padding-top: var(--sb-gap-md);
-  border-top: 1px solid var(--sb-border);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+  background: var(--sb-bg);
+  margin-block: 0 var(--sb-gap-md-plus);
 }
 
 .sb-tg-node-toggle {
@@ -13,13 +14,24 @@
   gap: var(--sb-gap-sm-plus);
   width: 100%;
   min-height: 36px;
-  padding: var(--sb-gap-sm) var(--sb-gap-md-plus);
-  border: 1px solid var(--sb-border);
+  padding: var(--sb-gap-sm) var(--sb-gap-md);
+  border: 0;
   border-radius: var(--sb-radius-sm);
   background: transparent;
   color: var(--sb-text);
   font-size: var(--sb-font-size-md);
   cursor: pointer;
+
+  @media (hover: hover) {
+    &:hover {
+      background: var(--sb-btn-hover);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--sb-blue);
+    outline-offset: -2px;
+  }
 }
 
 .sb-tg-node-title {
@@ -45,7 +57,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--sb-gap-md);
-  margin-top: var(--sb-gap-md);
+  padding: var(--sb-gap-md);
+  border-top: 1px solid var(--sb-border);
 }
 
 .sb-tg-node-body[hidden],
@@ -227,9 +240,10 @@
 
 .sb-tg-mode-row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: var(--sb-gap-sm);
+  gap: var(--sb-gap-xs) var(--sb-gap-sm);
   font-size: var(--sb-font-size-md);
 }
 
@@ -242,10 +256,10 @@
 
 .sb-tg-mode-select {
   font-size: var(--sb-font-size-xs);
-  max-inline-size: 190px;
   min-block-size: 30px;
   padding-block: var(--sb-gap-2xs);
   padding-inline: var(--sb-gap-sm-plus);
+  max-inline-size: 100%;
 }
 
 .sb-tg-bulk-item {

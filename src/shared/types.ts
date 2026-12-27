@@ -504,6 +504,8 @@ export interface ApNode extends BaseTopologyNode {
   readonly location?: string | null;
   readonly role?: string | null;
   readonly hardware_version?: string | null;
+  readonly backhaul?: BackhaulInfo | null;
+  readonly rssi?: number | null;
   readonly details?: {
     readonly ports?: readonly ApPortDetail[];
     readonly mlo?: MloStatus;

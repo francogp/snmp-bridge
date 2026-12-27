@@ -139,12 +139,11 @@ const METRIC_KEY_SET: ReadonlySet<string> = new Set<MetricKey>(ALL_METRICS);
 const RUNTIME_KEY_SET: ReadonlySet<string> = new Set<RuntimeSettingKey>(RUNTIME_KEYS);
 
 const SERVER_NO_WIFI: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'hdd_temp', 'disk', 'fan'];
-const NET_INFRA_METRICS: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'fan'];
 const CLIENT_WIFI_METRICS: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'disk', 'wifi_rssi'];
 const IOT_WIFI_METRICS: readonly MetricKey[] = ['wifi_rssi'];
 
 export const METRIC_APPLICABILITY_BY_KIND: Readonly<Record<DeviceKind, readonly MetricKey[]>> = {
-  router: NET_INFRA_METRICS,
+  router: ['cpu', 'mem', 'temp', 'disk', 'fan'],
   switch: ['cpu', 'mem', 'temp', 'fan'],
   server: SERVER_NO_WIFI,
   nas: SERVER_NO_WIFI,

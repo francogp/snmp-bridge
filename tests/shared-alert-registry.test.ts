@@ -159,6 +159,22 @@ describe('shared alert registry & Telegram DTO contracts', () => {
     expect(nvrKeys).not.toContain('printer_supply');
     expect(nvrKeys).not.toContain('printer_fault');
 
+    const routerKeys = getApplicableTelegramAlerts(
+      makeNode({ type: 'router', storage_used_pct: 29 })
+    ).map((d) => d.key);
+    expect(routerKeys).toContain('disk');
+
+    const satApKeys = getApplicableTelegramAlerts(makeNode({ type: 'ap', rssi: -47 })).map(
+      (d) => d.key
+    );
+    expect(satApKeys).toContain('wifi');
+    const wiredApKeys = getApplicableTelegramAlerts(makeNode({ type: 'ap' })).map((d) => d.key);
+    expect(wiredApKeys).not.toContain('wifi');
+    const zeroRssiApKeys = getApplicableTelegramAlerts(makeNode({ type: 'ap', rssi: 0 })).map(
+      (d) => d.key
+    );
+    expect(zeroRssiApKeys).not.toContain('wifi');
+
     const camKeys = getApplicableTelegramAlerts(makeNode({ type: 'camera' })).map((d) => d.key);
     expect(camKeys).toContain('disconnect');
     expect(camKeys).not.toContain('connect');
@@ -182,6 +198,31 @@ describe('shared alert registry & Telegram DTO contracts', () => {
       'printer_supply'
     ]).map((d) => d.key);
     expect(retainedKeys).toContain('printer_supply');
+  });
+
+  it('emits backhaul Wi-Fi alerts for satellite APs and ignores 0 or missing RSSI', () => {
+    const warnAlerts = getNodeAlerts(makeNode({ type: 'ap', rssi: -81 }), DEFAULT_THRESHOLDS);
+    expect(warnAlerts).toEqual([
+      expect.objectContaining({
+        category: 'wifi',
+        level: 'warn',
+        signalKey: 'wifi',
+        label: 'Señal backhaul débil (-81 dBm)'
+      })
+    ]);
+
+    const critAlerts = getNodeAlerts(makeNode({ type: 'ap', rssi: -86 }), DEFAULT_THRESHOLDS);
+    expect(critAlerts).toEqual([
+      expect.objectContaining({
+        category: 'wifi',
+        level: 'crit',
+        signalKey: 'wifi',
+        label: 'Señal backhaul crítica (-86 dBm)'
+      })
+    ]);
+
+    expect(getNodeAlerts(makeNode({ type: 'ap', rssi: 0 }), DEFAULT_THRESHOLDS)).toEqual([]);
+    expect(getNodeAlerts(makeNode({ type: 'ap' }), DEFAULT_THRESHOLDS)).toEqual([]);
   });
 
   it('validates chat_id regex, role-clamped cooldown, and TelegramMePayload guard', () => {

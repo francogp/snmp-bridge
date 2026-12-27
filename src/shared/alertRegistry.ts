@@ -35,6 +35,10 @@ export interface AlertCategoryDescriptor {
   readonly appliesToNode: (node: TopologyNode, kind: DeviceKind) => boolean;
 }
 
+export function hasValidRssi(rssi: number | null | undefined): rssi is number {
+  return rssi !== null && rssi !== undefined && rssi !== 0;
+}
+
 function hasMetric(
   kind: DeviceKind,
   key: 'cpu' | 'mem' | 'temp' | 'hdd_temp' | 'disk' | 'fan' | 'wifi_rssi'
@@ -95,7 +99,10 @@ export const ALERT_CATEGORY_REGISTRY = [
     telegramLabel: 'Espacio en disco',
     telegramScope: 'node',
     telegramMinLevel: 'crit',
-    appliesToNode: (_node, kind) => hasMetric(kind, 'disk')
+    appliesToNode: (node, kind) =>
+      hasMetric(kind, 'disk') ||
+      (node.storage_used_pct !== null && node.storage_used_pct !== undefined) ||
+      (node.storage?.length ?? 0) > 0
   },
   {
     id: 'hdd_health',
@@ -151,6 +158,7 @@ export const ALERT_CATEGORY_REGISTRY = [
     telegramMinLevel: 'crit',
     appliesToNode: (node, kind) =>
       node.type === 'wifi_client' ||
+      (node.type === 'ap' && hasValidRssi(node.rssi)) ||
       (node.type === 'host' &&
         ((node.rssi !== null && node.rssi !== undefined) || hasMetric(kind, 'wifi_rssi')))
   },

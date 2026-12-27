@@ -14,7 +14,7 @@ import { collectAllWinHosts } from '../src/server/pollerWinCollector.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
-import { formatWifiClientLinkLabel } from '../src/server/topologyNodes.ts';
+import { formatWifiClientLinkLabel, resolveApBackhaulRssi } from '../src/server/topologyNodes.ts';
 import { appendRetainedOfflineNodes } from '../src/server/topologyRetained.ts';
 import * as winExporterClient from '../src/server/winExporterClient.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
@@ -167,6 +167,22 @@ describe('live bugfixes regression suite', () => {
     expect(formatWifiClientLinkLabel('wired', 0)).toBe('wired');
     expect(formatWifiClientLinkLabel('unknown', 0)).toBeUndefined();
     expect(formatWifiClientLinkLabel('5G', -55)).toBe('5G -55dBm');
+  });
+
+  it('selects the strongest active AP backhaul band RSSI while ignoring 0 and null', () => {
+    expect(
+      resolveApBackhaulRssi({
+        g5: { mbps: 1328, rssi: -70, level: 2 },
+        g24: { mbps: 554, rssi: -47, level: 3 }
+      })
+    ).toBe(-47);
+    expect(
+      resolveApBackhaulRssi({
+        g5: { mbps: 0, rssi: 0, level: 0 },
+        g24: { mbps: 300, rssi: null, level: null }
+      })
+    ).toBeNull();
+    expect(resolveApBackhaulRssi(null)).toBeNull();
   });
 
   it('migrates SQLite v2 to v3 additively without wiping node_overrides', () => {

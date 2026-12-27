@@ -57,7 +57,7 @@ test('settings gear tab edits server temp threshold and persists across reload',
     await warnInput.fill('70');
     await critInput.fill('76');
     await page.click('#sb-settings-save');
-    await expect(page.locator('.sb-settings-banner-ok')).toBeVisible();
+    await expect(page.locator('.sb-toast[data-tone="ok"]').last()).toContainText('guardada');
 
     await page.click('#sb-tab-topo');
     await expect(page.locator('.sb-alerts-panel .sb-alert-crit')).toHaveCount(1);
@@ -67,7 +67,7 @@ test('settings gear tab edits server temp threshold and persists across reload',
     await warnInput.fill('78');
     await critInput.fill('90');
     await page.click('#sb-settings-save');
-    await expect(page.locator('.sb-settings-banner-ok')).toBeVisible();
+    await expect(page.locator('.sb-toast[data-tone="ok"]').last()).toContainText('guardada');
 
     await page.reload();
     await page.waitForSelector('.sb-layer-nodes g[data-node-id="host:srv-hot"]');

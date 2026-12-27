@@ -39,16 +39,22 @@ test('Admin configures Telegram account, tests send, and applies bulk device ale
     await page.check('#sb-tg-enabled');
     await page.fill('#sb-tg-chat-id', '123456789');
     await page.click('button:has-text("Enviar prueba")');
-    await expect(page.locator('.sb-tg-inline-msg').first()).toContainText('enviado correctamente');
+    await expect(page.locator('.sb-toast[data-tone="ok"]').last()).toContainText(
+      'Mensaje de prueba enviado'
+    );
 
     await page.click('button:has-text("Guardar cuenta")');
-    await expect(page.locator('.sb-tg-inline-msg').first()).toContainText('guardada');
+    await expect(page.locator('.sb-toast[data-tone="ok"]').last()).toContainText(
+      'Configuración de Telegram guardada'
+    );
 
     await page.fill('#sb-tg-filter-search', 'NAS');
     await page.check('#sb-tg-bulk-master');
     await page.selectOption('#sb-tg-bulk-sel-disconnect', 'alert_and_recovery');
     await page.click('button:has-text("Guardar selección")');
-    await expect(page.locator('.sb-tg-inline-msg').last()).toContainText('actualizadas');
+    await expect(page.locator('.sb-toast[data-tone="ok"]').last()).toContainText(
+      'Suscripciones actualizadas'
+    );
   } finally {
     await srv.close();
   }

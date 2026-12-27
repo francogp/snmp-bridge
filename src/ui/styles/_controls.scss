@@ -124,6 +124,11 @@
     }
   }
 
+  &:active:not(:disabled) {
+    background: var(--sb-btn-hover);
+    transform: Scale(0.985);
+  }
+
   &:focus-visible {
     outline: 2px solid var(--sb-blue);
     outline-offset: 2px;

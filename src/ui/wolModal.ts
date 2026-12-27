@@ -282,9 +282,14 @@ export function openWolConfirmModal(opts: WolConfirmModalOptions): Promise<boole
   confirmBtn.addEventListener('click', onConfirmClick);
   dialog.addEventListener('close', onClose);
 
-  dialog.showModal();
-  cancelBtn.focus();
-  driver = runEnterAnimation(dialog, modalUid);
+  try {
+    dialog.showModal();
+    cancelBtn.focus();
+    driver = runEnterAnimation(dialog, modalUid);
+  } catch {
+    onClose();
+    return Promise.resolve(false);
+  }
 
   return wolModalStack.waitForClose(modalUid).then(() => confirmed);
 }

@@ -234,4 +234,62 @@ describe('Option F anchoring UI & native <dialog> WoL modal', () => {
     expect(onlineTab?.classList.contains('sb-anchor-tab-interactive')).toBe(false);
     expect(onlineTab?.textContent).toContain('WOL');
   });
+
+  it('marks the visible SVG WOL pill rect and recovers the modal stack if showModal throws', async () => {
+    const layer = svgEl('g');
+    const node = makeWolStandbyNode('up');
+    renderTopologyNode(layer, node, { x: 0, y: 0 }, undefined, 0, 0, {
+      expandedParents: new Set(),
+      expandAllHosts: false,
+      wolStates: new Map([[node.id, 'idle']]),
+      onWakeNode: vi.fn(),
+      isDragging: () => false,
+      shouldSelect: () => true,
+      onSelectNode: () => {},
+      onToggleExpand: () => {},
+      onHoverNode: () => {},
+      onLeaveNode: () => {}
+    });
+    expect(layer.querySelector('.sb-anchor-tab-interactive .sb-anchor-tab-pill')).not.toBeNull();
+
+    const root = document.createElement('div');
+    root.className = 'sb-topo-root';
+    document.body.appendChild(root);
+
+    const origShowModal = globalThis.HTMLDialogElement.prototype.showModal;
+    let calls = 0;
+    Object.defineProperty(globalThis.HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        calls += 1;
+        if (calls === 1) throw new Error('showModal blocked');
+        this.open = true;
+        this.setAttribute('open', '');
+      }
+    });
+    try {
+      const firstResult = await openWolConfirmModal({
+        root,
+        node,
+        onConfirm: vi.fn()
+      });
+      expect(firstResult).toBe(false);
+      expect(root.querySelector('dialog.sb-wol-dialog')).toBeNull();
+
+      const secondPromise = openWolConfirmModal({
+        root,
+        node,
+        onConfirm: vi.fn()
+      });
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.sb-wol-dialog');
+      expect(dialog).not.toBeNull();
+      dialog?.close('cancel');
+      await expect(secondPromise).resolves.toBe(false);
+    } finally {
+      Object.defineProperty(globalThis.HTMLDialogElement.prototype, 'showModal', {
+        configurable: true,
+        value: origShowModal
+      });
+    }
+  });
 });

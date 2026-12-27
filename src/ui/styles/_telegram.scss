@@ -28,6 +28,10 @@
     }
   }
 
+  &:active {
+    background: var(--sb-btn-hover);
+  }
+
   &:focus-visible {
     outline: 2px solid var(--sb-blue);
     outline-offset: -2px;
@@ -435,6 +439,10 @@
     &:hover {
       background: var(--sb-btn-bg);
     }
+  }
+
+  &:active {
+    background: var(--sb-btn-bg);
   }
 
   &:focus-visible {

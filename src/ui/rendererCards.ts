@@ -1280,6 +1280,7 @@ function renderAnchorTab(
   }
   tabG.appendChild(
     svgEl('rect', {
+      class: 'sb-anchor-tab-pill',
       x: tabX,
       y: tabY,
       width: tabW,
@@ -1326,6 +1327,7 @@ function renderAnchorTab(
     };
     const onPointerDown = (ev: PointerEvent): void => {
       ev.stopPropagation();
+      ev.preventDefault();
     };
     const onClick = (ev: MouseEvent): void => {
       ev.stopPropagation();
@@ -1637,6 +1639,10 @@ function renderRouterQueuesSection(
     )
   );
   if (cb?.onToggleQueues) {
+    const onPointerDownToggle = (e: PointerEvent): void => {
+      e.stopPropagation();
+      e.preventDefault();
+    };
     const onToggle = (e: MouseEvent): void => {
       e.stopPropagation();
       cb.onToggleQueues?.(node.id);
@@ -1647,9 +1653,11 @@ function renderRouterQueuesSection(
       e.stopPropagation();
       cb.onToggleQueues?.(node.id);
     };
+    toggle.addEventListener('pointerdown', onPointerDownToggle, { signal: cb.signal });
     toggle.addEventListener('click', onToggle, { signal: cb.signal });
     toggle.addEventListener('keydown', onKeyToggle, { signal: cb.signal });
     cb.onCleanup?.(() => {
+      toggle.removeEventListener('pointerdown', onPointerDownToggle);
       toggle.removeEventListener('click', onToggle);
       toggle.removeEventListener('keydown', onKeyToggle);
     });

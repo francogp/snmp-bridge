@@ -358,6 +358,10 @@ function renderArpSectionHeaders(
     g.appendChild(action);
 
     if (onToggle) {
+      g.addEventListener('pointerdown', (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      });
       g.addEventListener('click', (ev) => {
         ev.stopPropagation();
         onToggle(sec.parentId);

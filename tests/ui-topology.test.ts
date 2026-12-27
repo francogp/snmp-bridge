@@ -670,14 +670,14 @@ describe('ui/plugin', () => {
     expect(critRadio.name).toBe(ignoreRadio.name);
     expect(critRadio.name).toBe(normalRadio.name);
 
-    // Failed transition reverts back to normal and shows inline error
+    // Failed transition reverts back to normal without inline error banner (Toast is emitted by plugin.ts)
     critRadio.checked = true;
     critRadio.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 10));
     expect(onSaveNodeState).toHaveBeenCalledWith('host:crit', true, 'critical');
     expect(normalRadio.checked).toBe(true);
     expect(critRadio.checked).toBe(false);
-    expect(panel.querySelector('.sb-dp-error')?.textContent).toContain('No se pudo guardar');
+    expect(panel.querySelector('.sb-dp-error')).toBeNull();
 
     // Successful transition to ignored keeps only ignored active
     onSaveNodeState.mockResolvedValueOnce(true);
@@ -722,7 +722,7 @@ describe('ui/plugin', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(onSaveAlias).toHaveBeenCalledWith('host:multi', 'Nuevo Borrador');
     expect(input.value).toBe('Nuevo Borrador');
-    expect(panel.querySelector('.sb-dp-error')?.textContent).toContain('No se pudo guardar');
+    expect(panel.querySelector('.sb-dp-error')).toBeNull();
 
     // Clear button calls onSaveAlias(id, null)
     const clearBtn = panel.querySelector('.sb-dp-alias-clear') as HTMLButtonElement;

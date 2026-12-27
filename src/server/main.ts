@@ -22,6 +22,8 @@ import { isAlertMode } from '../shared/types.ts';
 import { AuthService, type ResolvedSession } from './auth.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
 import { assertValidNodeId, MetricsDB, normalizeNodeAlias } from './db.ts';
+import { recordServerError } from './errorLogDb.ts';
+import { handleErrorLogRoute } from './errorLogRoutes.ts';
 import {
   createInlineHistoryExecutor,
   type HistoryExecutor,
@@ -47,6 +49,7 @@ const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
 const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
 const HTTP_TOO_MANY_REQUESTS = 429;
+const HTTP_PAYLOAD_TOO_LARGE = 413;
 const HTTP_INTERNAL_ERROR = 500;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 const DEFAULT_HISTORY_HOURS = 24;
@@ -210,13 +213,16 @@ function sendJson(
   res.end(payload);
 }
 
-async function readRawJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readRawJsonBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES
+): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
     total += buf.byteLength;
-    if (total > MAX_BODY_BYTES) {
+    if (total > maxBytes) {
       throw new Error('Request body too large');
     }
     chunks.push(buf);
@@ -667,10 +673,13 @@ async function handleTopologyRequest(
   }
   const jsonRouteCtx = {
     sendJson,
-    readRawJsonBody: async (r: IncomingMessage) => {
+    readRawJsonBody: async (r: IncomingMessage, maxBytes?: number) => {
       try {
-        return { status: HTTP_OK, body: await readRawJsonBody(r) };
-      } catch {
+        return { status: HTTP_OK, body: await readRawJsonBody(r, maxBytes) };
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message === 'Request body too large') {
+          return { status: HTTP_PAYLOAD_TOO_LARGE, body: null };
+        }
         return { status: HTTP_BAD_REQUEST, body: null };
       }
     },
@@ -679,6 +688,9 @@ async function handleTopologyRequest(
   const resolvedUser = resolved
     ? { username: resolved.session.username, role: resolved.session.role }
     : null;
+  if (await handleErrorLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
+    return;
+  }
   if (await handleTelegramRoute(req, res, pathname, method, state, resolvedUser, jsonRouteCtx)) {
     return;
   }
@@ -1070,8 +1082,17 @@ export function createAppServer(
   return createServer((req, res) => {
     void dispatchRequest(req, res, settings, state, auth, historyExecutor).catch((err: unknown) => {
       console.error('[http] Unhandled request error:', err);
+      const loggedId = recordServerError(state.db.getConnection(), 'http', err, {
+        method: req.method ?? 'UNKNOWN',
+        url: req.url ?? '/'
+      });
       if (!res.headersSent) {
-        sendJson(res, HTTP_INTERNAL_ERROR, { detail: 'Internal error' });
+        sendJson(
+          res,
+          HTTP_INTERNAL_ERROR,
+          { detail: 'Internal error' },
+          loggedId !== null ? { 'X-Error-Logged': '1' } : undefined
+        );
       }
     });
   });

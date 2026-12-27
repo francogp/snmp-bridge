@@ -67,7 +67,8 @@
 
 .sb-tg-node-body[hidden],
 .sb-tg-notice[hidden],
-.sb-tg-inline-msg[hidden] {
+.sb-tg-actions[hidden],
+.sb-tg-form-grid[hidden] {
   display: none;
 }
 
@@ -101,32 +102,6 @@
 .sb-tg-check-ico {
   display: inline-flex;
   color: var(--sb-muted);
-}
-
-.sb-tg-inline-msg {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--sb-gap-sm);
-  border: 1px solid var(--sb-border);
-  border-radius: var(--sb-radius-sm);
-  background: var(--sb-panel);
-  color: var(--sb-muted);
-  font-size: var(--sb-font-size-sm);
-  line-height: 1.45;
-  padding-block: var(--sb-gap-sm-plus);
-  padding-inline: var(--sb-gap-md-plus);
-
-  &[data-tone='error'] {
-    background: var(--sb-red-bg);
-    color: var(--sb-red-text);
-    border-color: color-mix(in sRGB, var(--sb-red) 55%, var(--sb-border));
-  }
-
-  &[data-tone='ok'] {
-    background: var(--sb-green-bg);
-    color: var(--sb-green-text);
-    border-color: color-mix(in sRGB, var(--sb-green) 55%, var(--sb-border));
-  }
 }
 
 .sb-tg-actions {

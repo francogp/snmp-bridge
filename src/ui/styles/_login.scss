@@ -388,20 +388,6 @@ $login-pass-pad-end: 46px;
   flex-shrink: 0;
 }
 
-.sb-auth-error-screen {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  gap: var(--sb-gap-lg);
-  background: var(--sb-bg);
-  color: var(--sb-text);
-  text-align: center;
-  flex: 1;
-  padding-block: $login-space-xl;
-  padding-inline: $login-space-lg;
-}
-
 .sb-hist-range {
   border: 1px solid var(--sb-border);
   border-radius: var(--sb-radius-sm);

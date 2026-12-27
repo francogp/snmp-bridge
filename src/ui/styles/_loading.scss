@@ -1,0 +1,203 @@
+// Unified Hybrid Mode C loading states: skeleton shimmer, native indeterminate <progress>,
+// and retry card. Compatible with .sb-theme-light, .sb-embed, reduced motion, and forced colors.
+
+.sb-sync-slot {
+  position: relative;
+  z-index: var(--sb-z-sticky);
+  block-size: 3px;
+  inline-size: 100%;
+  overflow: hidden;
+}
+
+.sb-sync-progress {
+  --sb-sync-bar-size: 30%;
+  --sb-sync-bar-duration: 1.4s;
+
+  display: block;
+  border: 0 solid;
+  border-radius: var(--sb-radius-pill);
+  background: color-mix(in oklab, var(--sb-blue) 18%, transparent);
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: clip;
+  appearance: none;
+  container-type: inline-size;
+
+  &[hidden] {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    --sb-sync-bar-duration: 10s;
+  }
+}
+
+.sb-sync-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.sb-sync-progress::-webkit-progress-value {
+  border-radius: var(--sb-radius-pill);
+  background: var(--sb-blue);
+  animation: sb-progress-indeterminate var(--sb-sync-bar-duration) infinite linear;
+  inline-size: var(--sb-sync-bar-size);
+  margin-inline-end: auto;
+
+  @media (forced-colors: active) {
+    background: var(--sb-text);
+    forced-color-adjust: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation-duration: var(--sb-sync-bar-duration);
+  }
+}
+
+.sb-sync-progress::-moz-progress-bar {
+  border-radius: var(--sb-radius-pill);
+  background: var(--sb-blue);
+  animation: sb-progress-indeterminate var(--sb-sync-bar-duration) infinite linear;
+  inline-size: var(--sb-sync-bar-size);
+  margin-inline-end: auto;
+
+  @media (forced-colors: active) {
+    background: var(--sb-text);
+    forced-color-adjust: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation-duration: var(--sb-sync-bar-duration);
+  }
+}
+
+.sb-loading-dim {
+  opacity: 0.7;
+  transition: opacity 150ms ease;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+@keyframes sb-skeleton-shimmer {
+  from {
+    transform: TranslateX(-100%);
+  }
+
+  to {
+    transform: TranslateX(100%);
+  }
+}
+
+.sb-skeleton-block {
+  position: relative;
+  border-radius: var(--sb-radius-sm);
+  background: color-mix(in oklab, var(--sb-text) 10%, var(--sb-panel));
+  overflow: hidden;
+  block-size: 14px;
+  inline-size: 100%;
+
+  &::after {
+    position: absolute;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in oklab, var(--sb-text) 12%, transparent) 50%,
+      transparent 100%
+    );
+    animation: sb-skeleton-shimmer 1.5s ease-in-out infinite;
+    content: '';
+    inset: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &::after {
+      display: none;
+      animation: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    background: GrayText;
+    forced-color-adjust: none;
+
+    &::after {
+      display: none;
+    }
+  }
+}
+
+.sb-skeleton-form-row {
+  display: grid;
+  gap: var(--sb-gap-md);
+  margin-block-end: var(--sb-gap-md);
+}
+
+.sb-skeleton-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-xs);
+}
+
+.sb-skeleton-label {
+  block-size: 12px;
+  inline-size: 55%;
+}
+
+.sb-skeleton-input {
+  block-size: 34px;
+}
+
+.sb-skeleton-cell {
+  block-size: 14px;
+}
+
+.sb-skeleton-chart {
+  aspect-ratio: 400 / 136;
+  block-size: auto;
+}
+
+.sb-skeleton-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-md);
+  padding-block: var(--sb-gap-md);
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.sb-skeleton-chart-grid {
+  display: grid;
+  gap: var(--sb-gap-lg);
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  padding-block: var(--sb-gap-md);
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.sb-retry-card {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sb-gap-md);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-md);
+  background: var(--sb-panel);
+  padding-block: var(--sb-gap-md-plus);
+  padding-inline: var(--sb-gap-lg);
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.sb-retry-message {
+  margin: 0;
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-md);
+}

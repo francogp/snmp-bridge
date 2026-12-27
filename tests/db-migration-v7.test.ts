@@ -79,8 +79,8 @@ describe('SQLite schema v6 -> v7 migration & printer_samples', () => {
     const db = new MetricsDB(dbPath, 30);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(11);
-      expect(db.getMeta('schema_version')).toBe('11');
+      expect(SCHEMA_VERSION).toBe(12);
+      expect(db.getMeta('schema_version')).toBe('12');
       expect(db.getMeta('ui_thresholds_v1')).toBeNull();
 
       const now = 1_700_000_000;

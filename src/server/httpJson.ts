@@ -8,6 +8,7 @@ import { normalizeTelegramChatId, TELEGRAM_CHAT_ID_RE } from '../shared/telegram
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_METHOD_NOT_ALLOWED = 405;
+const HTTP_PAYLOAD_TOO_LARGE = 413;
 const MS_PER_SECOND = 1000;
 
 export interface JsonRouteContext {
@@ -17,7 +18,10 @@ export interface JsonRouteContext {
     payload: unknown,
     extraHeaders?: OutgoingHttpHeaders
   ) => void;
-  readonly readRawJsonBody: (req: IncomingMessage) => Promise<{ status: number; body: unknown }>;
+  readonly readRawJsonBody: (
+    req: IncomingMessage,
+    maxBytes?: number
+  ) => Promise<{ status: number; body: unknown }>;
   readonly passesJsonCsrfGates: (req: IncomingMessage, res: ServerResponse) => boolean;
 }
 
@@ -38,16 +42,19 @@ export async function readCsrfJsonObject(
   res: ServerResponse,
   ctx: JsonRouteContext,
   method: string,
-  expectedMethod: 'POST' | 'PUT' | 'DELETE'
+  expectedMethod: 'POST' | 'PUT' | 'DELETE',
+  maxBytes?: number
 ): Promise<Record<string, unknown> | null> {
   if (method !== expectedMethod) {
     ctx.sendJson(res, HTTP_METHOD_NOT_ALLOWED, { detail: 'Method not allowed' });
     return null;
   }
   if (!ctx.passesJsonCsrfGates(req, res)) return null;
-  const rawRes = await ctx.readRawJsonBody(req);
+  const rawRes = await ctx.readRawJsonBody(req, maxBytes);
   if (rawRes.status !== HTTP_OK) {
-    ctx.sendJson(res, rawRes.status, { detail: 'Invalid JSON body' });
+    const detail =
+      rawRes.status === HTTP_PAYLOAD_TOO_LARGE ? 'Request body too large' : 'Invalid JSON body';
+    ctx.sendJson(res, rawRes.status, { detail });
     return null;
   }
   if (!isPlainObject(rawRes.body)) {

@@ -16,11 +16,14 @@ Frontend maintainers managing theme variables, spacing scale, typography, and re
 
 - [_animations.scss](_animations.scss) — Shared canvas and alert halo animations (`sb-alert-halo-pulse` via `--sb-halo-duration`, selection aura, intruder hazard scroll, and reduced-motion rules).
 - [_controls.scss](_controls.scss) — Canonical Single Source of Truth for form controls (`.sb-input`, `.sb-select`, `.sb-btn*`, checkboxes/radios, and `@mixin control-surface`).
+- [_errors.scss](_errors.scss) — Scoped styles for the admin-only `Opciones → Errores` debug log tab.
+- [_loading.scss](_loading.scss) — Unified Hybrid Mode C loading styles (skeleton shimmer, native indeterminate `<progress>`, `forced-colors`, reduced motion, and retry card).
 - [_login.scss](_login.scss) — Option B split-screen NOC login view styles (responsive `< 768px` and embed single-column collapse).
 - [_telegram.scss](_telegram.scss) — Scoped styles for per-user Telegram opt-in alerts (detail drawer section, settings sub-tabs, and bulk device table).
+- [_toast.scss](_toast.scss) — Scoped styles for the global accessible bottom-left toast stack with upward stacking (`column-reverse`) and `@starting-style` transitions.
 - [_tooltips.scss](_tooltips.scss) — Scoped styles for generic accessible `popover="hint"` tooltips/toggletips with CSS Anchor Positioning and `@container anchored()` fallback.
 - [_users.scss](_users.scss) — Scoped styles for the admin-only `Usuarios` tab (create form, protected root row, inline password reset, and 2-step delete confirmation).
-- [topology.scss](topology.scss) — Primary stylesheet for topology canvas, detail panel (including printer consumable progress bars `.sb-prn-bar-*`), history view, and tables (`@use 'animations'`, `@use 'controls'`, `@use 'login'`, `@use 'telegram'`, `@use 'tooltips'`, `@use 'users'`).
+- [topology.scss](topology.scss) — Primary stylesheet for topology canvas, detail panel (including printer consumable progress bars `.sb-prn-bar-*`), history view, and tables (`@use 'animations'`, `@use 'controls'`, `@use 'errors'`, `@use 'loading'`, `@use 'login'`, `@use 'telegram'`, `@use 'toast'`, `@use 'tooltips'`, `@use 'users'`).
 
 ## Work Guidance
 

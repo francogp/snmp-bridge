@@ -42,6 +42,16 @@
   }
 }
 
+@keyframes sb-progress-indeterminate {
+  from {
+    transform: TranslateX(-100%);
+  }
+
+  to {
+    transform: TranslateX(100cqi);
+  }
+}
+
 .sb-intruder-hazard {
   pointer-events: none;
 }

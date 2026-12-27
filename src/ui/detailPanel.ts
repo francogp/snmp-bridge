@@ -39,7 +39,9 @@ import {
 import { appendDetailSections } from './detailTables.ts';
 import { createDetailTelegramEditor, type DetailTelegramHandle } from './detailTelegramEditor.ts';
 import { createFaIconSvg, FA_ALERT_ICONS, FA_DEVICE_ICONS, FA_UI_ICONS } from './deviceIcons.ts';
+import type { LoadingState } from './loadingState.ts';
 import { hEl } from './svgDom.ts';
+import type { ToastOptions } from './toast.ts';
 
 export type SaveNodeStateHandler = (
   nodeId: string,
@@ -84,25 +86,18 @@ function appendWolSection(
   const { body } = createOptionBody('Wake-on-LAN', 'Permite encender el equipo por red (UDP :9)');
   label.append(chk, powerIcon, body);
 
-  const errEl = hEl('div', 'sb-dp-error');
-  errEl.setAttribute('role', 'alert');
-  errEl.setAttribute('aria-live', 'polite');
-
   const onToggle = (): void => {
     if (!onSaveWolEnabled) return;
     const next = chk.checked;
     chk.disabled = true;
-    errEl.textContent = '';
     void onSaveWolEnabled(node.id, next)
       .then((ok) => {
         if (!ok) {
           chk.checked = !next;
-          errEl.textContent = 'No se pudo actualizar Wake-on-LAN.';
         }
       })
       .catch(() => {
         chk.checked = !next;
-        errEl.textContent = 'Error de conexión al actualizar Wake-on-LAN.';
       })
       .finally(() => {
         chk.disabled = false;
@@ -133,7 +128,6 @@ function appendWolSection(
     box.appendChild(wakeBtn);
   }
 
-  box.appendChild(errEl);
   host.appendChild(box);
   return () => {
     chk.removeEventListener('change', onToggle);
@@ -148,6 +142,7 @@ interface AlertModeHandle {
 
 export interface DetailPanelOptions {
   readonly readOnly?: boolean;
+  readonly onNotify?: (opts: ToastOptions) => void;
   readonly wolState?: WolUiState;
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
   readonly onWakeNode?: WakeNodeHandler;
@@ -267,10 +262,6 @@ function appendAliasEditor(
     : null;
   if (clearBtn) clearBtn.type = 'button';
 
-  const errEl = hEl('div', 'sb-dp-error');
-  errEl.setAttribute('role', 'alert');
-  errEl.setAttribute('aria-live', 'polite');
-
   const setBusy = (busy: boolean): void => {
     input.disabled = busy;
     saveBtn.disabled = busy;
@@ -278,18 +269,16 @@ function appendAliasEditor(
   };
 
   const runSave = (nextVal: string | null): void => {
-    errEl.textContent = '';
     setBusy(true);
     void onSaveAlias(node.id, nextVal)
       .then((ok) => {
         if (ok) {
           input.dataset.dirty = '0';
-        } else {
-          errEl.textContent = 'No se pudo guardar el nombre personalizado.';
         }
       })
-      .catch(() => {
-        errEl.textContent = 'Error de conexión al guardar el nombre personalizado.';
+      .catch((err: unknown) => {
+        // Error Toast is emitted by plugin.ts.
+        console.warn('[detailPanel] saveNodeAlias failed', err);
       })
       .finally(() => {
         setBusy(false);
@@ -314,7 +303,7 @@ function appendAliasEditor(
 
   row.append(input, saveBtn);
   if (clearBtn) row.appendChild(clearBtn);
-  form.append(label, row, errEl);
+  form.append(label, row);
   panel.appendChild(form);
 
   return () => {
@@ -543,11 +532,6 @@ function appendAlertModeSelector(
     );
   }
 
-  const errEl = hEl('div', 'sb-dp-error');
-  errEl.setAttribute('role', 'alert');
-  errEl.setAttribute('aria-live', 'polite');
-  fieldset.appendChild(errEl);
-
   const removeConfirm = (): void => {
     confirmBox?.remove();
     confirmBox = null;
@@ -555,16 +539,14 @@ function appendAlertModeSelector(
 
   const runBusyUpdate = async <T>(
     task: () => Promise<T>,
-    connectionError: string,
+    _connectionError: string,
     fallbackValue: T
   ): Promise<T> => {
     busy = true;
-    errEl.textContent = '';
     syncControls();
     try {
       return await task();
     } catch {
-      errEl.textContent = connectionError;
       return fallbackValue;
     } finally {
       busy = false;
@@ -582,7 +564,6 @@ function appendAlertModeSelector(
           currentMode = nextMode;
           return true;
         }
-        errEl.textContent = 'No se pudo guardar el estado del nodo.';
         return false;
       },
       'Error de conexión al guardar el estado del nodo.',
@@ -606,7 +587,6 @@ function appendAlertModeSelector(
             async () => {
               const policyOk = await onSaveRouterIntruderPolicy(node.id, false);
               if (!policyOk) {
-                errEl.textContent = 'No se pudo desactivar la detección de intrusos.';
                 return false;
               }
               currentDetectIntruders = false;
@@ -618,8 +598,6 @@ function appendAlertModeSelector(
               if (stateOk) {
                 currentSaved = false;
                 currentMode = nextMode;
-              } else {
-                errEl.textContent = 'Se desactivó intrusos, pero falló quitar Guardado.';
               }
               return stateOk;
             },
@@ -654,8 +632,6 @@ function appendAlertModeSelector(
         const ok = await onSaveRouterIntruderPolicy(node.id, nextDetect);
         if (ok) {
           currentDetectIntruders = nextDetect;
-        } else {
-          errEl.textContent = 'No se pudo guardar la política de intrusos.';
         }
         return ok;
       },
@@ -811,10 +787,6 @@ function appendIconKindSelector(
   renderTriggerContent();
   syncOptionStates();
 
-  const errEl = hEl('div', 'sb-dp-error');
-  errEl.setAttribute('role', 'alert');
-  errEl.setAttribute('aria-live', 'polite');
-
   const onTriggerClick = (): void => {
     setOpen(menu.classList.contains('sb-hidden'));
   };
@@ -828,7 +800,6 @@ function appendIconKindSelector(
     const nextKind: DeviceKind | null =
       nextRaw === '' ? null : isDeviceKind(nextRaw) ? nextRaw : null;
     const prevValue = currentValue;
-    errEl.textContent = '';
     trigger.disabled = true;
     currentValue = nextRaw;
     renderTriggerContent();
@@ -839,14 +810,12 @@ function appendIconKindSelector(
           currentValue = prevValue;
           renderTriggerContent();
           syncOptionStates();
-          errEl.textContent = 'No se pudo guardar la clasificación del equipo.';
         }
       })
       .catch(() => {
         currentValue = prevValue;
         renderTriggerContent();
         syncOptionStates();
-        errEl.textContent = 'Error de conexión al guardar la clasificación del equipo.';
       })
       .finally(() => {
         trigger.disabled = false;
@@ -895,7 +864,7 @@ function appendIconKindSelector(
   wrap.addEventListener('keydown', onKeyDown);
   globalThis.document.addEventListener('click', onDocClick);
 
-  wrap.append(label, trigger, menu, errEl);
+  wrap.append(label, trigger, menu);
   panel.appendChild(wrap);
   return () => {
     trigger.removeEventListener('click', onTriggerClick);
@@ -919,8 +888,6 @@ function appendDeleteSection(
   const wrap = hEl('div', 'sb-dp-delete-wrap');
   const triggerBtn = hEl('button', 'sb-dp-danger', 'Eliminar nodo');
   triggerBtn.type = 'button';
-  const errEl = hEl('div', 'sb-dp-error');
-  errEl.setAttribute('role', 'alert');
 
   let disposed = false;
   let activeDialog: HTMLElement | null = null;
@@ -953,7 +920,6 @@ function appendDeleteSection(
     confirmBtn.addEventListener('click', () => {
       confirmBtn.disabled = true;
       cancelBtn.disabled = true;
-      errEl.textContent = '';
       void onDeleteNode(node.id)
         .then((ok) => {
           if (disposed) return;
@@ -962,13 +928,11 @@ function appendDeleteSection(
             destroyDetailPanel(panel);
             onClose();
           } else {
-            errEl.textContent = 'No se pudo eliminar el nodo.';
             closeDialog();
           }
         })
         .catch(() => {
           if (disposed) return;
-          errEl.textContent = 'Error de conexión al eliminar el nodo.';
           closeDialog();
         });
     });
@@ -986,7 +950,7 @@ function appendDeleteSection(
   };
 
   triggerBtn.addEventListener('click', onTriggerClick);
-  wrap.append(triggerBtn, errEl);
+  wrap.append(triggerBtn);
   host.appendChild(wrap);
   return () => {
     disposed = true;
@@ -1037,6 +1001,7 @@ interface DetailCallbacks {
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
   readonly onWakeNode?: WakeNodeHandler;
   readonly onOpenHistory?: (node: TopologyNode) => void;
+  readonly onNotify?: (opts: ToastOptions) => void;
 }
 
 function computeDetailSignatures(
@@ -1171,7 +1136,13 @@ function updateDetailSession(
     existing.macLinkSig !== sigs.macLinkSig
   ) {
     existing.macLinkCleanup = replaceSlot(existing.macLinkHost, existing.macLinkCleanup, () =>
-      appendMacLinkEditor(existing.macLinkHost, node, cbs.onLinkNodeMac, cbs.onUnlinkNodeMac)
+      appendMacLinkEditor(
+        existing.macLinkHost,
+        node,
+        cbs.onLinkNodeMac,
+        cbs.onUnlinkNodeMac,
+        cbs.onNotify
+      )
     );
     existing.macLinkSig = sigs.macLinkSig;
   }
@@ -1279,7 +1250,8 @@ export function renderDetailPanel(
         onUnlinkNodeMac: effUnlinkNodeMac,
         onSaveWolEnabled: effSaveWolEnabled,
         onWakeNode: effWakeNode,
-        onOpenHistory
+        onOpenHistory,
+        onNotify: panelOptions?.onNotify
       },
       unsavedDescendantCount,
       thresholdsConfig,
@@ -1359,7 +1331,13 @@ export function renderDetailPanel(
       : null;
   const macLinkCleanup =
     (effLinkNodeMac || effUnlinkNodeMac) && node.id.startsWith('dev:')
-      ? appendMacLinkEditor(macLinkHost, node, effLinkNodeMac, effUnlinkNodeMac)
+      ? appendMacLinkEditor(
+          macLinkHost,
+          node,
+          effLinkNodeMac,
+          effUnlinkNodeMac,
+          panelOptions?.onNotify
+        )
       : null;
   const iconCleanup = effSaveIconKind
     ? appendIconKindSelector(iconHost, node, effSaveIconKind)
@@ -1433,4 +1411,8 @@ export function renderDetailPanel(
 
   panel.scrollTop = 0;
   panel.style.display = 'block';
+}
+
+export function setDetailTelegramLoading(panel: HTMLElement, state: LoadingState): void {
+  panelSessions.get(panel)?.telegramHandle?.setLoading(state);
 }

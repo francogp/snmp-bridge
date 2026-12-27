@@ -22,8 +22,13 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [db-migration-v9.test.ts](db-migration-v9.test.ts) — SQLite `v8 → v9` `auth_users` migration, legacy viewer session purge, `findChatIdOwnerInDb()`, and cascade delete tests.
 - [db-migration-v10.test.ts](db-migration-v10.test.ts) — SQLite `v9 → v10` unified per-alert `mode` migration and constraint tests.
 - [db-migration-v11.test.ts](db-migration-v11.test.ts) — SQLite `v10 → v11` non-destructive migration, `notify_ip_conflict`, alert splits, default-ON printer overrides, and `v9 → v11` idempotency tests.
+- [db-migration-v12.test.ts](db-migration-v12.test.ts) — SQLite `v11 → v12` additive `error_logs` migration, `700`/`300` quota pruning, LIKE escaping, redaction, and Markdown formatter tests.
 - [server-users-http.test.ts](server-users-http.test.ts) — HTTP integration tests for `/topology/admin/users` RBAC, uniqueness, self-lockout protection, reset, ban revocation, and cascade delete.
+- [server-errors-http.test.ts](server-errors-http.test.ts) — HTTP integration tests for `/topology/errors` and `/topology/admin/errors` explicit `resolvedUser` auth guard, body cap, and rate limiting.
 - [ui-users.test.ts](ui-users.test.ts) — JSDOM tests for `Opciones → Usuarios`, WCAG 2.2 `tablist`/`tabpanel` keyboard nav, inline password reset, and 2-step delete.
+- [ui-toast.test.ts](ui-toast.test.ts) — JSDOM tests for the global toast host (`popover="manual"`, persistent `aria-live`, FIFO cap, dedupe, and pause-on-hover/focus).
+- [ui-errors-tab.test.ts](ui-errors-tab.test.ts) — JSDOM tests for `Opciones → Errores` filtering, row selection, Markdown/JSON copy fallback, and inline clear confirmation.
+- [ui-loading-state.test.ts](ui-loading-state.test.ts) — JSDOM tests for `loadingState.ts` (`<progress>`, `inert` focus rescue, VoiceOver `\u00A0` toggle, retry card) and `createAsyncPanel` (`queryKey`, `fetchSeq`, `setData`, 401, `reset`).
 - [printer-config-and-poller.test.ts](printer-config-and-poller.test.ts) — Periodic `collectDhcpOnce()`, printer collector backoff/eviction, topology enrichment, and `GET /api/printers` tests.
 - [printer-snmp-parsers.test.ts](printer-snmp-parsers.test.ts) — Pure unit tests for OID denylist, `printerConfig.ts`, RFC 2790/3805/IANA-PRINTER-MIB, and Brother 2435 parsers.
 - [ui-printer.test.ts](ui-printer.test.ts) — UI tests for printer icon resolution, alert dedup, Spanish formatters, geometry, and reset-safe page delta.

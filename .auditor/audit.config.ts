@@ -2,7 +2,7 @@ import { defineAuditConfig } from '@francogp/auditor';
 
 export default defineAuditConfig({
   name: 'snmp-bridge',
-  auditorVersion: '10.26.0-build.20261227-034245',
+  auditorVersion: '10.26.2-build.20261227-150839',
   paths: {
     enabled: true,
     srcRoots: ['src'],
@@ -91,6 +91,8 @@ export default defineAuditConfig({
     ],
     heavyEffectPaths: [],
     zLayersEnabled: true,
+    zLayersTsFile: 'src/ui/zLayers.ts',
+    zLayersScssFile: 'src/ui/styles/topology.scss',
     lineHeightOverlapCheck: true,
     stylelint: {
       enabled: true,

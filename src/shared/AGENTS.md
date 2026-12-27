@@ -21,6 +21,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [deviceKindResolver.ts](deviceKindResolver.ts) — Pure device kind classification heuristics and `ALERT_ICON_KEYS` catalog.
 - [deviceKinds.ts](deviceKinds.ts) — Canonical `DEVICE_KINDS` union, type guard, and Spanish labels for UI icon overrides.
 - [diskFormat.ts](diskFormat.ts) — Pure disk name, size formatting, and fullest-volume selection helpers.
+- [errorLog.ts](errorLog.ts) — Shared error log DTOs, per-source quota constants (`700`/`300`), pre-truncation secret redaction, validators, and Markdown formatter.
 - [format.ts](format.ts) — Pure port and uptime display formatting helpers.
 - [intruder.ts](intruder.ts) — Pure nearest-ancestor router BFS for intruder flagging and unsaved descendant counts.
 - [ipConflicts.ts](ipConflicts.ts) — Pure IP conflict detector (`active_arp_clash`, `arp_flip_flop`, `dhcp_conflict`) with multi-NIC/MLO exclusions.

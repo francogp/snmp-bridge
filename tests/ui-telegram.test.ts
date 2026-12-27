@@ -4,10 +4,7 @@ import { describe, expect, it, vi } from 'vite-plus/test';
 import type { TelegramMePayload } from '../src/shared/telegram.ts';
 import { DEFAULT_THRESHOLDS } from '../src/shared/thresholds.ts';
 import type { TopologyNode } from '../src/shared/types.ts';
-import {
-  createDetailTelegramEditor,
-  setTelegramInlineMessage
-} from '../src/ui/detailTelegramEditor.ts';
+import { createDetailTelegramEditor } from '../src/ui/detailTelegramEditor.ts';
 import { createSettingsPanel } from '../src/ui/settingsPanel.ts';
 
 function makePayload(overrides: Partial<TelegramMePayload> = {}): TelegramMePayload {
@@ -127,7 +124,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
 
     panel.setRole(true);
     const tabs = panel.element.querySelectorAll('[role="tab"]');
-    expect(tabs).toHaveLength(3);
+    expect(tabs).toHaveLength(4);
     expect((tabs[0] as HTMLButtonElement).hidden).toBe(false);
     expect((tabs[1] as HTMLButtonElement).hidden).toBe(false);
     expect((tabs[2] as HTMLButtonElement).hidden).toBe(false);
@@ -168,7 +165,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     );
 
     // Table row shows compact icon-only alert chips with tooltip explanations alongside count
-    const firstRow = panel.element.querySelector('tbody tr') as HTMLTableRowElement;
+    const firstRow = panel.element.querySelector('.sb-tg-table tbody tr') as HTMLTableRowElement;
     expect(
       firstRow.querySelector(
         'button.sb-tg-row-pill[aria-label="Conexión — Al desconectarse y reconectarse"]'
@@ -332,7 +329,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     );
 
     const rowNames = (): string[] =>
-      [...panel.element.querySelectorAll('tbody tr')].map(
+      [...panel.element.querySelectorAll('.sb-tg-table tbody tr')].map(
         (tr) => tr.querySelectorAll('td')[1]?.textContent ?? ''
       );
 
@@ -376,29 +373,35 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     panel.destroy();
   });
 
-  it('sets semantic tone, role, aria-live, and hidden state on inline Telegram messages', () => {
-    const el = document.createElement('div');
-    setTelegramInlineMessage(el, 'Error DNS', 'error');
-    expect(el.hidden).toBe(false);
-    expect(el.dataset.tone).toBe('error');
-    expect(el.getAttribute('role')).toBe('alert');
-    expect(el.getAttribute('aria-live')).toBe('assertive');
+  it('renders skeleton on initial loading, sync progress on refreshing, and retry card on initial error', () => {
+    const onRetry = vi.fn();
+    const onNotify = vi.fn();
+    const panel = createSettingsPanel({
+      onSave: async () => null,
+      onNotify,
+      onTelegramRetry: onRetry
+    });
+    document.body.appendChild(panel.element);
+    panel.openSubTab('telegram');
+    panel.setTelegramLoading('initial');
+    expect(panel.element.querySelector('.sb-tg-settings')?.getAttribute('aria-busy')).toBe('true');
 
-    setTelegramInlineMessage(el, 'OK', 'ok');
-    expect(el.hidden).toBe(false);
-    expect(el.dataset.tone).toBe('ok');
-    expect(el.getAttribute('role')).toBe('status');
-    expect(el.getAttribute('aria-live')).toBe('polite');
+    panel.setTelegramError('Sin conexión con Telegram');
+    expect(onNotify).toHaveBeenCalledWith(
+      expect.objectContaining({ tone: 'error', title: 'Sin conexión con Telegram' })
+    );
+    const retryBtn = panel.element.querySelector<HTMLButtonElement>('.sb-retry-card button');
+    expect(retryBtn).not.toBeNull();
+    retryBtn?.click();
+    expect(onRetry).toHaveBeenCalledTimes(1);
 
-    setTelegramInlineMessage(el, 'Cargando…', 'info');
-    expect(el.dataset.tone).toBe('info');
-    expect(el.getAttribute('role')).toBe('status');
-    expect(el.getAttribute('aria-live')).toBe('polite');
+    panel.updateTelegram(makePayload(), [], []);
+    expect(panel.element.querySelector('.sb-tg-settings')?.getAttribute('aria-busy')).toBe('false');
+    panel.setTelegramLoading('refreshing');
+    expect(
+      panel.element.querySelector<HTMLProgressElement>('.sb-tg-settings .sb-sync-progress')?.hidden
+    ).toBe(false);
 
-    setTelegramInlineMessage(el, '');
-    expect(el.hidden).toBe(true);
-    expect(el.dataset.tone).toBeUndefined();
-    expect(el.getAttribute('role')).toBe('status');
-    expect(el.getAttribute('aria-live')).toBe('polite');
+    panel.destroy();
   });
 });

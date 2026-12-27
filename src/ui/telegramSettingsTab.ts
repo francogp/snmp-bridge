@@ -35,7 +35,6 @@ import {
 } from '../shared/telegram.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { formatNodeStatus } from './detailLabels.ts';
-import { setTelegramInlineMessage } from './detailTelegramEditor.ts';
 import {
   createFaIconSvg,
   FA_ALERT_ICONS,
@@ -44,8 +43,19 @@ import {
   type FaIconDef
 } from './deviceIcons.ts';
 import { createHelpTooltip } from './helpTooltip.ts';
+import {
+  applyBodyInert,
+  createLoadingRegion,
+  createRetryCard,
+  createSkeletonFormRow,
+  createSkeletonTableRows,
+  type LoadingState,
+  syncLoadingShell
+} from './loadingState.ts';
 import { buildSearchHaystack, normalizeSearchText } from './nodeSearch.ts';
 import { createDomEventBinder, hEl } from './svgDom.ts';
+import { createSortableHeaders } from './tableSort.ts';
+import type { ToastOptions } from './toast.ts';
 
 export interface TelegramSettingsTabOptions {
   readonly onSaveSettings?: (patch: UserTelegramSettingsPatch) => Promise<TelegramMePayload | null>;
@@ -53,6 +63,8 @@ export interface TelegramSettingsTabOptions {
     body: TelegramTestBody
   ) => Promise<TelegramTestResult & { readonly error?: string }>;
   readonly onBulkSave?: (body: BulkTelegramBody) => Promise<TelegramMePayload | null>;
+  readonly onNotify?: (opts: ToastOptions) => void;
+  readonly onRetry?: () => void;
 }
 
 export interface TelegramSettingsTabHandle {
@@ -62,6 +74,8 @@ export interface TelegramSettingsTabHandle {
     nodes: readonly TopologyNode[],
     links: readonly TopologyLink[]
   ) => void;
+  readonly setLoading: (state: LoadingState) => void;
+  readonly setError: (message: string) => void;
   readonly reset: () => void;
   readonly destroy: () => void;
 }
@@ -182,6 +196,13 @@ export function createTelegramSettingsTab(
   const botStatusEl = hEl('div', 'sb-tg-bot-status', 'Cargando estado del bot…');
 
   const formGrid = hEl('div', 'sb-tg-form-grid');
+  const loadingRegion = createLoadingRegion({ label: 'Sincronizando configuración de Telegram…' });
+  const accountSkeleton = hEl('div', 'sb-skeleton-wrap');
+  accountSkeleton.setAttribute('aria-hidden', 'true');
+  accountSkeleton.hidden = true;
+  accountSkeleton.append(createSkeletonFormRow(3), createSkeletonFormRow(2));
+  const retrySlot = hEl('div', 'sb-tg-retry-slot');
+  retrySlot.hidden = true;
 
   const enabledRow = hEl('div', 'sb-label-with-tip');
   const enabledLbl = hEl('label', 'sb-tg-switch-row');
@@ -296,9 +317,12 @@ export function createTelegramSettingsTab(
 
   formGrid.append(enabledRow, chatWrap, threadWrap, cooldownWrap, globalBox);
 
-  const accountMsg = hEl('div', 'sb-tg-inline-msg');
-  accountMsg.setAttribute('role', 'status');
-  accountMsg.hidden = true;
+  const viewerHintBox = hEl(
+    'div',
+    'sb-tg-notice',
+    'Pedile tu ID a @userinfobot y pasáselo al administrador para habilitar tus alertas.'
+  );
+  viewerHintBox.hidden = true;
 
   const accountActions = hEl('div', 'sb-tg-actions');
   const testBtn = hEl('button', 'sb-btn sb-btn-sm', 'Enviar prueba');
@@ -307,7 +331,14 @@ export function createTelegramSettingsTab(
   saveAccountBtn.type = 'button';
   accountActions.append(testBtn, saveAccountBtn);
 
-  accountCard.append(accountHead, botStatusEl, formGrid, accountMsg, accountActions);
+  accountCard.append(
+    accountHead,
+    botStatusEl,
+    accountSkeleton,
+    formGrid,
+    viewerHintBox,
+    accountActions
+  );
 
   // --- Card 2: Bulk device editor ---
   const bulkCard = hEl('section', 'sb-settings-card sb-tg-card');
@@ -394,9 +425,14 @@ export function createTelegramSettingsTab(
   );
   bulkDeltaHead.append(bulkCountEl, bulkHintEl);
   const bulkToggles = hEl('div', 'sb-tg-delta-grid');
-  const bulkMsg = hEl('div', 'sb-tg-inline-msg');
-  bulkMsg.setAttribute('role', 'status');
-  bulkMsg.hidden = true;
+  const bulkSkeleton = hEl('div', 'sb-skeleton-wrap');
+  bulkSkeleton.setAttribute('aria-hidden', 'true');
+  bulkSkeleton.hidden = true;
+  const bulkSkelTable = hEl('table', 'sb-skeleton-table');
+  const bulkSkelBody = hEl('tbody');
+  bulkSkelBody.appendChild(createSkeletonTableRows(4, 4));
+  bulkSkelTable.appendChild(bulkSkelBody);
+  bulkSkeleton.appendChild(bulkSkelTable);
 
   const bulkActions = hEl('div', 'sb-tg-actions');
   const bulkDiscardBtn = hEl('button', 'sb-btn sb-btn-sm', 'Descartar');
@@ -416,46 +452,61 @@ export function createTelegramSettingsTab(
   masterChk.name = 'tg_bulk_master';
   masterChk.setAttribute('aria-label', 'Seleccionar todos los dispositivos visibles');
   masterTh.appendChild(masterChk);
-  const sortHeaders = new Map<BulkSortKey, HTMLTableCellElement>();
-  const syncSortHeaders = (): void => {
-    for (const [key, th] of sortHeaders.entries()) {
-      const value = sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
-      th.setAttribute('aria-sort', value);
-    }
-  };
   headRow.appendChild(masterTh);
-  for (const col of BULK_SORT_COLUMNS) {
-    const th = hEl('th');
-    th.setAttribute('aria-sort', 'none');
-    const btn = hEl('button', 'sb-tg-sort-btn');
-    btn.type = 'button';
-    btn.append(
-      hEl('span', '', col.label),
-      createFaIconSvg(FA_UI_ICONS.caretDown, { size: SORT_ICON, className: 'sb-tg-sort-ico' })
-    );
-    bind(btn, 'click', () => {
-      if (sortKey === col.key) {
-        sortDir = sortDir === 'asc' ? 'desc' : 'asc';
-      } else {
-        sortKey = col.key;
-        sortDir = col.key === 'alerts' ? 'desc' : 'asc';
-      }
-      syncSortHeaders();
+  createSortableHeaders<BulkSortKey>({
+    headRow,
+    columns: BULK_SORT_COLUMNS,
+    bind,
+    buttonClass: 'sb-tg-sort-btn',
+    iconClass: 'sb-tg-sort-ico',
+    iconSize: SORT_ICON,
+    initialKey: sortKey,
+    initialDir: sortDir,
+    defaultDirFor: (key) => (key === 'alerts' ? 'desc' : 'asc'),
+    onChange: (key, dir) => {
+      sortKey = key;
+      sortDir = dir;
       renderTable();
-    });
-    th.appendChild(btn);
-    sortHeaders.set(col.key, th);
-    headRow.appendChild(th);
-  }
+    }
+  });
   thead.appendChild(headRow);
   const tbody = hEl('tbody');
   table.append(thead, tbody);
   tableWrap.appendChild(table);
 
   bulkDeltaBar.append(bulkDeltaHead, bulkToggles);
-  bulkCard.append(filterBar, bulkDeltaBar, tableWrap, bulkMsg, bulkActions);
+  bulkCard.append(filterBar, bulkDeltaBar, bulkSkeleton, tableWrap, bulkActions);
 
-  root.append(accountCard, bulkCard);
+  root.append(loadingRegion.announcer, loadingRegion.syncSlot, retrySlot, accountCard, bulkCard);
+
+  let loadingState: LoadingState = 'idle';
+  const applyLoading = (next: LoadingState): void => {
+    loadingState = next;
+    const isInitial = syncLoadingShell(loadingRegion, root, next, payload !== null);
+    accountSkeleton.hidden = !isInitial;
+    bulkSkeleton.hidden = !isInitial;
+    formGrid.hidden = isInitial;
+    accountActions.hidden = isInitial;
+    tableWrap.hidden = isInitial;
+    bulkActions.hidden = isInitial;
+    applyBodyInert(formGrid, isInitial, searchIn);
+    applyBodyInert(tableWrap, isInitial, searchIn);
+    accountCard.classList.toggle('sb-loading-dim', next === 'refreshing');
+    bulkCard.classList.toggle('sb-loading-dim', next === 'refreshing');
+    if (next !== 'idle') {
+      retrySlot.hidden = true;
+      retrySlot.textContent = '';
+    }
+    if (next === 'refreshing') {
+      saveAccountBtn.disabled = true;
+      testBtn.disabled = true;
+      bulkSaveBtn.disabled = true;
+      bulkDiscardBtn.disabled = true;
+    } else if (next === 'idle' && payload !== null) {
+      renderAccount();
+      renderBulkDeltaBar();
+    }
+  };
 
   const filteredDevices = (): TopologyNode[] => {
     const q = normalizeSearchText(filterText.trim());
@@ -543,13 +594,7 @@ export function createTelegramSettingsTab(
     for (const chk of globalChecks.values()) chk.disabled = false;
     saveAccountBtn.disabled = accountSaving || !accountDirty;
     testBtn.disabled = accountSaving || !bot.configured || (!canEditDest && !settings.chat_id);
-    if (!canEditDest && !settings.chat_id && !accountMsg.textContent) {
-      setTelegramInlineMessage(
-        accountMsg,
-        'Pedile tu ID a @userinfobot y pasáselo al administrador para habilitar tus alertas.',
-        'info'
-      );
-    }
+    viewerHintBox.hidden = canEditDest || Boolean(settings.chat_id);
   };
 
   const buildBulkAlertItem = (
@@ -622,7 +667,6 @@ export function createTelegramSettingsTab(
         const val = sel.value;
         if (val === 'inherit') deltaByKey.delete(desc.key);
         else if (isTelegramAlertSettingMode(val)) deltaByKey.set(desc.key, val);
-        setTelegramInlineMessage(bulkMsg, '');
         renderBulkDeltaBar();
       },
       deltaCleanups
@@ -738,7 +782,6 @@ export function createTelegramSettingsTab(
 
   const markAccountDirty = (): void => {
     accountDirty = true;
-    setTelegramInlineMessage(accountMsg, '');
     saveAccountBtn.disabled = accountSaving;
   };
 
@@ -752,7 +795,7 @@ export function createTelegramSettingsTab(
   bind(saveAccountBtn, 'click', () => {
     if (!opts.onSaveSettings || !payload || accountSaving) return;
     accountSaving = true;
-    setTelegramInlineMessage(accountMsg, 'Guardando configuración…', 'info');
+    applyLoading('refreshing');
     saveAccountBtn.disabled = true;
     const canEditDest = payload.can_edit_chat_id;
     const rawThread = threadIn.value.trim();
@@ -778,26 +821,20 @@ export function createTelegramSettingsTab(
         if (next) {
           payload = next;
           accountDirty = false;
-          setTelegramInlineMessage(accountMsg, 'Configuración guardada.', 'ok');
-        } else {
-          setTelegramInlineMessage(accountMsg, 'No se pudo guardar la configuración.', 'error');
         }
+        applyLoading('idle');
         renderAccount();
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         accountSaving = false;
-        setTelegramInlineMessage(
-          accountMsg,
-          err instanceof Error ? err.message : 'Error al guardar la configuración.',
-          'error'
-        );
+        applyLoading('idle');
         renderAccount();
       });
   });
 
   bind(testBtn, 'click', () => {
     if (!opts.onTest || !payload || accountSaving) return;
-    setTelegramInlineMessage(accountMsg, 'Enviando mensaje de prueba…', 'info');
+    applyLoading('refreshing');
     testBtn.disabled = true;
     const canEditDest = payload.can_edit_chat_id;
     const body: TelegramTestBody = !canEditDest
@@ -808,23 +845,11 @@ export function createTelegramSettingsTab(
         };
     void opts
       .onTest(body)
-      .then((res) => {
-        setTelegramInlineMessage(
-          accountMsg,
-          res.ok
-            ? 'Mensaje de prueba enviado correctamente.'
-            : (res.error ?? 'Error al enviar mensaje de prueba.'),
-          res.ok ? 'ok' : 'error'
-        );
-        testBtn.disabled = false;
+      .then(() => {
+        applyLoading('idle');
       })
-      .catch((err: unknown) => {
-        setTelegramInlineMessage(
-          accountMsg,
-          err instanceof Error ? err.message : 'Error al enviar mensaje de prueba.',
-          'error'
-        );
-        testBtn.disabled = false;
+      .catch(() => {
+        applyLoading('idle');
       });
   });
 
@@ -856,7 +881,6 @@ export function createTelegramSettingsTab(
   });
   bind(bulkDiscardBtn, 'click', () => {
     deltaByKey.clear();
-    setTelegramInlineMessage(bulkMsg, '');
     renderBulkDeltaBar();
   });
   bind(bulkSaveBtn, 'click', () => {
@@ -867,7 +891,6 @@ export function createTelegramSettingsTab(
     }
     if (Object.keys(set).length === 0) return;
     bulkSaving = true;
-    setTelegramInlineMessage(bulkMsg, 'Aplicando cambios masivos…', 'info');
     renderBulkDeltaBar();
     void opts
       .onBulkSave({ node_ids: [...selectedIds], set })
@@ -876,24 +899,13 @@ export function createTelegramSettingsTab(
         if (next) {
           payload = next;
           deltaByKey.clear();
-          setTelegramInlineMessage(bulkMsg, 'Suscripciones actualizadas.', 'ok');
           renderTable();
         } else {
-          setTelegramInlineMessage(
-            bulkMsg,
-            'No se pudieron actualizar las suscripciones.',
-            'error'
-          );
           renderBulkDeltaBar();
         }
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         bulkSaving = false;
-        setTelegramInlineMessage(
-          bulkMsg,
-          err instanceof Error ? err.message : 'Error en actualización masiva.',
-          'error'
-        );
         renderBulkDeltaBar();
       });
   });
@@ -908,8 +920,28 @@ export function createTelegramSettingsTab(
       allNodes = nodes;
       incomingLinks = new Map();
       for (const l of links) incomingLinks.set(l.target, l);
+      if (loadingState !== 'idle') {
+        applyLoading('idle');
+      } else {
+        retrySlot.hidden = true;
+        retrySlot.textContent = '';
+      }
       renderAccount();
       renderTable();
+    },
+    setLoading: (state) => {
+      applyLoading(state);
+    },
+    setError: (message) => {
+      applyLoading('idle');
+      if (payload === null && message.length > 0 && opts.onRetry) {
+        retrySlot.textContent = '';
+        retrySlot.appendChild(createRetryCard(message, opts.onRetry));
+        retrySlot.hidden = false;
+      }
+      if (message.length > 0) {
+        opts.onNotify?.({ tone: 'error', title: message });
+      }
     },
     reset: () => {
       payload = null;
@@ -918,12 +950,15 @@ export function createTelegramSettingsTab(
       bulkSaving = false;
       selectedIds.clear();
       deltaByKey.clear();
-      setTelegramInlineMessage(accountMsg, '');
-      setTelegramInlineMessage(bulkMsg, '');
+      viewerHintBox.hidden = true;
+      retrySlot.hidden = true;
+      retrySlot.textContent = '';
+      applyLoading('idle');
       renderAccount();
       renderTable();
     },
     destroy: () => {
+      loadingRegion.destroy();
       for (const fn of rowCleanups.splice(0)) fn();
       for (const fn of deltaCleanups.splice(0)) fn();
       for (const fn of cleanups.splice(0)) fn();

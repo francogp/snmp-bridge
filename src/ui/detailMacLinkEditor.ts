@@ -6,6 +6,7 @@ import { normalizeMac } from '../shared/mac.ts';
 import type { TopologyNode } from '../shared/types.ts';
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
 import { hEl } from './svgDom.ts';
+import type { ToastOptions } from './toast.ts';
 
 const RM_ICON_SIZE = 10;
 
@@ -23,7 +24,8 @@ export function appendMacLinkEditor(
   host: HTMLElement,
   node: TopologyNode,
   onLink?: LinkNodeMacHandler,
-  onUnlink?: UnlinkNodeMacHandler
+  onUnlink?: UnlinkNodeMacHandler,
+  onNotify?: (opts: ToastOptions) => void
 ): () => void {
   const wrap = hEl('div', 'sb-dp-maclink-box');
   wrap.appendChild(hEl('div', 'sb-dp-section-label', 'Vincular MAC secundaria'));
@@ -63,21 +65,16 @@ export function appendMacLinkEditor(
     const btn = hEl('button', 'sb-btn sb-dp-maclink-btn', 'Vincular');
     btn.type = 'button';
 
-    const errEl = hEl('div', 'sb-dp-maclink-err');
-    errEl.setAttribute('role', 'alert');
-
     const onInput = (): void => {
       input.dataset.dirty = input.value.trim().length > 0 ? '1' : '0';
-      errEl.textContent = '';
     };
     const onSubmit = (): void => {
       const norm = normalizeMac(input.value);
       if (!norm || !isEligiblePhysicalMac(norm)) {
-        errEl.textContent = 'MAC inválida o virtual';
+        onNotify?.({ tone: 'error', title: 'MAC inválida o virtual' });
         return;
       }
       btn.disabled = true;
-      errEl.textContent = '';
       void onLink(node.id, norm).then((ok) => {
         btn.disabled = false;
         if (ok) {
@@ -97,7 +94,7 @@ export function appendMacLinkEditor(
     input.addEventListener('keydown', onKeyDown);
     btn.addEventListener('click', onSubmit);
     row.append(input, btn);
-    wrap.append(row, errEl);
+    wrap.append(row);
 
     cleanupInput = (): void => {
       input.removeEventListener('input', onInput);

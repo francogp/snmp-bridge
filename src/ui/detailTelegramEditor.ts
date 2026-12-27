@@ -16,6 +16,13 @@ import {
 import type { TelegramMePayload, TelegramNodeAlertModeMap } from '../shared/telegram.ts';
 import type { TopologyNode } from '../shared/types.ts';
 import { createFaIconSvg, FA_ALERT_ICONS, FA_UI_ICONS } from './deviceIcons.ts';
+import {
+  applyBodyInert,
+  createLoadingRegion,
+  createSkeletonBlock,
+  type LoadingState,
+  syncLoadingShell
+} from './loadingState.ts';
 import { createDomEventBinder, hEl } from './svgDom.ts';
 
 export interface DetailTelegramEditorOptions {
@@ -31,32 +38,13 @@ export interface DetailTelegramEditorOptions {
 
 export interface DetailTelegramHandle {
   readonly sync: (node: TopologyNode, payload: TelegramMePayload | null) => void;
+  readonly setLoading: (state: LoadingState) => void;
   readonly isDirty: () => boolean;
   readonly cleanup: () => void;
 }
 
 const SMALL_ICON = 13;
-
-export type TelegramInlineTone = 'info' | 'ok' | 'error';
-
-export function setTelegramInlineMessage(
-  el: HTMLElement,
-  message: string,
-  tone: TelegramInlineTone = 'info'
-): void {
-  el.textContent = message;
-  const empty = message.length === 0;
-  el.hidden = empty;
-  if (empty) {
-    delete el.dataset.tone;
-    el.setAttribute('role', 'status');
-    el.setAttribute('aria-live', 'polite');
-    return;
-  }
-  el.dataset.tone = tone;
-  el.setAttribute('role', tone === 'error' ? 'alert' : 'status');
-  el.setAttribute('aria-live', tone === 'error' ? 'assertive' : 'polite');
-}
+const SKELETON_ROWS = 3;
 
 function mapsEqual(
   a: ReadonlyMap<TelegramNodeAlertKey, TelegramAlertSettingMode>,
@@ -104,6 +92,7 @@ export function createDetailTelegramEditor(
   if (currentNode.type === 'hub') {
     return {
       sync: () => {},
+      setLoading: () => {},
       isDirty: () => false,
       cleanup: () => {
         destroyed = true;
@@ -130,9 +119,15 @@ export function createDetailTelegramEditor(
   body.id = bodyId;
   body.hidden = true;
 
-  const statusEl = hEl('div', 'sb-tg-inline-msg');
-  statusEl.setAttribute('role', 'status');
-  statusEl.hidden = true;
+  const loadingRegion = createLoadingRegion({ label: 'Cargando alertas de Telegram…' });
+  const skeletonWrap = hEl('div', 'sb-skeleton-wrap');
+  skeletonWrap.setAttribute('aria-hidden', 'true');
+  skeletonWrap.hidden = true;
+  for (let i = 0; i < SKELETON_ROWS; i += 1) {
+    const row = hEl('div', 'sb-tg-mode-row');
+    row.append(createSkeletonBlock('sb-skeleton-label'), createSkeletonBlock('sb-skeleton-input'));
+    skeletonWrap.appendChild(row);
+  }
 
   const noticeBox = hEl('div', 'sb-tg-notice');
   noticeBox.hidden = true;
@@ -156,9 +151,26 @@ export function createDetailTelegramEditor(
   discardBtn.type = 'button';
   actionsEl.append(discardBtn, saveBtn);
 
-  body.append(noticeBox, listEl, statusEl, actionsEl);
-  section.append(toggleBtn, body);
+  body.append(loadingRegion.syncSlot, noticeBox, skeletonWrap, listEl, actionsEl);
+  section.append(loadingRegion.announcer, toggleBtn, body);
   host.appendChild(section);
+
+  let loadingState: LoadingState = 'idle';
+  const applyLoading = (next: LoadingState): void => {
+    loadingState = next;
+    const isInitial = syncLoadingShell(loadingRegion, section, next, currentPayload !== null);
+    skeletonWrap.hidden = !isInitial;
+    listEl.hidden = isInitial;
+    actionsEl.hidden = isInitial;
+    body.classList.toggle('sb-loading-dim', next === 'refreshing');
+    applyBodyInert(listEl, isInitial, toggleBtn);
+    if (next === 'refreshing') {
+      saveBtn.disabled = true;
+      discardBtn.disabled = true;
+    } else if (next === 'idle') {
+      updateActionButtons();
+    }
+  };
 
   const isDirty = (): boolean => !mapsEqual(draft, baseline);
 
@@ -258,7 +270,6 @@ export function createDetailTelegramEditor(
           } else {
             draft.set(desc.key, val);
           }
-          setTelegramInlineMessage(statusEl, '');
           updateActionButtons();
         },
         listCleanups
@@ -275,6 +286,9 @@ export function createDetailTelegramEditor(
     currentPayload = payload;
     baseline = toModeMap(payload?.subscriptions[node.id]);
     draft = new Map(baseline);
+    if (payload && loadingState !== 'idle') {
+      applyLoading('idle');
+    }
     renderHeaderBadge();
     if (expanded) renderChecklist();
     else updateActionButtons();
@@ -286,44 +300,42 @@ export function createDetailTelegramEditor(
     body.hidden = !expanded;
     renderCaret();
     if (expanded) {
-      if (!currentPayload) opts.onLazyLoad?.();
-      renderChecklist();
+      if (!currentPayload) {
+        applyLoading('initial');
+        opts.onLazyLoad?.();
+      } else {
+        renderChecklist();
+      }
     }
   });
 
   bind(discardBtn, 'click', () => {
     if (saving) return;
     draft = new Map(baseline);
-    setTelegramInlineMessage(statusEl, '');
     renderChecklist();
   });
 
   bind(saveBtn, 'click', () => {
     if (saving || !isDirty() || !currentPayload) return;
     saving = true;
-    setTelegramInlineMessage(statusEl, 'Guardando…', 'info');
+    applyLoading('refreshing');
     updateActionButtons();
     void opts
       .onSave(currentNode.id, toModeRecord(draft))
       .then((nextPayload) => {
         if (destroyed) return;
         saving = false;
+        applyLoading('idle');
         if (nextPayload) {
           syncFromPayload(currentNode, nextPayload);
-          setTelegramInlineMessage(statusEl, 'Alertas guardadas.', 'ok');
         } else {
-          setTelegramInlineMessage(statusEl, 'No se pudieron guardar las alertas.', 'error');
           updateActionButtons();
         }
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (destroyed) return;
         saving = false;
-        setTelegramInlineMessage(
-          statusEl,
-          err instanceof Error ? err.message : 'Error al guardar alertas de Telegram.',
-          'error'
-        );
+        applyLoading('idle');
         updateActionButtons();
       });
   });
@@ -340,9 +352,14 @@ export function createDetailTelegramEditor(
       }
       syncFromPayload(node, payload);
     },
+    setLoading: (state) => {
+      if (destroyed) return;
+      applyLoading(state);
+    },
     isDirty,
     cleanup: () => {
       destroyed = true;
+      loadingRegion.destroy();
       for (const fn of listCleanups.splice(0)) fn();
       for (const fn of cleanups.splice(0)) fn();
       host.textContent = '';

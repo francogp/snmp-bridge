@@ -11,6 +11,7 @@ import {
   isHistoryRangeHours
 } from '../shared/auth.ts';
 import type { DeviceKind } from '../shared/deviceKinds.ts';
+import type { ErrorLogListPayload } from '../shared/errorLog.ts';
 import { countUnsavedDescendantsForRouter } from '../shared/intruder.ts';
 import type {
   BulkTelegramBody,
@@ -34,10 +35,23 @@ import type {
   WolResult,
   WolUiState
 } from '../shared/types.ts';
+import type { UsersListPayload } from '../shared/users.ts';
 import { isNodeWolOnline, WOL_WAKE_TIMEOUT_MS } from '../shared/wol.ts';
 import { createAlertsPanel } from './alertsPanel.ts';
-import { destroyDetailPanel, isDetailAliasEditing, renderDetailPanel } from './detailPanel.ts';
+import { createAsyncPanel } from './asyncPanel.ts';
+import {
+  destroyDetailPanel,
+  isDetailAliasEditing,
+  renderDetailPanel,
+  setDetailTelegramLoading
+} from './detailPanel.ts';
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
+import {
+  type ErrorLogsQuery,
+  requestClearErrorLogs,
+  requestErrorLogs,
+  requestReportClientError
+} from './errorsApi.ts';
 import { toggleQueuesCollapsed } from './gauges.ts';
 import {
   listHistoryFilterOptions,
@@ -46,6 +60,7 @@ import {
 } from './historyView.ts';
 import type { NodePosition } from './layout.ts';
 import { createLegendPanel, DEFAULT_LEGEND_ITEMS } from './legendPanel.ts';
+import { createLoadingRegion, createSkeletonBlock, syncLoadingShell } from './loadingState.ts';
 import { readLocalTopologyPrefs, writeLocalTopologyPrefs } from './localPrefs.ts';
 import { createLoginView, type LoginViewHandle } from './loginView.ts';
 import { nodeSize } from './nodeGeometry.ts';
@@ -64,11 +79,13 @@ import { attachSvgCamera } from './svgCamera.ts';
 import { hEl, svgEl } from './svgDom.ts';
 import {
   fetchTelegramMeApi,
+  HttpError,
   saveBulkTelegramAlertsApi,
   saveNodeTelegramAlertsApi,
   saveTelegramSettingsApi,
   sendTelegramTestApi
 } from './telegramApi.ts';
+import { createToastHost, type ToastOptions } from './toast.ts';
 import {
   requestCreateUser,
   requestDeleteUser,
@@ -134,6 +151,58 @@ export function mountTopologyWidget(
     'div',
     `sb-topo-root${options.embed ? ' sb-embed' : ''}${theme === 'light' ? ' sb-theme-light' : ''}`
   );
+  const CLIENT_ERR_WINDOW_MS = 60_000;
+  const CLIENT_ERR_MAX_PER_WINDOW = 10;
+  let clientErrWindowStart = 0;
+  let clientErrCount = 0;
+  let reportingClientError = false;
+  const forwardClientError = (
+    scope: string,
+    message: string,
+    stack: string | null = null,
+    level: 'error' | 'warn' = 'error'
+  ): void => {
+    if (destroyed || !isAuthenticated || reportingClientError) return;
+    const nowMs = Temporal.Now.instant().epochMilliseconds;
+    if (nowMs - clientErrWindowStart >= CLIENT_ERR_WINDOW_MS) {
+      clientErrWindowStart = nowMs;
+      clientErrCount = 0;
+    }
+    if (clientErrCount >= CLIENT_ERR_MAX_PER_WINDOW) return;
+    clientErrCount += 1;
+    reportingClientError = true;
+    void requestReportClientError(fetchFn, baseUrl, {
+      level,
+      scope,
+      message,
+      stack,
+      context: JSON.stringify({ url: globalThis.location?.pathname ?? '/' })
+    }).finally(() => {
+      reportingClientError = false;
+    });
+  };
+  const toasts = createToastHost(root, {
+    onErrorReport: (opts: ToastOptions) => {
+      const msg = opts.message ? `${opts.title}: ${opts.message}` : opts.title;
+      forwardClientError(opts.scope ?? 'ui:toast', msg, null, 'error');
+    }
+  });
+  const onWindowError = (ev: ErrorEvent): void => {
+    const err = ev.error instanceof Error ? ev.error : null;
+    forwardClientError(
+      'window',
+      err?.message ?? ev.message ?? 'Uncaught error',
+      err?.stack ?? null
+    );
+  };
+  const onWindowUnhandledRejection = (ev: PromiseRejectionEvent): void => {
+    const reason = ev.reason;
+    const message = reason instanceof Error ? reason.message : String(reason);
+    const stack = reason instanceof Error ? (reason.stack ?? null) : null;
+    forwardClientError('window:promise', message, stack);
+  };
+  globalThis.window?.addEventListener('error', onWindowError);
+  globalThis.window?.addEventListener('unhandledrejection', onWindowUnhandledRejection);
   const header = hEl('header', 'sb-header');
   const headerLeft = hEl('div', 'sb-header-left');
 
@@ -263,7 +332,22 @@ export function mountTopologyWidget(
   histRangeSelect.setAttribute('aria-label', 'Rango temporal de histórico');
   histToolbar.append(histFilter, histSwitchSelect, histRangeSelect);
   const charts = hEl('div', 'sb-chart-grid');
-  histView.append(histToolbar, charts);
+  const histLoadingRegion = createLoadingRegion({ label: 'Cargando histórico…' });
+  const histSkeleton = hEl('div', 'sb-skeleton-chart-grid sb-skeleton-wrap');
+  histSkeleton.setAttribute('aria-hidden', 'true');
+  histSkeleton.hidden = true;
+  histSkeleton.append(
+    createSkeletonBlock('sb-skeleton-chart'),
+    createSkeletonBlock('sb-skeleton-chart'),
+    createSkeletonBlock('sb-skeleton-chart')
+  );
+  histView.append(
+    histLoadingRegion.announcer,
+    histLoadingRegion.syncSlot,
+    histToolbar,
+    histSkeleton,
+    charts
+  );
 
   const tooltip = hEl('div', 'sb-tooltip');
   const detailPanel = hEl('aside', 'sb-detail-panel');
@@ -441,7 +525,7 @@ export function mountTopologyWidget(
       settingsPanelSyncedPayload = settingsPayload;
     }
     if (!settingsPayload && isAdminRole()) void fetchSettings();
-    if (isAuthenticated && telegramMePayload === null && !isAdminRole()) {
+    if (isAuthenticated && telegramMePayload === null) {
       void fetchTelegramMe();
     } else if (isAuthenticated && telegramMePayload !== null) {
       syncTelegramViews();
@@ -583,8 +667,12 @@ export function mountTopologyWidget(
     telegramMePayload = null;
     telegramFetchSeq += 1;
     telegramInFlight = null;
+    usersPanel.reset();
+    errorsPanel.reset();
     settingsPanel.resetTelegramState();
     settingsPanel.resetUsersState();
+    settingsPanel.resetErrorsState();
+    setDetailTelegramLoading(detailPanel, 'idle');
     destroyDetailPanel(detailPanel);
   };
 
@@ -614,14 +702,28 @@ export function mountTopologyWidget(
     if (telegramInFlight) return telegramInFlight;
     telegramFetchSeq += 1;
     const seq = telegramFetchSeq;
+    const loadingState = telegramMePayload === null ? 'initial' : 'refreshing';
+    settingsPanel.setTelegramLoading(loadingState);
+    setDetailTelegramLoading(detailPanel, loadingState);
     const run = (async (): Promise<void> => {
       try {
         const data = await fetchTelegramMeApi(fetchFn, baseUrl);
         if (seq !== telegramFetchSeq || destroyed || !isAuthenticated) return;
         telegramMePayload = data;
+        settingsPanel.setTelegramLoading('idle');
+        setDetailTelegramLoading(detailPanel, 'idle');
         syncTelegramViews();
-      } catch {
-        // Keep panel usable with retry on next open
+      } catch (err: unknown) {
+        if (seq !== telegramFetchSeq || destroyed || !isAuthenticated) return;
+        setDetailTelegramLoading(detailPanel, 'idle');
+        if (err instanceof HttpError && err.status === HTTP_UNAUTHORIZED) {
+          settingsPanel.setTelegramLoading('idle');
+          handleUnauthorizedResponse();
+          return;
+        }
+        const msg =
+          err instanceof Error ? err.message : 'Error al cargar la configuración de Telegram.';
+        settingsPanel.setTelegramError(msg);
       } finally {
         if (seq === telegramFetchSeq) telegramInFlight = null;
       }
@@ -642,26 +744,89 @@ export function mountTopologyWidget(
     return next;
   };
 
-  const saveTelegramSettings = (
+  const saveTelegramSettings = async (
     patch: UserTelegramSettingsPatch
-  ): Promise<TelegramMePayload | null> =>
-    applyTelegramMutation(() => saveTelegramSettingsApi(fetchFn, baseUrl, patch));
+  ): Promise<TelegramMePayload | null> => {
+    try {
+      const next = await applyTelegramMutation(() =>
+        saveTelegramSettingsApi(fetchFn, baseUrl, patch)
+      );
+      if (next) toasts.show({ tone: 'ok', title: 'Configuración de Telegram guardada' });
+      return next;
+    } catch (err: unknown) {
+      toasts.show({
+        tone: 'error',
+        title: 'Error al guardar Telegram',
+        message: err instanceof Error ? err.message : undefined
+      });
+      throw err;
+    }
+  };
 
   const sendTelegramTest = async (
     body: TelegramTestBody
   ): Promise<TelegramTestResult & { readonly error?: string }> => {
     if (!isAuthenticated) return { ok: false, error: 'Sesión no iniciada.' };
-    return sendTelegramTestApi(fetchFn, baseUrl, body);
+    try {
+      const res = await sendTelegramTestApi(fetchFn, baseUrl, body);
+      if (res.ok) {
+        toasts.show({ tone: 'ok', title: 'Mensaje de prueba enviado' });
+      } else {
+        toasts.show({
+          tone: 'error',
+          title: 'Error al enviar prueba',
+          message: res.error
+        });
+      }
+      return res;
+    } catch (err: unknown) {
+      toasts.show({
+        tone: 'error',
+        title: 'Error al enviar prueba',
+        message: err instanceof Error ? err.message : undefined
+      });
+      throw err;
+    }
   };
 
-  const saveTelegramNodeAlerts = (
+  const saveTelegramNodeAlerts = async (
     nodeId: string,
     alerts: TelegramNodeAlertModeMap
-  ): Promise<TelegramMePayload | null> =>
-    applyTelegramMutation(() => saveNodeTelegramAlertsApi(fetchFn, baseUrl, nodeId, alerts));
+  ): Promise<TelegramMePayload | null> => {
+    try {
+      const next = await applyTelegramMutation(() =>
+        saveNodeTelegramAlertsApi(fetchFn, baseUrl, nodeId, alerts)
+      );
+      if (next) toasts.show({ tone: 'ok', title: 'Alertas de Telegram guardadas' });
+      return next;
+    } catch (err: unknown) {
+      toasts.show({
+        tone: 'error',
+        title: 'Error al guardar alertas',
+        message: err instanceof Error ? err.message : undefined
+      });
+      throw err;
+    }
+  };
 
-  const saveTelegramBulkAlerts = (body: BulkTelegramBody): Promise<TelegramMePayload | null> =>
-    applyTelegramMutation(() => saveBulkTelegramAlertsApi(fetchFn, baseUrl, body));
+  const saveTelegramBulkAlerts = async (
+    body: BulkTelegramBody
+  ): Promise<TelegramMePayload | null> => {
+    try {
+      const next = await applyTelegramMutation(() =>
+        saveBulkTelegramAlertsApi(fetchFn, baseUrl, body)
+      );
+      if (next) toasts.show({ tone: 'ok', title: 'Suscripciones actualizadas' });
+      return next;
+    } catch (err: unknown) {
+      toasts.show({
+        tone: 'error',
+        title: 'Error en actualización masiva',
+        message: err instanceof Error ? err.message : undefined
+      });
+      throw err;
+    }
+  };
 
   const syncHistoryRangeOptions = (retentionDays: number | null): void => {
     const allowed =
@@ -810,6 +975,7 @@ export function mountTopologyWidget(
       currentRole = session.authenticated ? session.role : 'viewer';
       currentUsername = session.authenticated ? session.username : null;
       if (wasAuthenticated && !isAuthenticated) clearTelegramState();
+      if (wasAdmin && !isAdminRole()) settingsPanel.resetErrorsState();
       applyAuthRoleUi();
       if (wasAdmin && !isAdminRole()) {
         reportError(new Error('Tu sesión pasó a modo solo lectura.'), HTTP_FORBIDDEN);
@@ -936,52 +1102,79 @@ export function mountTopologyWidget(
     }
   };
 
+  const getNodeLabel = (nodeId: string): string => {
+    const node = lastNodeById.get(nodeId);
+    if (node && node.name.trim().length > 0) return node.name;
+    return 'el equipo';
+  };
+
   const saveNodeState = async (
     nodeId: string,
     saved: boolean,
     alertMode: AlertMode
-  ): Promise<boolean> =>
-    runNodeMutation(
+  ): Promise<boolean> => {
+    const ok = await runNodeMutation(
       nodeId,
       '/topology/node-state',
       { id: nodeId, saved, alert_mode: alertMode },
       'updating node trust and alert state',
       true
     );
+    if (!ok) toasts.show({ tone: 'error', title: 'No se pudo guardar el estado del nodo' });
+    return ok;
+  };
 
-  const saveNodeAlias = async (nodeId: string, alias: string | null): Promise<boolean> =>
-    runNodeMutation(
+  const saveNodeAlias = async (nodeId: string, alias: string | null): Promise<boolean> => {
+    const ok = await runNodeMutation(
       nodeId,
       '/topology/node-alias',
       { id: nodeId, alias },
       'updating node custom name',
       false
     );
+    if (ok) {
+      toasts.show({
+        tone: 'ok',
+        title: alias ? 'Nombre actualizado' : 'Nombre personalizado quitado'
+      });
+    } else {
+      toasts.show({ tone: 'error', title: 'No se pudo guardar el nombre' });
+    }
+    return ok;
+  };
 
   const saveNodeHypervisor = async (
     nodeId: string,
     hypervisorName: string | null,
     notes: string | null
-  ): Promise<boolean> =>
-    runNodeMutation(
+  ): Promise<boolean> => {
+    const ok = await runNodeMutation(
       nodeId,
       '/topology/node-hypervisor',
       { id: nodeId, hypervisor_name: hypervisorName, notes },
       'updating node hypervisor metadata',
       false
     );
+    if (ok) toasts.show({ tone: 'ok', title: 'Hipervisor actualizado' });
+    else toasts.show({ tone: 'error', title: 'No se pudo guardar el hipervisor' });
+    return ok;
+  };
 
-  const linkNodeMac = async (nodeId: string, mac: string): Promise<boolean> =>
-    runNodeMutation(
+  const linkNodeMac = async (nodeId: string, mac: string): Promise<boolean> => {
+    const ok = await runNodeMutation(
       nodeId,
       '/topology/node-identity',
       { id: nodeId, mac },
       'linking secondary MAC',
       false
     );
+    if (ok) toasts.show({ tone: 'ok', title: 'MAC vinculada' });
+    else toasts.show({ tone: 'error', title: 'No se pudo vincular la MAC' });
+    return ok;
+  };
 
-  const unlinkNodeMac = async (nodeId: string, mac: string): Promise<boolean> =>
-    runNodeMutation(
+  const unlinkNodeMac = async (nodeId: string, mac: string): Promise<boolean> => {
+    const ok = await runNodeMutation(
       nodeId,
       '/topology/node-identity',
       { id: nodeId, mac },
@@ -989,27 +1182,40 @@ export function mountTopologyWidget(
       false,
       'DELETE'
     );
+    if (ok) toasts.show({ tone: 'ok', title: 'MAC desvinculada' });
+    else toasts.show({ tone: 'error', title: 'No se pudo desvincular la MAC' });
+    return ok;
+  };
 
   const saveRouterIntruderPolicy = async (
     nodeId: string,
     detectIntruders: boolean
-  ): Promise<boolean> =>
-    runNodeMutation(
+  ): Promise<boolean> => {
+    const ok = await runNodeMutation(
       nodeId,
       '/topology/router-intruder-policy',
       { id: nodeId, detect_intruders: detectIntruders },
       'updating router intruder policy',
       false
     );
+    if (!ok) toasts.show({ tone: 'error', title: 'No se pudo actualizar la política de intrusos' });
+    return ok;
+  };
 
-  const saveNodeIconKind = async (nodeId: string, iconKind: DeviceKind | null): Promise<boolean> =>
-    runNodeMutation(
+  const saveNodeIconKind = async (
+    nodeId: string,
+    iconKind: DeviceKind | null
+  ): Promise<boolean> => {
+    const ok = await runNodeMutation(
       nodeId,
       '/topology/icon-kind',
       { id: nodeId, icon_kind: iconKind },
       'updating node icon_kind',
       false
     );
+    if (!ok) toasts.show({ tone: 'error', title: 'No se pudo cambiar la clasificación' });
+    return ok;
+  };
 
   const wolStates = new Map<string, WolUiState>();
   const wolDeadlines = new Map<string, number>();
@@ -1033,6 +1239,11 @@ export function mountTopologyWidget(
         if (nowMs >= deadline) {
           wolDeadlines.delete(id);
           wolStates.set(id, 'timeout');
+          toasts.show({
+            tone: 'warn',
+            title: 'Sin respuesta Wake-on-LAN',
+            message: `${getNodeLabel(id)} no respondió tras 4 min.`
+          });
           timedOut = true;
         }
       }
@@ -1053,6 +1264,11 @@ export function mountTopologyWidget(
         wolDeadlines.delete(id);
         if (state === 'waking' || state === 'sending' || state === 'timeout' || state === 'error') {
           wolStates.set(id, 'online');
+          toasts.show({
+            tone: 'ok',
+            title: 'Equipo en línea',
+            message: `${node.name} respondió y ya está activo.`
+          });
         } else if (state === 'online') {
           wolStates.delete(id);
         }
@@ -1061,14 +1277,19 @@ export function mountTopologyWidget(
     if (wolDeadlines.size === 0) clearWolPollTimer();
   };
 
-  const saveNodeWolEnabled = async (nodeId: string, wolEnabled: boolean): Promise<boolean> =>
-    runNodeMutation(
+  const saveNodeWolEnabled = async (nodeId: string, wolEnabled: boolean): Promise<boolean> => {
+    const ok = await runNodeMutation(
       nodeId,
       '/topology/node-wol',
       { id: nodeId, wol_enabled: wolEnabled },
       'updating node Wake-on-LAN state',
       false
     );
+    if (!ok) {
+      toasts.show({ tone: 'error', title: 'No se pudo actualizar Wake-on-LAN' });
+    }
+    return ok;
+  };
 
   const sendWolRequest = async (nodeId: string): Promise<WolResult> => {
     wolStates.set(nodeId, 'sending');
@@ -1095,6 +1316,11 @@ export function mountTopologyWidget(
           // Keep HTTP status message
         }
         wolStates.set(nodeId, 'error');
+        toasts.show({
+          tone: 'error',
+          title: 'Error al enviar WoL',
+          message: detail
+        });
         if (lastData) renderGraph(lastData);
         throw new WolHttpError(res.status, detail);
       }
@@ -1103,14 +1329,29 @@ export function mountTopologyWidget(
         wolStates.set(nodeId, 'waking');
         wolDeadlines.set(nodeId, Temporal.Now.instant().epochMilliseconds + WOL_WAKE_TIMEOUT_MS);
         scheduleWolPoll();
+        toasts.show({
+          tone: 'ok',
+          title: 'Magic Packet enviado',
+          message: `${getNodeLabel(nodeId)} (${result.broadcast_addr}). Esperando encendido…`
+        });
       } else {
         wolStates.set(nodeId, 'error');
+        toasts.show({
+          tone: 'error',
+          title: 'Error al enviar WoL',
+          message: `El servidor no confirmó el envío para ${getNodeLabel(nodeId)}.`
+        });
       }
       if (lastData) renderGraph(lastData);
       return result;
     } catch (err) {
       if (wolStates.get(nodeId) === 'sending') {
         wolStates.set(nodeId, 'error');
+        toasts.show({
+          tone: 'error',
+          title: 'Error al enviar WoL',
+          message: err instanceof Error ? err.message : undefined
+        });
         if (lastData) renderGraph(lastData);
       }
       throw err;
@@ -1126,6 +1367,7 @@ export function mountTopologyWidget(
   };
 
   const deleteNode = async (nodeId: string): Promise<boolean> => {
+    const label = getNodeLabel(nodeId);
     const ok = await runNodeMutation(
       nodeId,
       '/topology/node',
@@ -1134,8 +1376,13 @@ export function mountTopologyWidget(
       true,
       'DELETE'
     );
-    if (ok && selectedNodeId === nodeId) {
-      closeDetailPanel();
+    if (ok) {
+      toasts.show({ tone: 'ok', title: 'Nodo eliminado', message: label });
+      if (selectedNodeId === nodeId) {
+        closeDetailPanel();
+      }
+    } else {
+      toasts.show({ tone: 'error', title: 'No se pudo eliminar el nodo', message: label });
     }
     return ok;
   };
@@ -1163,6 +1410,9 @@ export function mountTopologyWidget(
       admin ? unlinkNodeMac : undefined,
       {
         readOnly: !admin,
+        onNotify: (opts) => {
+          toasts.show(opts);
+        },
         wolState: wolStates.get(node.id),
         onSaveWolEnabled: admin ? saveNodeWolEnabled : undefined,
         onWakeNode: admin ? handleWakeNode : undefined,
@@ -1263,44 +1513,165 @@ export function mountTopologyWidget(
     if (!res.ok) {
       let errMsg = `HTTP ${String(res.status)} guardando configuración`;
       try {
-        const body = (await res.json()) as { error?: string };
-        if (typeof body.error === 'string' && body.error.trim()) errMsg = body.error;
+        const body = (await res.json()) as { detail?: string; error?: string };
+        const rawMsg =
+          typeof body.detail === 'string' && body.detail.trim()
+            ? body.detail
+            : typeof body.error === 'string' && body.error.trim()
+              ? body.error
+              : '';
+        if (rawMsg) errMsg = rawMsg;
       } catch {
         // Keep HTTP error label
       }
+      toasts.show({
+        tone: 'error',
+        title: 'No se pudo guardar la configuración',
+        message: errMsg,
+        reportError: res.status < 500 && res.headers.get('X-Error-Logged') !== '1',
+        scope: 'ui:settings'
+      });
       reportError(new Error(errMsg), res.status);
       throw new Error(errMsg);
     }
     const updated = (await res.json()) as SettingsApiPayload;
     if (!destroyed) applySettingsPayload(updated, true);
+    toasts.show({ tone: 'ok', title: 'Configuración guardada y aplicada' });
     return updated;
+  };
+
+  const errorsPanel = createAsyncPanel<ErrorLogListPayload, ErrorLogsQuery>({
+    label: 'registro de errores',
+    queryKey: (q) => JSON.stringify([q.source ?? '', q.level ?? '', q.q ?? '', q.limit ?? '']),
+    loader: (q) => requestErrorLogs(fetchFn, baseUrl, q),
+    isActive: () => !destroyed && isAuthenticated && isAdminRole(),
+    onStateChange: (state) => {
+      settingsPanel.setErrorsLoading(state);
+    },
+    onData: (next) => {
+      settingsPanel.updateErrors(next);
+    },
+    onError: (_err, msg) => {
+      settingsPanel.setErrorsError(msg);
+    },
+    onUnauthorized: handleUnauthorizedResponse
+  });
+
+  const usersPanel = createAsyncPanel<UsersListPayload>({
+    label: 'usuarios',
+    loader: () => requestManagedUsers(fetchFn, baseUrl),
+    isActive: () => !destroyed && isAuthenticated && isAdminRole(),
+    onStateChange: (state) => {
+      settingsPanel.setUsersLoading(state);
+    },
+    onData: (next) => {
+      settingsPanel.updateUsers(next);
+    },
+    onError: (_err, msg) => {
+      settingsPanel.setUsersError(msg);
+    },
+    onUnauthorized: handleUnauthorizedResponse
+  });
+
+  const loadErrors = (query: ErrorLogsQuery): void => {
+    if (!isAuthenticated || !isAdminRole()) return;
+    void errorsPanel.load(query);
+  };
+
+  const loadUsers = (): void => {
+    if (!isAuthenticated || !isAdminRole()) return;
+    void usersPanel.load(undefined);
   };
 
   const settingsPanel = createSettingsPanel({
     onSave: saveSettings,
-    onUsersOpen: () => {
-      if (!isAuthenticated || !isAdminRole()) return;
-      void (async (): Promise<void> => {
-        try {
-          const next = await requestManagedUsers(fetchFn, baseUrl);
-          if (!destroyed && isAuthenticated && isAdminRole()) {
-            settingsPanel.updateUsers(next);
-          }
-        } catch (err: unknown) {
-          if (!destroyed) {
-            settingsPanel.setUsersError(
-              err instanceof Error ? err.message : 'Error al cargar usuarios.'
-            );
-          }
-        }
-      })();
+    onNotify: (opts) => {
+      toasts.show(opts);
     },
-    onUsersCreate: (body) => requestCreateUser(fetchFn, baseUrl, body),
-    onUsersUpdate: (body) => requestUpdateUser(fetchFn, baseUrl, body),
-    onUsersDelete: (body) => requestDeleteUser(fetchFn, baseUrl, body),
+    onErrorsOpen: loadErrors,
+    onErrorsRefresh: loadErrors,
+    onErrorsRetry: () => loadErrors({}),
+    onErrorsClear: async () => {
+      try {
+        await requestClearErrorLogs(fetchFn, baseUrl);
+        const empty: ErrorLogListPayload = {
+          errors: [],
+          total: 0,
+          counts: { server: 0, client: 0 }
+        };
+        errorsPanel.setData(empty);
+        settingsPanel.updateErrors(empty);
+        toasts.show({ tone: 'ok', title: 'Registro de errores limpiado' });
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Error al limpiar el registro.';
+        toasts.show({ tone: 'error', title: 'Error al limpiar el registro', message: msg });
+        return false;
+      }
+    },
+    onUsersOpen: loadUsers,
+    onUsersRetry: loadUsers,
+    onUsersCreate: async (body) => {
+      try {
+        const res = await requestCreateUser(fetchFn, baseUrl, body);
+        usersPanel.setData(res);
+        toasts.show({ tone: 'ok', title: 'Usuario creado', message: body.username });
+        return res;
+      } catch (err: unknown) {
+        toasts.show({
+          tone: 'error',
+          title: 'Error al crear usuario',
+          message: err instanceof Error ? err.message : undefined
+        });
+        throw err;
+      }
+    },
+    onUsersUpdate: async (body) => {
+      try {
+        const res = await requestUpdateUser(fetchFn, baseUrl, body);
+        usersPanel.setData(res);
+        const title = body.password
+          ? 'Contraseña restablecida'
+          : body.active === true
+            ? 'Usuario activado'
+            : body.active === false
+              ? 'Usuario desactivado'
+              : 'Usuario actualizado';
+        toasts.show({ tone: 'ok', title, message: body.username });
+        return res;
+      } catch (err: unknown) {
+        const title = body.password
+          ? 'Error al restablecer contraseña'
+          : 'Error al actualizar usuario';
+        toasts.show({
+          tone: 'error',
+          title,
+          message: err instanceof Error ? err.message : undefined
+        });
+        throw err;
+      }
+    },
+    onUsersDelete: async (body) => {
+      try {
+        const res = await requestDeleteUser(fetchFn, baseUrl, body);
+        usersPanel.setData(res);
+        toasts.show({ tone: 'ok', title: 'Usuario eliminado', message: body.username });
+        return res;
+      } catch (err: unknown) {
+        toasts.show({
+          tone: 'error',
+          title: 'Error al eliminar usuario',
+          message: err instanceof Error ? err.message : undefined
+        });
+        throw err;
+      }
+    },
     onTelegramSaveSettings: saveTelegramSettings,
     onTelegramTest: sendTelegramTest,
     onTelegramBulkSave: saveTelegramBulkAlerts,
+    onTelegramRetry: () => {
+      void fetchTelegramMe();
+    },
     onTelegramOpen: () => {
       if (isAuthenticated && telegramMePayload === null) {
         void fetchTelegramMe();
@@ -1648,6 +2019,19 @@ export function mountTopologyWidget(
     cancelDeferredHistory();
     if (destroyed || activeLoginView !== null) return;
     const seq = ++historyFetchSeq;
+    const cachedForRange = historyByHours.get(hours);
+    if (cachedForRange) {
+      applyHistoryPayload(cachedForRange);
+    }
+    const isInitialHist = syncLoadingShell(
+      histLoadingRegion,
+      histView,
+      lastHistory === null && !cachedForRange ? 'initial' : 'refreshing',
+      lastHistory !== null || Boolean(cachedForRange)
+    );
+    histSkeleton.hidden = !isInitialHist;
+    charts.hidden = isInitialHist;
+    charts.classList.toggle('sb-loading-dim', !isInitialHist);
     const cachedEtag = historyEtags.get(hours);
     const headers: HeadersInit = cachedEtag ? { 'If-None-Match': cachedEtag } : {};
     try {
@@ -1674,6 +2058,13 @@ export function mountTopologyWidget(
       applyHistoryPayload(data);
     } catch (err) {
       reportError(err);
+    } finally {
+      if (seq === historyFetchSeq && !destroyed) {
+        syncLoadingShell(histLoadingRegion, histView, 'idle', true);
+        histSkeleton.hidden = true;
+        charts.hidden = false;
+        charts.classList.remove('sb-loading-dim');
+      }
     }
   };
 
@@ -1727,13 +2118,16 @@ export function mountTopologyWidget(
 
   const fetchSettings = async (skipRender = false): Promise<void> => {
     if (destroyed || activeLoginView !== null) return;
+    settingsPanel.setLoading(settingsPayload === null ? 'initial' : 'refreshing');
     try {
       const res = await fetchFn(`${baseUrl}/topology/settings`);
       if (res.status === HTTP_UNAUTHORIZED) {
+        settingsPanel.setLoading('idle');
         handleUnauthorizedResponse();
         return;
       }
       if (res.status === HTTP_FORBIDDEN) {
+        settingsPanel.setLoading('idle');
         void handleForbiddenDowngrade();
         return;
       }
@@ -1746,6 +2140,8 @@ export function mountTopologyWidget(
     } catch (err) {
       reportError(err);
       if (!destroyed) settingsPanel.setError('Error de conexión al cargar la configuración.');
+    } finally {
+      if (!destroyed) settingsPanel.setLoading('idle');
     }
   };
 
@@ -1846,9 +2242,20 @@ export function mountTopologyWidget(
             const COOLDOWN_NOTICE_MS = 1500;
             await new Promise((r) => setTimeout(r, COOLDOWN_NOTICE_MS));
           }
+        } else {
+          toasts.show({
+            tone: 'error',
+            title: 'Error al refrescar topología',
+            message: `HTTP ${String(res.status)}`
+          });
         }
       } catch (err) {
         reportError(err);
+        toasts.show({
+          tone: 'error',
+          title: 'Error al refrescar topología',
+          message: err instanceof Error ? err.message : undefined
+        });
       } finally {
         setRefreshBtnIdle(refreshBtn);
         refreshBtn.disabled = false;
@@ -1926,6 +2333,12 @@ export function mountTopologyWidget(
       }
       topoResizeObserver?.disconnect();
       globalThis.window?.removeEventListener('resize', invalidateTopoSize);
+      globalThis.window?.removeEventListener('error', onWindowError);
+      globalThis.window?.removeEventListener('unhandledrejection', onWindowUnhandledRejection);
+      toasts.destroy();
+      histLoadingRegion.destroy();
+      errorsPanel.destroy();
+      usersPanel.destroy();
       destroyTooltipCache(tooltip);
       destroyDetailPanel(detailPanel);
       searchPanel.destroy();

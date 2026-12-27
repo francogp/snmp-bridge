@@ -109,14 +109,16 @@ describe('Option F anchoring UI & native <dialog> WoL modal', () => {
     expect(dialog?.getAttribute('closedby')).toBe('any');
     expect(document.activeElement?.textContent).toBe('Cancelar');
     expect(dialog?.querySelector('.sb-wol-warning')?.textContent).toContain('Sin enlace físico');
-    const statusEl = dialog?.querySelector('[role="status"]');
-    expect(statusEl?.textContent).toBe('');
+    expect(dialog?.querySelector('[role="status"]')).toBeNull();
 
     const confirmBtn = dialog?.querySelector<HTMLButtonElement>('.sb-wol-btn-confirm');
     expect(confirmBtn?.disabled).toBe(false);
     confirmBtn?.click();
     await vi.waitFor(() => {
-      expect(dialog?.querySelector('[role="alert"]')?.textContent).toContain('Cooldown 20s');
+      expect(confirmBtn?.disabled).toBe(false);
+      expect(confirmBtn?.textContent).toBe('Enviar Magic Packet');
+      expect(dialog?.querySelector('[role="alert"]')).toBeNull();
+      expect(dialog?.open).toBe(true);
     });
 
     confirmBtn?.click();

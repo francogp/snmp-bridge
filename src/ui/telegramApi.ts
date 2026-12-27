@@ -11,14 +11,25 @@ import {
   type UserTelegramSettingsPatch
 } from '../shared/telegram.ts';
 
-async function readErrorDetail(res: Response): Promise<string> {
+export class HttpError extends Error {
+  public readonly status: number;
+
+  public constructor(status: number, message: string) {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+  }
+}
+
+export async function readErrorDetail(res: Response, fallback?: string): Promise<string> {
   try {
-    const body = (await res.json()) as { detail?: unknown };
+    const body = (await res.json()) as { detail?: unknown; error?: unknown };
     if (typeof body.detail === 'string' && body.detail.trim()) return body.detail;
+    if (typeof body.error === 'string' && body.error.trim()) return body.error;
   } catch {
     // ignore malformed error body
   }
-  return `Error HTTP ${String(res.status)}`;
+  return fallback ?? `Error HTTP ${String(res.status)}`;
 }
 
 export async function requestValidatedJson<T>(
@@ -29,7 +40,7 @@ export async function requestValidatedJson<T>(
   guard: (data: unknown) => data is T
 ): Promise<T> {
   const res = await fetchFn(url, init);
-  if (!res.ok) throw new Error(await readErrorDetail(res));
+  if (!res.ok) throw new HttpError(res.status, await readErrorDetail(res));
   const data: unknown = await res.json();
   if (!guard(data)) {
     throw new Error(`Respuesta inválida de ${label}`);

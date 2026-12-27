@@ -39,6 +39,7 @@ import {
 } from '../shared/types.ts';
 import { isManagedInfraId, isNodeWolOnline, WOL_WAKE_TIMEOUT_MS } from '../shared/wol.ts';
 import type { ActiveAccountContact } from './auth.ts';
+import { recordServerError } from './errorLogDb.ts';
 import type { HistoryFormatInput } from './historyQueries.ts';
 import { collectDhcpBatch } from './pollerDhcpCollector.ts';
 import { collectAllPrinters, type PrinterDataEntry } from './pollerPrinterCollector.ts';
@@ -1065,6 +1066,7 @@ export class BridgeState {
         this.db.writeDeviceSample(nowTs, 'nvr', null, data.mem_used_pct, data.uptime_sec);
       } catch (err) {
         this.nvrLastErr = err instanceof Error ? err.message : String(err);
+        recordServerError(this.db.getConnection(), 'nvr', err);
       }
       if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
     })();
@@ -1608,6 +1610,7 @@ export class BridgeState {
       await sendWakeOnLanUdp(normMac, broadcastAddr, DEFAULT_WOL_UDP_PORT);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      recordServerError(this.db.getConnection(), 'wol', err, { node_id: nodeId });
       throw new WolMutationError(HTTP_BAD_GATEWAY, `Failed to send Wake-on-LAN packet: ${msg}`);
     }
 

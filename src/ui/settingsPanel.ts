@@ -3,6 +3,7 @@
  * and Phase 1 runtime UI/retention options (XSS-safe via textContent).
  */
 import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, type DeviceKind } from '../shared/deviceKinds.ts';
+import type { ErrorLogListPayload } from '../shared/errorLog.ts';
 import type {
   BulkTelegramBody,
   TelegramMePayload,
@@ -39,19 +40,47 @@ import {
   FA_UI_ICONS,
   type AlertIconKey
 } from './deviceIcons.ts';
+import type { ErrorLogsQuery } from './errorsApi.ts';
+import { createErrorsSettingsTab } from './errorsSettingsTab.ts';
 import { createHelpTooltip } from './helpTooltip.ts';
+import {
+  applyBodyInert,
+  createLoadingRegion,
+  createSkeletonFormRow,
+  type LoadingState,
+  syncLoadingShell
+} from './loadingState.ts';
 import { hEl } from './svgDom.ts';
 import { createTelegramSettingsTab } from './telegramSettingsTab.ts';
+import type { ToastOptions } from './toast.ts';
 import { createUsersSettingsTab } from './usersSettingsTab.ts';
 
-export type SettingsSubTab = 'general' | 'users' | 'telegram';
+export type SettingsSubTab = 'general' | 'users' | 'telegram' | 'errors';
+
+interface SettingsTabDescriptor {
+  readonly key: SettingsSubTab;
+  readonly tabBtn: HTMLButtonElement;
+  readonly panelEl: HTMLElement;
+  readonly isVisible: () => boolean;
+  readonly ensureMounted?: () => void;
+  readonly onOpen?: () => void;
+  readonly setLoading?: (state: LoadingState) => void;
+  readonly reset?: () => void;
+  readonly destroy?: () => void;
+}
 
 export interface SettingsPanelOptions {
   readonly onSave: (patch: SettingsUpdatePatch) => Promise<SettingsApiPayload | null>;
+  readonly onNotify?: (opts: ToastOptions) => void;
+  readonly onErrorsOpen?: (query: ErrorLogsQuery) => void;
+  readonly onErrorsRefresh?: (query: ErrorLogsQuery) => void;
+  readonly onErrorsClear?: () => Promise<boolean>;
+  readonly onErrorsRetry?: () => void;
   readonly onUsersOpen?: () => void;
   readonly onUsersCreate?: (body: CreateUserBody) => Promise<UsersListPayload>;
   readonly onUsersUpdate?: (body: UpdateUserBody) => Promise<UsersListPayload>;
   readonly onUsersDelete?: (body: DeleteUserBody) => Promise<UsersListPayload>;
+  readonly onUsersRetry?: () => void;
   readonly onTelegramSaveSettings?: (
     patch: UserTelegramSettingsPatch
   ) => Promise<TelegramMePayload | null>;
@@ -60,16 +89,19 @@ export interface SettingsPanelOptions {
   ) => Promise<TelegramTestResult & { readonly error?: string }>;
   readonly onTelegramBulkSave?: (body: BulkTelegramBody) => Promise<TelegramMePayload | null>;
   readonly onTelegramOpen?: () => void;
+  readonly onTelegramRetry?: () => void;
 }
 
 export interface SettingsPanelHandle {
   readonly element: HTMLElement;
   readonly update: (payload: SettingsApiPayload, force?: boolean) => void;
+  readonly setLoading: (state: LoadingState) => void;
   readonly setError: (message: string) => void;
   readonly openSubTab: (tab: SettingsSubTab) => void;
   readonly setRole: (isAdmin: boolean) => void;
   readonly setAuthenticated: (authenticated: boolean) => void;
   readonly updateUsers: (payload: UsersListPayload | null) => void;
+  readonly setUsersLoading: (state: LoadingState) => void;
   readonly setUsersError: (message: string) => void;
   readonly resetUsersState: () => void;
   readonly updateTelegram: (
@@ -77,7 +109,13 @@ export interface SettingsPanelHandle {
     nodes: readonly TopologyNode[],
     links: readonly TopologyLink[]
   ) => void;
+  readonly setTelegramLoading: (state: LoadingState) => void;
+  readonly setTelegramError: (message: string) => void;
   readonly resetTelegramState: () => void;
+  readonly updateErrors: (payload: ErrorLogListPayload | null) => void;
+  readonly setErrorsLoading: (state: LoadingState) => void;
+  readonly setErrorsError: (message: string) => void;
+  readonly resetErrorsState: () => void;
   readonly destroy: () => void;
 }
 
@@ -257,7 +295,6 @@ const RUNTIME_ROWS: readonly RuntimeRowMeta[] = [
 
 const ICON_SIZE = 14;
 const TITLE_ICON_SIZE = 16;
-const SMALL_ICON_SIZE = 12;
 
 function pairEqual(a: ThresholdPair, b: ThresholdPair): boolean {
   return a.warn === b.warn && a.crit === b.crit;
@@ -356,14 +393,6 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     'Ajustá umbrales de alertas globales, excepciones por clasificación del equipo y parámetros seguros de interfaz y retención.'
   );
   header.append(titleRow, subtitle);
-
-  const errorBanner = hEl('div', 'sb-settings-banner sb-settings-banner-error sb-hidden');
-  errorBanner.setAttribute('role', 'alert');
-  errorBanner.setAttribute('aria-live', 'polite');
-
-  const statusBanner = hEl('div', 'sb-settings-banner sb-settings-banner-ok sb-hidden');
-  statusBanner.setAttribute('role', 'status');
-  statusBanner.setAttribute('aria-live', 'polite');
 
   // Section 1: Global thresholds
   const secGlobal = hEl('section', 'sb-settings-card');
@@ -473,13 +502,55 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   telegramTabBtn.setAttribute('role', 'tab');
   telegramTabBtn.setAttribute('aria-controls', 'sb-settings-telegram-panel');
   telegramTabBtn.setAttribute('aria-selected', 'false');
-  subtabsBar.append(generalTabBtn, usersTabBtn, telegramTabBtn);
+
+  const errorsTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'Errores');
+  errorsTabBtn.type = 'button';
+  errorsTabBtn.id = 'sb-settings-subtab-errors';
+  errorsTabBtn.setAttribute('role', 'tab');
+  errorsTabBtn.setAttribute('aria-controls', 'sb-settings-errors-panel');
+  errorsTabBtn.setAttribute('aria-selected', 'false');
+  subtabsBar.append(generalTabBtn, usersTabBtn, telegramTabBtn, errorsTabBtn);
 
   const generalWrap = hEl('div', 'sb-settings-general-wrap');
   generalWrap.id = 'sb-settings-general-panel';
   generalWrap.setAttribute('role', 'tabpanel');
   generalWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-general');
-  generalWrap.append(errorBanner, statusBanner, secGlobal, secKind, secRuntime, actionsBar);
+  const generalLoadingRegion = createLoadingRegion({ label: 'Cargando configuración general…' });
+  const generalSkeleton = hEl('div', 'sb-skeleton-wrap');
+  generalSkeleton.setAttribute('aria-hidden', 'true');
+  generalSkeleton.hidden = true;
+  generalSkeleton.append(
+    createSkeletonFormRow(2),
+    createSkeletonFormRow(2),
+    createSkeletonFormRow(2)
+  );
+  const generalBody = hEl('div', 'sb-settings-general-body');
+  generalBody.append(secGlobal, secKind, secRuntime, actionsBar);
+  generalWrap.append(
+    generalLoadingRegion.announcer,
+    generalLoadingRegion.syncSlot,
+    generalSkeleton,
+    generalBody
+  );
+
+  const applyGeneralLoading = (state: LoadingState): void => {
+    const isInitial = syncLoadingShell(
+      generalLoadingRegion,
+      generalWrap,
+      state,
+      serverPayload !== null
+    );
+    generalSkeleton.hidden = !isInitial;
+    generalBody.hidden = isInitial;
+    applyBodyInert(generalBody, isInitial, generalTabBtn);
+    generalBody.classList.toggle('sb-loading-dim', state === 'refreshing');
+    if (state === 'refreshing') {
+      saveBtn.disabled = true;
+      discardBtn.disabled = true;
+    } else if (state === 'idle') {
+      syncActionBar();
+    }
+  };
 
   const usersWrap = hEl('div', 'sb-settings-users-wrap');
   usersWrap.id = 'sb-settings-users-panel';
@@ -492,7 +563,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       usersTab = createUsersSettingsTab({
         onCreate: options.onUsersCreate,
         onUpdate: options.onUsersUpdate,
-        onDelete: options.onUsersDelete
+        onDelete: options.onUsersDelete,
+        onNotify: options.onNotify,
+        onRetry: options.onUsersRetry ?? options.onUsersOpen
       });
       usersWrap.appendChild(usersTab.element);
     }
@@ -510,59 +583,121 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       telegramTab = createTelegramSettingsTab({
         onSaveSettings: options.onTelegramSaveSettings,
         onTest: options.onTelegramTest,
-        onBulkSave: options.onTelegramBulkSave
+        onBulkSave: options.onTelegramBulkSave,
+        onNotify: options.onNotify,
+        onRetry: options.onTelegramRetry ?? options.onTelegramOpen
       });
       telegramWrap.appendChild(telegramTab.element);
     }
     return telegramTab;
   };
 
+  const errorsWrap = hEl('div', 'sb-settings-errors-wrap');
+  errorsWrap.id = 'sb-settings-errors-panel';
+  errorsWrap.setAttribute('role', 'tabpanel');
+  errorsWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-errors');
+  errorsWrap.hidden = true;
+  let errorsTab: ReturnType<typeof createErrorsSettingsTab> | null = null;
+  const ensureErrorsTab = (): ReturnType<typeof createErrorsSettingsTab> => {
+    if (!errorsTab) {
+      errorsTab = createErrorsSettingsTab({
+        onRefresh: options.onErrorsRefresh,
+        onClear: options.onErrorsClear,
+        onNotify: options.onNotify,
+        onRetry: options.onErrorsRetry ?? (() => options.onErrorsOpen?.({}))
+      });
+      errorsWrap.appendChild(errorsTab.element);
+    }
+    return errorsTab;
+  };
+
   let isAdminRole = true;
   let isAuthenticated = true;
   let activeSubTab: SettingsSubTab = 'general';
+
+  const tabDescriptors: readonly SettingsTabDescriptor[] = [
+    {
+      key: 'general',
+      tabBtn: generalTabBtn,
+      panelEl: generalWrap,
+      isVisible: () => !isAuthenticated || isAdminRole,
+      setLoading: applyGeneralLoading,
+      reset: () => applyGeneralLoading('idle'),
+      destroy: () => generalLoadingRegion.destroy()
+    },
+    {
+      key: 'users',
+      tabBtn: usersTabBtn,
+      panelEl: usersWrap,
+      isVisible: () => isAuthenticated && isAdminRole,
+      ensureMounted: () => {
+        ensureUsersTab();
+      },
+      onOpen: () => options.onUsersOpen?.(),
+      setLoading: (state) => ensureUsersTab().setLoading(state),
+      reset: () => usersTab?.reset(),
+      destroy: () => usersTab?.destroy()
+    },
+    {
+      key: 'telegram',
+      tabBtn: telegramTabBtn,
+      panelEl: telegramWrap,
+      isVisible: () => isAuthenticated,
+      ensureMounted: () => {
+        ensureTelegramTab();
+      },
+      onOpen: () => options.onTelegramOpen?.(),
+      setLoading: (state) => ensureTelegramTab().setLoading(state),
+      reset: () => telegramTab?.reset(),
+      destroy: () => telegramTab?.destroy()
+    },
+    {
+      key: 'errors',
+      tabBtn: errorsTabBtn,
+      panelEl: errorsWrap,
+      isVisible: () => isAuthenticated && isAdminRole,
+      ensureMounted: () => {
+        ensureErrorsTab();
+      },
+      onOpen: () => options.onErrorsOpen?.({}),
+      setLoading: (state) => ensureErrorsTab().setLoading(state),
+      reset: () => errorsTab?.reset(),
+      destroy: () => errorsTab?.destroy()
+    }
+  ];
+
   const applyTabVisibility = (): void => {
-    generalTabBtn.hidden = isAuthenticated && !isAdminRole;
-    usersTabBtn.hidden = !isAuthenticated || !isAdminRole;
-    telegramTabBtn.hidden = !isAuthenticated;
+    for (const desc of tabDescriptors) {
+      desc.tabBtn.hidden = !desc.isVisible();
+    }
   };
   const resolveAllowedSubTab = (tab: SettingsSubTab): SettingsSubTab => {
-    if (!isAuthenticated) return 'general';
-    if (!isAdminRole) return 'telegram';
-    return tab;
+    const requested = tabDescriptors.find((d) => d.key === tab);
+    if (requested?.isVisible()) return requested.key;
+    return tabDescriptors.find((d) => d.isVisible())?.key ?? 'general';
   };
   const applySubTab = (tab: SettingsSubTab, notifyOpen = true): void => {
     applyTabVisibility();
     const next = resolveAllowedSubTab(tab);
     activeSubTab = next;
-    generalWrap.hidden = next !== 'general';
-    usersWrap.hidden = next !== 'users';
-    telegramWrap.hidden = next !== 'telegram';
-    generalTabBtn.classList.toggle('sb-active', next === 'general');
-    usersTabBtn.classList.toggle('sb-active', next === 'users');
-    telegramTabBtn.classList.toggle('sb-active', next === 'telegram');
-    generalTabBtn.setAttribute('aria-selected', next === 'general' ? 'true' : 'false');
-    usersTabBtn.setAttribute('aria-selected', next === 'users' ? 'true' : 'false');
-    telegramTabBtn.setAttribute('aria-selected', next === 'telegram' ? 'true' : 'false');
-    if (next === 'users') {
-      ensureUsersTab();
-      if (notifyOpen) options.onUsersOpen?.();
-    } else if (next === 'telegram') {
-      ensureTelegramTab();
-      if (notifyOpen) options.onTelegramOpen?.();
+    for (const desc of tabDescriptors) {
+      const selected = desc.key === next;
+      desc.panelEl.hidden = !selected;
+      desc.tabBtn.classList.toggle('sb-active', selected);
+      desc.tabBtn.setAttribute('aria-selected', selected ? 'true' : 'false');
+      if (selected) {
+        desc.ensureMounted?.();
+        if (notifyOpen) desc.onOpen?.();
+      }
     }
   };
-  const tabButtons: ReadonlyArray<readonly [SettingsSubTab, HTMLButtonElement]> = [
-    ['general', generalTabBtn],
-    ['users', usersTabBtn],
-    ['telegram', telegramTabBtn]
-  ];
-  generalTabBtn.addEventListener('click', () => applySubTab('general'));
-  usersTabBtn.addEventListener('click', () => applySubTab('users'));
-  telegramTabBtn.addEventListener('click', () => applySubTab('telegram'));
+  for (const desc of tabDescriptors) {
+    desc.tabBtn.addEventListener('click', () => applySubTab(desc.key));
+  }
   subtabsBar.addEventListener('keydown', (ev: KeyboardEvent) => {
-    const visible = tabButtons.filter(([, btn]) => !btn.hidden);
+    const visible = tabDescriptors.filter((d) => !d.tabBtn.hidden);
     if (visible.length === 0) return;
-    const curIdx = visible.findIndex(([key]) => key === activeSubTab);
+    const curIdx = visible.findIndex((d) => d.key === activeSubTab);
     let nextIdx = -1;
     if (ev.key === 'ArrowRight') nextIdx = (curIdx + 1) % visible.length;
     else if (ev.key === 'ArrowLeft') nextIdx = (curIdx - 1 + visible.length) % visible.length;
@@ -572,11 +707,11 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     ev.preventDefault();
     const target = visible[nextIdx];
     if (!target) return;
-    applySubTab(target[0]);
-    target[1].focus();
+    applySubTab(target.key);
+    target.tabBtn.focus();
   });
 
-  inner.append(header, subtabsBar, generalWrap, usersWrap, telegramWrap);
+  inner.append(header, subtabsBar, ...tabDescriptors.map((d) => d.panelEl));
   root.appendChild(inner);
 
   let serverPayload: SettingsApiPayload | null = null;
@@ -589,11 +724,6 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   let saving = false;
   let validationError = '';
   const cleanups: Array<() => void> = [];
-
-  const setBanner = (el: HTMLElement, msg: string): void => {
-    el.textContent = msg;
-    el.classList.toggle('sb-hidden', msg.length === 0);
-  };
 
   const diffGlobalThresholds = (
     baseGlobal: MetricThresholds,
@@ -705,8 +835,11 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   };
 
   const setValidation = (msg: string): void => {
+    const prev = validationError;
     validationError = msg;
-    setBanner(errorBanner, msg);
+    if (msg.length > 0 && msg !== prev) {
+      options.onNotify?.({ tone: 'error', title: msg });
+    }
     syncActionBar();
   };
 
@@ -1086,7 +1219,6 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
 
   const onDiscard = (): void => {
     if (!serverPayload) return;
-    setBanner(statusBanner, '');
     loadFromPayload(serverPayload);
   };
   discardBtn.addEventListener('click', onDiscard);
@@ -1097,25 +1229,19 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     const patch = buildPatch();
     if (countPatchChanges(patch) === 0) return;
     saving = true;
-    setBanner(statusBanner, '');
-    setBanner(errorBanner, '');
     syncActionBar();
     void options
       .onSave(patch)
       .then((updated) => {
         if (!updated) {
-          setBanner(errorBanner, 'No se pudo guardar la configuración.');
+          options.onNotify?.({ tone: 'error', title: 'No se pudo guardar la configuración' });
           return;
         }
         loadFromPayload(updated);
-        setBanner(statusBanner, 'Configuración guardada y aplicada.');
-        statusBanner.prepend(
-          createFaIconSvg(FA_ALERT_ICONS.shield, { size: SMALL_ICON_SIZE, fill: '#4ade80' })
-        );
       })
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : 'Error al guardar la configuración.';
-        setBanner(errorBanner, msg);
+        options.onNotify?.({ tone: 'error', title: msg });
       })
       .finally(() => {
         saving = false;
@@ -1129,10 +1255,15 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     element: root,
     update: (payload, force = false) => {
       if (dirty && !force && serverPayload !== null) return;
+      applyGeneralLoading('idle');
       loadFromPayload(payload);
     },
+    setLoading: (state) => {
+      applyGeneralLoading(state);
+    },
     setError: (message) => {
-      setBanner(errorBanner, message);
+      applyGeneralLoading('idle');
+      if (message.length > 0) options.onNotify?.({ tone: 'error', title: message });
       syncActionBar();
     },
     openSubTab: (tab) => {
@@ -1149,6 +1280,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     updateUsers: (payload) => {
       ensureUsersTab().update(payload);
     },
+    setUsersLoading: (state) => {
+      ensureUsersTab().setLoading(state);
+    },
     setUsersError: (message) => {
       ensureUsersTab().setError(message);
     },
@@ -1158,13 +1292,30 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     updateTelegram: (payload, nodes, links) => {
       ensureTelegramTab().update(payload, nodes, links);
     },
+    setTelegramLoading: (state) => {
+      ensureTelegramTab().setLoading(state);
+    },
+    setTelegramError: (message) => {
+      ensureTelegramTab().setError(message);
+    },
     resetTelegramState: () => {
       telegramTab?.reset();
     },
+    updateErrors: (payload) => {
+      ensureErrorsTab().update(payload);
+    },
+    setErrorsLoading: (state) => {
+      ensureErrorsTab().setLoading(state);
+    },
+    setErrorsError: (message) => {
+      ensureErrorsTab().setError(message);
+    },
+    resetErrorsState: () => {
+      errorsTab?.reset();
+    },
     destroy: () => {
       for (const fn of cleanups) fn();
-      usersTab?.destroy();
-      telegramTab?.destroy();
+      for (const desc of tabDescriptors) desc.destroy?.();
       root.remove();
     }
   };

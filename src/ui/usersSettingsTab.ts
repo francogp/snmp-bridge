@@ -12,17 +12,29 @@ import {
   type UsersListPayload
 } from '../shared/users.ts';
 import { createHelpTooltip, type HelpTooltipOptions } from './helpTooltip.ts';
+import {
+  applyBodyInert,
+  createLoadingRegion,
+  createRetryCard,
+  createSkeletonBlock,
+  type LoadingState,
+  syncLoadingShell
+} from './loadingState.ts';
 import { createDomEventBinder, hEl } from './svgDom.ts';
+import type { ToastOptions } from './toast.ts';
 
 export interface UsersSettingsTabOptions {
   readonly onCreate?: (body: CreateUserBody) => Promise<UsersListPayload>;
   readonly onUpdate?: (body: UpdateUserBody) => Promise<UsersListPayload>;
   readonly onDelete?: (body: DeleteUserBody) => Promise<UsersListPayload>;
+  readonly onNotify?: (opts: ToastOptions) => void;
+  readonly onRetry?: () => void;
 }
 
 export interface UsersSettingsTabHandle {
   readonly element: HTMLElement;
   readonly update: (payload: UsersListPayload | null) => void;
+  readonly setLoading: (state: LoadingState) => void;
   readonly setError: (message: string) => void;
   readonly reset: () => void;
   readonly destroy: () => void;
@@ -72,18 +84,6 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
   const rootCleanups: Array<() => void> = [];
   const rowCleanups: Array<() => void> = [];
   const bind = createDomEventBinder(rootCleanups);
-
-  const feedbackEl = hEl('div', 'sb-users-feedback');
-  feedbackEl.setAttribute('role', 'status');
-  feedbackEl.setAttribute('aria-live', 'polite');
-  feedbackEl.hidden = true;
-
-  const setFeedback = (msg: string, isError: boolean): void => {
-    feedbackEl.textContent = msg;
-    feedbackEl.hidden = msg.length === 0;
-    feedbackEl.setAttribute('role', isError ? 'alert' : 'status');
-    feedbackEl.classList.toggle('sb-users-feedback-error', isError);
-  };
 
   // --- Create User Card ---
   const createCard = hEl('section', 'sb-settings-card');
@@ -192,25 +192,46 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
       'Desactivar suspende el inicio de sesión y corta alertas en caliente conservando preferencias. Eliminar borra la cuenta y sus alertas en cascada.'
     )
   );
+  const loadingRegion = createLoadingRegion({ label: 'Cargando usuarios…' });
   const tableWrap = hEl('div', 'sb-users-table-wrap');
   const listEl = hEl('div', 'sb-users-list');
   tableWrap.appendChild(listEl);
-  listCard.append(feedbackEl, tableWrap);
+  listCard.append(loadingRegion.announcer, loadingRegion.syncSlot, tableWrap);
 
   root.append(createCard, listCard);
 
   let payload: UsersListPayload | null = null;
   let busy = false;
+  let loadingState: LoadingState = 'idle';
   let passwordResetUser: string | null = null;
   let pendingDeleteUser: string | null = null;
 
+  const applyLoading = (next: LoadingState): void => {
+    loadingState = next;
+    const isInitial = syncLoadingShell(loadingRegion, listCard, next, payload !== null);
+    tableWrap.classList.toggle('sb-loading-dim', next === 'refreshing');
+    applyBodyInert(tableWrap, isInitial, newUserIn);
+    if (isInitial) {
+      listEl.textContent = '';
+      const skel = hEl('div', 'sb-skeleton-wrap');
+      skel.setAttribute('aria-hidden', 'true');
+      skel.append(
+        createSkeletonBlock('sb-skeleton-input'),
+        createSkeletonBlock('sb-skeleton-input'),
+        createSkeletonBlock('sb-skeleton-input')
+      );
+      listEl.appendChild(skel);
+    } else if (next === 'idle' && payload !== null) {
+      renderList();
+    }
+  };
+
   const runMutation = (
     action: (() => Promise<UsersListPayload>) | undefined,
-    successMsg: string
+    _successMsg: string
   ): void => {
     if (!action || busy) return;
     busy = true;
-    setFeedback('Aplicando cambios…', false);
     renderList();
     void action()
       .then((next) => {
@@ -218,12 +239,10 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
         payload = next;
         passwordResetUser = null;
         pendingDeleteUser = null;
-        setFeedback(successMsg, false);
         renderList();
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         busy = false;
-        setFeedback(err instanceof Error ? err.message : 'Error al actualizar usuario.', true);
         renderList();
       });
   };
@@ -480,23 +499,23 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
     };
     busy = true;
     createBtn.disabled = true;
-    setFeedback('Creando usuario…', false);
+    createBtn.textContent = 'Creando…';
     void opts
       .onCreate(body)
       .then((next) => {
         busy = false;
         createBtn.disabled = false;
+        createBtn.textContent = 'Crear usuario';
         payload = next;
         newUserIn.value = '';
         newPassIn.value = '';
         newChatIn.value = '';
-        setFeedback(`Usuario ${body.username} creado.`, false);
         renderList();
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         busy = false;
         createBtn.disabled = false;
-        setFeedback(err instanceof Error ? err.message : 'Error al crear usuario.', true);
+        createBtn.textContent = 'Crear usuario';
       });
   });
 
@@ -506,19 +525,29 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
     element: root,
     update: (next) => {
       payload = next;
-      renderList();
+      if (loadingState !== 'idle') applyLoading('idle');
+      else renderList();
+    },
+    setLoading: (state) => {
+      applyLoading(state);
     },
     setError: (msg) => {
-      setFeedback(msg, true);
+      applyLoading('idle');
+      if (msg.length > 0) opts.onNotify?.({ tone: 'error', title: msg });
+      if (payload === null && msg.length > 0 && opts.onRetry) {
+        listEl.textContent = '';
+        listEl.appendChild(createRetryCard(msg, opts.onRetry));
+      }
     },
     reset: () => {
       payload = null;
       passwordResetUser = null;
       pendingDeleteUser = null;
-      setFeedback('', false);
+      applyLoading('idle');
       renderList();
     },
     destroy: () => {
+      loadingRegion.destroy();
       for (const fn of rowCleanups.splice(0)) fn();
       for (const fn of rootCleanups.splice(0)) fn();
       root.remove();

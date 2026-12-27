@@ -30,26 +30,6 @@
   font-weight: var(--sb-font-weight-semibold);
 }
 
-.sb-users-feedback {
-  border: 1px solid var(--sb-border);
-  border-radius: var(--sb-radius-sm);
-  background: var(--sb-green-bg);
-  color: var(--sb-green-text);
-  font-size: var(--sb-font-size-sm);
-  padding-block: var(--sb-gap-sm);
-  padding-inline: var(--sb-gap-md-plus);
-}
-
-.sb-users-feedback[hidden] {
-  display: none;
-}
-
-.sb-users-feedback-error {
-  background: var(--sb-red-bg);
-  color: var(--sb-red-text);
-  border-color: var(--sb-red);
-}
-
 .sb-users-table-wrap {
   overflow-x: auto;
 }

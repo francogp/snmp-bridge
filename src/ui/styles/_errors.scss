@@ -1,0 +1,271 @@
+// Scoped styles for the admin-only `Opciones → Errores` debug log tab.
+
+.sb-errors-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-lg);
+}
+
+.sb-errors-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sb-gap-md);
+}
+
+.sb-errors-filter-select {
+  min-block-size: 34px;
+}
+
+.sb-errors-search {
+  min-block-size: 34px;
+  flex: 1 1 220px;
+}
+
+.sb-errors-count {
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sb-errors-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sb-gap-md);
+  border: 1px solid var(--sb-red);
+  border-radius: var(--sb-radius-sm);
+  background: var(--sb-red-bg);
+  color: var(--sb-red-text);
+  font-size: var(--sb-font-size-sm);
+  padding-block: var(--sb-gap-md);
+  padding-inline: var(--sb-gap-md-plus);
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.sb-errors-confirm-text {
+  flex: 1 1 220px;
+}
+
+.sb-errors-table-wrap {
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-md);
+  background: var(--sb-panel);
+  max-block-size: 340px;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-gutter: stable;
+}
+
+.sb-errors-table {
+  font-size: var(--sb-font-size-sm);
+  inline-size: 100%;
+  border-collapse: collapse;
+
+  td {
+    text-align: start;
+    border-block-end: 1px solid var(--sb-border);
+    vertical-align: middle;
+    padding-block: var(--sb-gap-sm-plus);
+    padding-inline: var(--sb-gap-md);
+  }
+
+  th {
+    position: sticky;
+    z-index: var(--sb-z-sticky);
+    background: var(--sb-panel);
+    color: var(--sb-muted);
+    font-size: var(--sb-font-size-xs);
+    font-weight: var(--sb-font-weight-semibold);
+    text-align: start;
+    border-block-end: 1px solid var(--sb-border);
+    vertical-align: middle;
+    inset-block-start: 0;
+    padding-block: var(--sb-gap-sm-plus);
+    padding-inline: var(--sb-gap-md);
+  }
+}
+
+.sb-errors-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sb-gap-xs);
+  border: 0;
+  border-radius: var(--sb-radius-sm);
+  background: transparent;
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-xs);
+  font-weight: var(--sb-font-weight-semibold);
+  cursor: pointer;
+  padding-block: var(--sb-gap-2xs);
+  padding-inline: var(--sb-gap-xs);
+  margin-inline-start: calc(var(--sb-gap-xs) * -1);
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      background: var(--sb-btn-bg);
+      color: var(--sb-text);
+    }
+  }
+
+  &:active {
+    background: var(--sb-btn-bg);
+    color: var(--sb-text);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--sb-blue);
+    outline-offset: 1px;
+  }
+}
+
+.sb-errors-sort-ico {
+  color: var(--sb-muted);
+  opacity: 0.35;
+  transition:
+    transform 0.12s ease,
+    opacity 0.12s ease;
+  flex-shrink: 0;
+}
+
+.sb-errors-table th[aria-sort='ascending'] .sb-errors-sort-ico {
+  color: var(--sb-text);
+  opacity: 1;
+  transform: Rotate(180deg);
+}
+
+.sb-errors-table th[aria-sort='descending'] .sb-errors-sort-ico {
+  color: var(--sb-text);
+  opacity: 1;
+}
+
+.sb-errors-row {
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--sb-blue);
+    outline-offset: -2px;
+  }
+
+  &[data-selected='true'] {
+    background: color-mix(in sRGB, var(--sb-blue) 18%, var(--sb-panel));
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      background: var(--sb-btn-bg);
+    }
+  }
+}
+
+.sb-errors-ts {
+  color: var(--sb-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sb-errors-scope {
+  font-weight: var(--sb-font-weight-semibold);
+  white-space: nowrap;
+}
+
+.sb-errors-msg {
+  overflow: hidden;
+  max-inline-size: 460px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-errors-empty {
+  color: var(--sb-muted);
+  text-align: center;
+  padding-block: var(--sb-gap-xl);
+}
+
+.sb-errors-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-pill);
+  font-size: var(--sb-font-size-xs);
+  padding-block: var(--sb-gap-2xs);
+  padding-inline: var(--sb-gap-sm-plus);
+  white-space: nowrap;
+}
+
+.sb-errors-src-server {
+  background: color-mix(in sRGB, var(--sb-blue) 14%, var(--sb-panel));
+  color: var(--sb-text);
+  border-color: color-mix(in sRGB, var(--sb-blue) 45%, var(--sb-border));
+}
+
+.sb-errors-src-client {
+  background: color-mix(in sRGB, var(--sb-purple) 14%, var(--sb-panel));
+  color: var(--sb-text);
+  border-color: color-mix(in sRGB, var(--sb-purple) 45%, var(--sb-border));
+}
+
+.sb-errors-lvl-error {
+  background: var(--sb-red-bg);
+  color: var(--sb-red-text);
+  border-color: color-mix(in sRGB, var(--sb-red) 55%, var(--sb-border));
+}
+
+.sb-errors-lvl-warn {
+  background: var(--sb-amber-bg);
+  color: var(--sb-amber-text);
+  border-color: color-mix(in sRGB, var(--sb-amber) 55%, var(--sb-border));
+}
+
+.sb-errors-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-md);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-md);
+  background: var(--sb-bg);
+  padding-block: var(--sb-gap-md-plus);
+  padding-inline: var(--sb-gap-lg);
+}
+
+.sb-errors-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sb-gap-md);
+}
+
+.sb-errors-detail-title {
+  color: var(--sb-text);
+  font-size: var(--sb-font-size-md);
+  font-weight: var(--sb-font-weight-semibold);
+}
+
+.sb-errors-copy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sb-gap-sm-plus);
+}
+
+.sb-errors-pre {
+  margin: 0;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+  background: var(--sb-panel);
+  color: var(--sb-text);
+  font-family: var(--sb-font-mono);
+  font-size: var(--sb-font-size-xs);
+  line-height: 1.5;
+  max-block-size: 280px;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  padding-block: var(--sb-gap-md);
+  padding-inline: var(--sb-gap-md-plus);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -38,10 +38,13 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - **Localized presentation boundary (`detailLabels.ts`)**: Keep backend, API, and SQLite domain identifiers strictly untouched (`NodeStatus`, `WifiBand`, `node.source`, `IpConflictReason`, `SettingSource`, `HubKind`, `WolUiState`, `AnchoredPortInfo['port_status']`, `Printer*`). Format all user-facing Spanish copy through `src/ui/detailLabels.ts` and expose raw technical values via native HTML `title` tooltips (`rawHint` / `buildTechnicalHint()`).
 - **Printer SNMP telemetry UI**: `resolveDeviceKind()` auto-resolves nodes with `node.printer` to `'printer'` without mutating manual `node.icon_kind`. `src/shared/nodeAlerts.ts` evaluates `thresholds.printer_supply` dynamically in runtime (descending `warn > crit`, `consumed` only, `crit` wins over `warn` on `ink:${color}` dedup, ignoring `offline`/`warmup`). `detailPanel.ts` exposes `onOpenHistory` even in `readOnly` mode to jump straight to `Histórico` with `pendingHistDeviceId` in `plugin.ts`.
 - **Printer card ink strip & Font Awesome icons**: Render `.sb-printer-ink-strip` directly above bottom IP chips (`nodeGeometry.ts` + `nodeSizeParts.ts` + `rendererCards.ts`), using colored progress bars when `level_pct !== null` and binary `OK` pills or `FA_ALERT_ICONS.hddHealth` (`fa-circle-exclamation`, never raw `!` or Unicode emojis) when empty/depleted. Track resolved per-kind `printer_supply` thresholds in `detailPanel.ts` `sectionsSig`, clear `pendingHistDeviceId` on tab switch/manual select in `plugin.ts`, and break equal-severity `ink:${color}` ties by lower `%` in `src/shared/nodeAlerts.ts`.
+- **Single-owner Toast-only notifications & FIFO bottom-left queue**: Route all transient errors, validation failures, and action confirmations exclusively through `toast.ts` (`popover="manual"`, persistent `.sb-sr-only` `aria-live` siblings, `align-items: center`, click-to-dismiss respecting text selection, pause-on-hover/focus, extended durations). Do not render inline error banners (`.sb-settings-banner`, `.sb-dp-error`, `.sb-dp-maclink-err`, `.sb-users-feedback`, `.sb-wol-alert`/`.sb-wol-status`, `.sb-tg-inline-msg`). Keep `plugin.ts` as the single emitter for server/network mutations and pass `onNotify` into `detailMacLinkEditor.ts` only for client-side validation. Use `flex-direction: column` with `region.appendChild(card)` in `_toast.scss` so newest toasts enter at the bottom and older ones shift upward (matching DOM FIFO order and `active[0]` eviction).
+- **Shared sortable headers, Hybrid Mode C loading states & `Z_LAYERS` SSoT**: Reuse `createSortableHeaders()` (`tableSort.ts`) across `Telegram` and `Opciones → Errores` (defaulting `Errores` to `Fecha` descending). Drive async tabs/panels through `asyncPanel.ts`, `loadingState.ts`, and the declarative `SettingsTabDescriptor` registry in `settingsPanel.ts`, and include `&[hidden] { display: none; }` on every toggleable `display: flex|grid` class because `topology.scss` has no global `[hidden]` reset. Keep `Z_LAYERS` (exact export name) in `src/ui/zLayers.ts` synchronized with `--z-*` tokens in `topology.scss` and referenced from `.auditor/audit.config.ts`.
 
 ## Key Files
 
 - [alertsPanel.ts](alertsPanel.ts) — Collapsible right-hand active alerts sidebar with persisted severity and category filters.
+- [asyncPanel.ts](asyncPanel.ts) — Generic inheritable async panel controller (`fetchSeq`, query-aware `inFlight` dedup, caching, `setData`, `HttpError` 401 handling, and Hybrid Mode C transitions).
 - [detailFieldExtra.ts](detailFieldExtra.ts) — Supplemental hub, virtualization, disk, metric, and timestamp field builders for node details.
 - [detailFields.ts](detailFields.ts) — Pure node detail field builders for tooltips and the detail drawer.
 - [detailHypervisorEditor.ts](detailHypervisorEditor.ts) — Inline hypervisor host and VM notes editor section for the detail panel.
@@ -51,6 +54,8 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [detailTables.ts](detailTables.ts) — Detail panel table section builders for drives, cameras, ports, interfaces, and storage.
 - [detailTelegramEditor.ts](detailTelegramEditor.ts) — Collapsible per-node Telegram opt-in alert editor mounted inside the detail panel.
 - [deviceIcons.ts](deviceIcons.ts) — Font Awesome Free Solid v6 inline SVG catalog, XSS-safe DOM builder, WCAG contrast helper, and `resolveDeviceKind()` heuristics.
+- [errorsApi.ts](errorsApi.ts) — Pure HTTP client helpers for `/topology/errors` and `/topology/admin/errors`.
+- [errorsSettingsTab.ts](errorsSettingsTab.ts) — Admin-only `Opciones → Errores` debug log tab with filters, detail preview, inline clear confirmation, and LAN/iOS-safe copy buttons.
 - [gauges.ts](gauges.ts) — Signal bar, utilization, and temperature gauge SVG builders.
 - [helpTooltip.ts](helpTooltip.ts) — Generic modern accessible tooltip/toggletip (`popover="hint"`, `interestfor`, Anchor Positioning fallback).
 - [historyView.ts](historyView.ts) — Historical metrics chart and table view renderer.
@@ -61,6 +66,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [layoutPortKey.ts](layoutPortKey.ts) — Port family and Wi-Fi band sort key parsing for deterministic topology ordering.
 - [layoutSort.ts](layoutSort.ts) — Deterministic sibling ordering by physical port (`Ether < SFP / SFP+ / SFP28 < QSFP < wlan/band`), then immutable `mac` → numeric `ip` → `id`.
 - [legendPanel.ts](legendPanel.ts) — Collapsible top-left color legend panel defaulting collapsed on mobile/coarse viewports.
+- [loadingState.ts](loadingState.ts) — Accessible loading-state primitives (Hybrid Mode C: skeleton builders, native indeterminate `<progress>`, persistent `\u00A0` `role="status"` announcer, `inert` focus rescue, and retry card).
 - [localPrefs.ts](localPrefs.ts) — Per-browser `localStorage` preferences (`expand_all_hosts`, `show_status_ear`, capped `expanded_parents`, `history_hours`) preserved across logout/`401`.
 - [loginView.ts](loginView.ts) — Option B NOC Split Telemetry login view (pure DOM, Trusted Types safe, collapsible to single column on mobile/embed).
 - [metricThresholds.ts](metricThresholds.ts) — Shared metric thresholds and severity color helpers.
@@ -69,6 +75,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [nodeSizeParts.ts](nodeSizeParts.ts) — Internal base width, vendor/VM line, and queue sizing helpers for `nodeGeometry`.
 - [nodeIpChips.ts](nodeIpChips.ts) — Bottom IP chip layout calculations shared between `nodeGeometry` and `rendererCards`.
 - [wolModal.ts](wolModal.ts) — Native `<dialog>` Wake-on-LAN confirmation modal backed by `@francogp/auditor/modals`.
+- [zLayers.ts](zLayers.ts) — Canonical `Z_LAYERS` scale built with `resolveModalZLayers()` from `@francogp/auditor/modals` (`STICKY`, `LEGEND`, `ALERTS`, `DETAIL`, `MODAL`, `TOOLTIP`, `TOAST`).
 - [nodeSearch.ts](nodeSearch.ts) — Pure topology node search matching and zoom-preserving camera centering helpers.
 - [nodeTitle.ts](nodeTitle.ts) — Node title resolution and line-wrapping helpers for SVG topology cards.
 - [plugin.ts](plugin.ts) — Embeddable plugin entrypoint exported via `snmp-bridge/plugin`.
@@ -83,8 +90,10 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [settingsPanel.ts](settingsPanel.ts) — Persistent gear-tab settings panel for global thresholds, sparse per-`DeviceKind` overrides, and Phase 1 safe `.env` runtime options with hot-reload.
 - [svgCamera.ts](svgCamera.ts) — Unified Pointer Events camera controller for SVG pan, pinch-to-zoom, wheel zoom, and double-tap.
 - [svgDom.ts](svgDom.ts) — Shared SVG and HTML DOM element creation helpers.
+- [tableSort.ts](tableSort.ts) — Shared accessible sortable table header helper (`aria-sort` + rotating caret icon).
 - [telegramApi.ts](telegramApi.ts) — Pure HTTP client helpers for `/topology/me/telegram*` endpoints and exported `readErrorDetail()`.
 - [telegramSettingsTab.ts](telegramSettingsTab.ts) — Settings sub-tab for per-user Telegram account configuration (read-only Chat ID for `viewer`) and bulk device alert editing.
+- [toast.ts](toast.ts) — Global accessible bottom-left toast host using Top Layer `popover="manual"`, persistent `aria-live` siblings, pause-on-hover/focus, and FIFO max `4`.
 - [usersApi.ts](usersApi.ts) — Pure HTTP client helpers for `/topology/admin/users` CRUD endpoints.
 - [usersSettingsTab.ts](usersSettingsTab.ts) — Admin-only settings sub-tab for managing SQLite users, roles, inline password resets, and per-user `viewer` Telegram Chat ID whitelist.
 

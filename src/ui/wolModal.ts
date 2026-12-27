@@ -12,6 +12,7 @@ import type { TopologyNode, WolResult } from '../shared/types.ts';
 import { formatPortStatus } from './detailLabels.ts';
 import { createFaIconSvg, FA_ALERT_ICONS } from './deviceIcons.ts';
 import { hEl } from './svgDom.ts';
+import { Z_LAYERS } from './zLayers.ts';
 
 export class WolHttpError extends Error {
   public readonly status: number;
@@ -32,16 +33,9 @@ export interface WolConfirmModalOptions {
 const MODAL_ICON_SIZE = 16;
 const WARN_ICON_SIZE = 14;
 const TITLE_ID = 'sb-wol-dialog-title';
-const STATUS_EMPTY_TEXT = '';
-const HTTP_BAD_REQUEST = 400;
-const HTTP_FORBIDDEN = 403;
-const HTTP_NOT_FOUND = 404;
-const HTTP_CONFLICT = 409;
-const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
-const HTTP_TOO_MANY_REQUESTS = 429;
-const HTTP_BAD_GATEWAY = 502;
 
 const wolModalStack = createModalStack<'WolConfirm'>({
+  zLayers: Z_LAYERS,
   defaultSingletonPolicy: 'ignore-new',
   animatedClose: false
 });
@@ -56,31 +50,6 @@ function nextDialogTitleId(): string {
 function isReducedMotionPreferred(): boolean {
   if (typeof globalThis.matchMedia !== 'function') return false;
   return globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
-function resolveWolErrorMessage(err: unknown): string {
-  if (err instanceof WolHttpError) {
-    switch (err.status) {
-      case HTTP_BAD_REQUEST:
-        return 'La MAC del equipo no es válida para Wake-on-LAN.';
-      case HTTP_FORBIDDEN:
-        return 'Wake-on-LAN no está habilitado o fue rechazado por seguridad.';
-      case HTTP_NOT_FOUND:
-        return 'El equipo ya no existe en la topología.';
-      case HTTP_CONFLICT:
-        return 'El equipo ya está encendido y conectado.';
-      case HTTP_UNSUPPORTED_MEDIA_TYPE:
-        return 'Formato de solicitud inválido (se requiere JSON).';
-      case HTTP_TOO_MANY_REQUESTS:
-        return err.message || 'Esperá unos segundos antes de reenviar el Magic Packet.';
-      case HTTP_BAD_GATEWAY:
-        return 'Error del servidor al emitir el paquete UDP Wake-on-LAN.';
-      default:
-        return err.message || `Error HTTP ${String(err.status)} al enviar Wake-on-LAN.`;
-    }
-  }
-  if (err instanceof Error && err.message) return err.message;
-  return 'Error de red al enviar el Magic Packet.';
 }
 
 function appendKvRow(list: HTMLElement, label: string, value: string, mono = false): void {
@@ -169,14 +138,6 @@ export function openWolConfirmModal(opts: WolConfirmModalOptions): Promise<boole
     body.appendChild(warn);
   }
 
-  const statusEl = hEl('p', 'sb-wol-status', STATUS_EMPTY_TEXT);
-  statusEl.setAttribute('role', 'status');
-  statusEl.setAttribute('aria-live', 'polite');
-
-  const alertEl = hEl('p', 'sb-wol-alert', STATUS_EMPTY_TEXT);
-  alertEl.setAttribute('role', 'alert');
-  alertEl.style.visibility = 'hidden';
-
   const footer = hEl('div', 'sb-wol-actions');
   const cancelBtn = hEl('button', 'sb-btn sb-wol-btn sb-wol-btn-cancel', 'Cancelar');
   cancelBtn.id = 'sb-wol-cancel';
@@ -187,7 +148,7 @@ export function openWolConfirmModal(opts: WolConfirmModalOptions): Promise<boole
   confirmBtn.type = 'button';
   footer.append(cancelBtn, confirmBtn);
 
-  dialog.append(header, body, statusEl, alertEl, footer);
+  dialog.append(header, body, footer);
   opts.root.appendChild(dialog);
 
   let sending = false;
@@ -211,13 +172,6 @@ export function openWolConfirmModal(opts: WolConfirmModalOptions): Promise<boole
     cancelBtn.disabled = busy;
     confirmBtn.disabled = busy;
     confirmBtn.textContent = busy ? 'Enviando…' : 'Enviar Magic Packet';
-    if (busy) {
-      alertEl.textContent = '';
-      alertEl.style.visibility = 'hidden';
-      statusEl.textContent = 'Enviando paquete Magic Packet…';
-    } else if (!confirmed) {
-      statusEl.textContent = '';
-    }
   };
 
   const onCancel = (ev: Event): void => {
@@ -244,21 +198,15 @@ export function openWolConfirmModal(opts: WolConfirmModalOptions): Promise<boole
     void opts
       .onConfirm(opts.node.id)
       .then((res) => {
-        if (res.ok) {
+        setSendingState(false);
+        if (res.ok && dialog.open) {
           confirmed = true;
-          statusEl.textContent = `Paquete enviado a ${res.broadcast_addr}.`;
-          setSendingState(false);
-          if (dialog.open) dialog.close('confirm');
-          return;
+          dialog.close('confirm');
         }
-        setSendingState(false);
-        alertEl.textContent = 'El servidor no confirmó el envío del paquete.';
-        alertEl.style.visibility = 'visible';
       })
-      .catch((err: unknown) => {
+      .catch(() => {
+        // Error Toast is emitted by plugin.ts (sendWolRequest).
         setSendingState(false);
-        alertEl.textContent = resolveWolErrorMessage(err);
-        alertEl.style.visibility = 'visible';
       });
   };
 

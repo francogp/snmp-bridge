@@ -70,6 +70,8 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [legendPanel.ts](legendPanel.ts) — Collapsible top-left color legend panel defaulting collapsed on mobile/coarse viewports.
 - [loadingState.ts](loadingState.ts) — Accessible loading-state primitives (Hybrid Mode C: skeleton builders, native indeterminate `<progress>`, persistent `\u00A0` `role="status"` announcer, `inert` focus rescue, and retry card).
 - [localPrefs.ts](localPrefs.ts) — Per-browser `localStorage` preferences (`expand_all_hosts`, `show_status_ear`, capped `expanded_parents`, `history_hours`) preserved across logout/`401`.
+- [logApiHelpers.ts](logApiHelpers.ts) — Shared HTTP fetch helpers for admin diagnostic log tabs (`errorsApi.ts`, `topologyMovesApi.ts`).
+- [logSettingsTabHelpers.ts](logSettingsTabHelpers.ts) — Shared toolbar, inline clear confirmation, loading shell, and debounced search helpers for admin diagnostic log tabs.
 - [loginView.ts](loginView.ts) — Option B NOC Split Telemetry login view (pure DOM, Trusted Types safe, collapsible to single column on mobile/embed).
 - [metricThresholds.ts](metricThresholds.ts) — Shared metric thresholds and severity color helpers.
 - [nodeColors.ts](nodeColors.ts) — Semantic border and accent color mapping for topology node cards.
@@ -96,6 +98,8 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [telegramApi.ts](telegramApi.ts) — Pure HTTP client helpers for `/topology/me/telegram*` endpoints and exported `readErrorDetail()`.
 - [telegramSettingsTab.ts](telegramSettingsTab.ts) — Settings sub-tab for per-user Telegram account configuration (read-only Chat ID for `viewer`) and bulk device alert editing.
 - [toast.ts](toast.ts) — Global accessible bottom-left toast host using Top Layer `popover="manual"`, persistent `aria-live` siblings, pause-on-hover/focus, and FIFO max `4`.
+- [topologyMovesApi.ts](topologyMovesApi.ts) — Pure HTTP client helpers for `/topology/admin/topology-moves`.
+- [topologyMovesSettingsTab.ts](topologyMovesSettingsTab.ts) — Admin-only `Opciones → Cambios` diagnostic log tab reusing `sb-errors-*` styling, loading shells, and sortable headers.
 - [usersApi.ts](usersApi.ts) — Pure HTTP client helpers for `/topology/admin/users` CRUD endpoints.
 - [usersSettingsTab.ts](usersSettingsTab.ts) — Admin-only settings sub-tab for managing SQLite users, roles, inline password resets, and per-user `viewer` Telegram Chat ID whitelist.
 

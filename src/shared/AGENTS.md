@@ -35,6 +35,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [telegram.ts](telegram.ts) — Shared Telegram DTOs, validation bounds, `normalizeTelegramChatId()`, role-clamped cooldown helper, and `isTelegramMePayload()` guard (`can_edit_chat_id`, `protect_content`).
 - [users.ts](users.ts) — Shared managed-user DTOs (`ManagedUserSummary`, `UsersListPayload`, create/update/delete bodies), username regex, and runtime guards.
 - [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults (including descending `wifi_rssi` and `printer_supply`), `evalFanStatus()`, per-`DeviceKind` resolution, and fail-loud validation.
+- [topologyMoveLog.ts](topologyMoveLog.ts) — Shared topology-move diagnostic log DTOs, outcome union (`alert` | `batch` | `grace` | `frozen`), and quota constants (`TOPOLOGY_MOVE_LOG_MAX_ROWS = 1_000`).
 - [types.ts](types.ts) — Canonical topology, device, printer (`PrinterTelemetry`, `isPrinterHrStatus`, `isReceptacleFull`, `resolvePrinterTotalPages`, `PRINTER_PRIMARY_INK_COLORS`), alert, history (`hours`, `bucket_seconds`), and API payload TypeScript interfaces (`TopologyPrefs` removed in favor of browser `localStorage`).
 - [vmVendor.ts](vmVendor.ts) — Closed `VmNicVendor` detection and display labels shared by server and UI.
 - [wol.ts](wol.ts) — Pure Wake-on-LAN magic packet builder, IPv4 broadcast calculator, standby port predicate, and online guard.

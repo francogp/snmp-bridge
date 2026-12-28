@@ -94,8 +94,8 @@ describe('SQLite schema v10 -> v11 migration & default-ON printer overrides', ()
     const migrated = openTrackedDb(dbPath);
     const mConn = migrated.getConnection();
 
-    expect(SCHEMA_VERSION).toBe(12);
-    expect(migrated.getMeta('schema_version')).toBe('12');
+    expect(SCHEMA_VERSION).toBe(13);
+    expect(migrated.getMeta('schema_version')).toBe('13');
 
     const settingRow = mConn
       .prepare('SELECT notify_ip_conflict FROM user_telegram_settings WHERE username_lower = ?')
@@ -194,7 +194,7 @@ describe('SQLite schema v10 -> v11 migration & default-ON printer overrides', ()
     db.close();
 
     const upgraded = openTrackedDb(dbPath);
-    expect(upgraded.getMeta('schema_version')).toBe('12');
+    expect(upgraded.getMeta('schema_version')).toBe('13');
     const cols = upgraded
       .getConnection()
       .prepare('PRAGMA table_info(user_telegram_settings)')

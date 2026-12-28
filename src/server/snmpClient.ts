@@ -12,7 +12,7 @@ import { isEligiblePhysicalMac, sanitizeSerialNumber } from '../shared/deviceIde
 import { normalizeMac } from '../shared/mac.ts';
 import type { HddDisk, PrinterTelemetry, StorageVolume } from '../shared/types.ts';
 import { snmpPortFor, type Settings } from './config.ts';
-import { normalizeEngineId } from './deviceIdentity.ts';
+import { normalizeEngineId } from './deviceEngineId.ts';
 import type { PrinterSnmpCredential } from './printerConfig.ts';
 import {
   buildBrotherMetrics,

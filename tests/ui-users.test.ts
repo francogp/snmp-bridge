@@ -62,9 +62,9 @@ describe('UI Opciones -> Usuarios tab & WCAG 2.2 tablist', () => {
     expect(onUsersOpen).toHaveBeenCalledTimes(1);
 
     // End moves to errors (last admin tab); Home moves back to general
-    const errorsTab = panel.element.querySelector<HTMLButtonElement>('#sb-settings-subtab-errors');
+    const movesTab = panel.element.querySelector<HTMLButtonElement>('#sb-settings-subtab-moves');
     tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
-    expect(errorsTab?.getAttribute('aria-selected')).toBe('true');
+    expect(movesTab?.getAttribute('aria-selected')).toBe('true');
     tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     expect(generalTab.getAttribute('aria-selected')).toBe('true');
 

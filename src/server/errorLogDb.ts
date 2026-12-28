@@ -7,7 +7,6 @@ import type { Database } from 'node:sqlite';
 
 import {
   ERROR_LOG_DEFAULT_LIMIT,
-  ERROR_LOG_LIMIT,
   ERROR_LOG_MAX_CLIENT,
   ERROR_LOG_MAX_SERVER,
   type ErrorLogEntry,
@@ -21,7 +20,20 @@ import {
   normalizeErrorStack,
   sanitizeErrorContext
 } from '../shared/errorLog.ts';
+import { clampLogLimit, escapeLikePattern } from './logDbHelpers.ts';
 import { runInImmediateTx } from './usersDb.ts';
+
+let configuredMaxServer = ERROR_LOG_MAX_SERVER;
+let configuredMaxClient = ERROR_LOG_MAX_CLIENT;
+
+export function setErrorLogQuotas(maxServer: number, maxClient: number): void {
+  configuredMaxServer = Math.max(1, Math.trunc(maxServer));
+  configuredMaxClient = Math.max(1, Math.trunc(maxClient));
+}
+
+function getErrorLogMaxTotal(): number {
+  return configuredMaxServer + configuredMaxClient;
+}
 
 export const ERROR_LOGS_DROP_TABLES_SQL = `
 DROP TABLE IF EXISTS error_logs;
@@ -58,10 +70,6 @@ export interface QueryErrorLogsFilter {
   readonly limit?: number;
 }
 
-function escapeLikePattern(raw: string): string {
-  return raw.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
-}
-
 function mapErrorLogRow(row: Record<string, unknown>): ErrorLogEntry {
   if (typeof row.id !== 'number' || typeof row.ts !== 'number') {
     throw new Error('Corrupt error_logs row: invalid numeric id or ts');
@@ -90,7 +98,7 @@ export function insertErrorLog(conn: Database, entry: InsertErrorLogInput): numb
   const message = normalizeErrorMessage(entry.message);
   const stack = normalizeErrorStack(entry.stack);
   const context = sanitizeErrorContext(entry.context);
-  const quota = entry.source === 'server' ? ERROR_LOG_MAX_SERVER : ERROR_LOG_MAX_CLIENT;
+  const quota = entry.source === 'server' ? configuredMaxServer : configuredMaxClient;
 
   return runInImmediateTx(conn, () => {
     const info = conn
@@ -117,10 +125,7 @@ export function queryErrorLogs(
   conn: Database,
   filter: QueryErrorLogsFilter = {}
 ): ErrorLogListPayload {
-  const rawLimit = filter.limit ?? ERROR_LOG_DEFAULT_LIMIT;
-  const limit = Number.isFinite(rawLimit)
-    ? Math.max(1, Math.min(ERROR_LOG_LIMIT, Math.trunc(rawLimit)))
-    : ERROR_LOG_DEFAULT_LIMIT;
+  const limit = clampLogLimit(filter.limit, ERROR_LOG_DEFAULT_LIMIT, getErrorLogMaxTotal());
 
   const where: string[] = [];
   const params: Array<string | number> = [];

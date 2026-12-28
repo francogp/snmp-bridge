@@ -14,14 +14,8 @@ import {
 } from '../shared/errorLog.ts';
 import { createFaIconSvg, FA_UI_ICONS } from './deviceIcons.ts';
 import type { ErrorLogsQuery } from './errorsApi.ts';
-import {
-  applyBodyInert,
-  createLoadingRegion,
-  createRetryCard,
-  createSkeletonTableRows,
-  type LoadingState,
-  syncLoadingShell
-} from './loadingState.ts';
+import type { LoadingState } from './loadingState.ts';
+import { createLogFilterSelect, createLogTabShell } from './logSettingsTabHelpers.ts';
 import { createDomEventBinder, hEl } from './svgDom.ts';
 import { createSortableHeaders, type TableSortDir } from './tableSort.ts';
 import type { ToastOptions } from './toast.ts';
@@ -41,8 +35,6 @@ export interface ErrorsSettingsTabHandle {
   readonly reset: () => void;
   readonly destroy: () => void;
 }
-
-const SEARCH_DEBOUNCE_MS = 200;
 
 const BTN_ICON_SIZE = 13;
 const SORT_ICON_SIZE = 10;
@@ -124,87 +116,65 @@ function selectElementText(el: HTMLElement): void {
 }
 
 export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsSettingsTabHandle {
-  const root = hEl('div', 'sb-errors-tab');
   const cleanups: Array<() => void> = [];
   const rowCleanups: Array<() => void> = [];
   const bind = createDomEventBinder(cleanups);
 
-  const toolbar = hEl('div', 'sb-errors-toolbar');
-
-  const sourceSelect = globalThis.document.createElement('select');
-  sourceSelect.className = 'sb-select sb-errors-filter-select';
-  sourceSelect.name = 'sb-errors-source';
-  sourceSelect.setAttribute('aria-label', 'Filtrar por fuente');
-  for (const [val, label] of [
+  const sourceSelect = createLogFilterSelect('sb-errors-source', 'Filtrar por fuente', [
     ['', 'Todas las fuentes'],
     ['server', 'Servidor'],
     ['client', 'Cliente']
-  ] as const) {
-    const o = hEl('option', '', label);
-    o.value = val;
-    sourceSelect.appendChild(o);
-  }
-
-  const levelSelect = globalThis.document.createElement('select');
-  levelSelect.className = 'sb-select sb-errors-filter-select';
-  levelSelect.name = 'sb-errors-level';
-  levelSelect.setAttribute('aria-label', 'Filtrar por nivel');
-  for (const [val, label] of [
+  ]);
+  const levelSelect = createLogFilterSelect('sb-errors-level', 'Filtrar por nivel', [
     ['', 'Todos los niveles'],
     ['error', 'Error'],
     ['warn', 'Advertencia']
-  ] as const) {
-    const o = hEl('option', '', label);
-    o.value = val;
-    levelSelect.appendChild(o);
-  }
+  ]);
 
-  const searchInput = globalThis.document.createElement('input');
-  searchInput.type = 'search';
-  searchInput.name = 'sb-errors-search';
-  searchInput.className = 'sb-input sb-errors-search';
-  searchInput.placeholder = 'Buscar módulo, mensaje o stack…';
-  searchInput.setAttribute('aria-label', 'Buscar errores');
+  let payload: ErrorLogListPayload | null = null;
+  let selectedId: number | null = null;
+  let loadingState: LoadingState = 'idle';
 
-  const countLabel = hEl('span', 'sb-errors-count', `0 / ${String(ERROR_LOG_LIMIT)}`);
+  const getQuery = (): ErrorLogsQuery => {
+    const rawSource = sourceSelect.value;
+    const rawLevel = levelSelect.value;
+    const q = shell.searchInput.value.trim();
+    return {
+      ...(isErrorLogSource(rawSource) ? { source: rawSource } : {}),
+      ...(isErrorLogLevel(rawLevel) ? { level: rawLevel } : {}),
+      ...(q.length > 0 ? { q } : {})
+    };
+  };
 
-  const refreshBtn = hEl('button', 'sb-btn sb-btn-sm');
-  refreshBtn.type = 'button';
-  refreshBtn.append(
-    createFaIconSvg(FA_UI_ICONS.refresh, { size: BTN_ICON_SIZE }),
-    globalThis.document.createTextNode('Refrescar')
+  const shell = createLogTabShell({
+    searchName: 'sb-errors-search',
+    searchPlaceholder: 'Buscar módulo, mensaje o stack…',
+    searchAriaLabel: 'Buscar errores',
+    initialCountText: `0 / ${String(ERROR_LOG_LIMIT)}`,
+    clearLabel: 'Limpiar registro',
+    confirmAriaLabel: 'Confirmar limpieza del registro de errores',
+    confirmText: '¿Eliminar todos los errores guardados en la base de datos?',
+    loadingLabel: 'Cargando registro de errores…',
+    columnCount: 5,
+    bind,
+    onRefresh: () => opts.onRefresh?.(getQuery()),
+    onClear: opts.onClear,
+    onNotify: opts.onNotify,
+    onRetry: opts.onRetry,
+    onAfterClear: () => renderTable()
+  });
+
+  shell.toolbar.append(
+    sourceSelect,
+    levelSelect,
+    shell.searchInput,
+    shell.countLabel,
+    shell.refreshBtn,
+    shell.clearBtn
   );
 
-  const clearBtn = hEl('button', 'sb-btn sb-btn-sm sb-btn-danger');
-  clearBtn.type = 'button';
-  clearBtn.append(
-    createFaIconSvg(FA_UI_ICONS.trash, { size: BTN_ICON_SIZE }),
-    globalThis.document.createTextNode('Limpiar registro')
-  );
-
-  toolbar.append(sourceSelect, levelSelect, searchInput, countLabel, refreshBtn, clearBtn);
-
-  const confirmBar = hEl('div', 'sb-errors-confirm');
-  confirmBar.setAttribute('role', 'alertdialog');
-  confirmBar.setAttribute('aria-label', 'Confirmar limpieza del registro de errores');
-  confirmBar.hidden = true;
-  const confirmText = hEl(
-    'span',
-    'sb-errors-confirm-text',
-    '¿Eliminar todos los errores guardados en la base de datos?'
-  );
-  const confirmYesBtn = hEl('button', 'sb-btn sb-btn-sm sb-btn-danger', 'Sí, limpiar');
-  confirmYesBtn.type = 'button';
-  const confirmNoBtn = hEl('button', 'sb-btn sb-btn-sm', 'Cancelar');
-  confirmNoBtn.type = 'button';
-  confirmBar.append(confirmText, confirmYesBtn, confirmNoBtn);
-
-  const tableWrap = hEl('div', 'sb-errors-table-wrap');
-  const table = hEl('table', 'sb-errors-table');
-  const thead = hEl('thead');
-  const headRow = hEl('tr');
   const sortState = createSortableHeaders<ErrorSortKey>({
-    headRow,
+    headRow: shell.headRow,
     columns: ERROR_SORT_COLUMNS,
     bind,
     buttonClass: 'sb-errors-sort-btn',
@@ -217,10 +187,6 @@ export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsS
       renderTable();
     }
   });
-  thead.appendChild(headRow);
-  const tbody = hEl('tbody');
-  table.append(thead, tbody);
-  tableWrap.appendChild(table);
 
   const detailCard = hEl('section', 'sb-errors-detail');
   detailCard.setAttribute('aria-label', 'Detalle del error seleccionado');
@@ -252,52 +218,21 @@ export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsS
   detailPre.hidden = true;
   detailCard.append(detailHead, detailPre);
 
-  const loadingRegion = createLoadingRegion({ label: 'Cargando registro de errores…' });
-  root.append(
-    loadingRegion.announcer,
-    loadingRegion.syncSlot,
-    toolbar,
-    confirmBar,
-    tableWrap,
+  shell.root.append(
+    shell.loadingRegion.announcer,
+    shell.loadingRegion.syncSlot,
+    shell.toolbar,
+    shell.confirmBar,
+    shell.tableWrap,
     detailCard
   );
 
-  let payload: ErrorLogListPayload | null = null;
-  let selectedId: number | null = null;
-  let clearing = false;
-  let loadingState: LoadingState = 'idle';
-  let searchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
-
-  const clearSearchTimer = (): void => {
-    if (searchTimer !== null) {
-      globalThis.clearTimeout(searchTimer);
-      searchTimer = null;
-    }
-  };
-
   const applyLoading = (next: LoadingState): void => {
     loadingState = next;
-    const isInitial = syncLoadingShell(loadingRegion, root, next, payload !== null);
-    tableWrap.classList.toggle('sb-loading-dim', next === 'refreshing');
-    applyBodyInert(tbody, isInitial, searchInput);
-    if (isInitial) {
+    if (next !== 'idle' && payload === null) {
       for (const fn of rowCleanups.splice(0)) fn();
-      tbody.textContent = '';
-      tbody.appendChild(createSkeletonTableRows(5, 5));
     }
-    refreshBtn.disabled = next !== 'idle';
-    clearBtn.disabled = clearing || next !== 'idle' || (payload?.total ?? 0) === 0 || !opts.onClear;
-  };
-
-  const getQuery = (): ErrorLogsQuery => {
-    const rawSource = sourceSelect.value;
-    const rawLevel = levelSelect.value;
-    const q = searchInput.value.trim();
-    return {
-      ...(isErrorLogSource(rawSource) ? { source: rawSource } : {}),
-      ...(isErrorLogLevel(rawLevel) ? { level: rawLevel } : {}),
-      ...(q.length > 0 ? { q } : {})
-    };
+    shell.applyLoading(next, payload !== null, payload?.total ?? 0);
   };
 
   const getSelectedEntry = (): ErrorLogEntry | null => {
@@ -322,21 +257,17 @@ export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsS
 
   const renderTable = (): void => {
     for (const fn of rowCleanups.splice(0)) fn();
-    tbody.textContent = '';
+    shell.tbody.textContent = '';
     const activeKey = sortState.getKey() ?? 'ts';
     const errors = [...(payload?.errors ?? [])].sort((a, b) =>
       compareErrorEntries(a, b, activeKey, sortState.getDir())
     );
     const counts = payload?.counts ?? { server: 0, client: 0 };
-    countLabel.textContent = `${String(payload?.total ?? 0)} / ${String(ERROR_LOG_LIMIT)} · ${String(counts.server)} servidor · ${String(counts.client)} cliente`;
-    clearBtn.disabled = clearing || (payload?.total ?? 0) === 0 || !opts.onClear;
+    shell.countLabel.textContent = `${String(payload?.total ?? 0)} / ${String(ERROR_LOG_LIMIT)} · ${String(counts.server)} servidor · ${String(counts.client)} cliente`;
+    shell.syncClearDisabled(payload?.total ?? 0);
 
     if (errors.length === 0) {
-      const tr = hEl('tr');
-      const td = hEl('td', 'sb-errors-empty', payload ? 'Sin errores registrados.' : 'Cargando…');
-      td.colSpan = 5;
-      tr.appendChild(td);
-      tbody.appendChild(tr);
+      shell.showEmptyRow(payload ? 'Sin errores registrados.' : 'Cargando…');
       selectedId = null;
       renderDetail();
       return;
@@ -362,7 +293,7 @@ export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsS
       const selectRow = (): void => {
         selectedId = entry.id;
         for (const r of Array.from(
-          tbody.querySelectorAll<HTMLTableRowElement>('tr.sb-errors-row')
+          shell.tbody.querySelectorAll<HTMLTableRowElement>('tr.sb-errors-row')
         )) {
           const isSel = r === tr;
           r.dataset.selected = isSel ? 'true' : 'false';
@@ -383,7 +314,7 @@ export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsS
         },
         rowCleanups
       );
-      tbody.appendChild(tr);
+      shell.tbody.appendChild(tr);
     }
     renderDetail();
   };
@@ -418,34 +349,6 @@ export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsS
 
   bind(sourceSelect, 'change', () => opts.onRefresh?.(getQuery()));
   bind(levelSelect, 'change', () => opts.onRefresh?.(getQuery()));
-  bind(searchInput, 'input', () => {
-    clearSearchTimer();
-    searchTimer = globalThis.setTimeout(() => {
-      searchTimer = null;
-      opts.onRefresh?.(getQuery());
-    }, SEARCH_DEBOUNCE_MS);
-  });
-  bind(refreshBtn, 'click', () => opts.onRefresh?.(getQuery()));
-
-  bind(clearBtn, 'click', () => {
-    if (clearing || !opts.onClear) return;
-    confirmBar.hidden = false;
-  });
-  bind(confirmNoBtn, 'click', () => {
-    confirmBar.hidden = true;
-  });
-  bind(confirmYesBtn, 'click', () => {
-    if (clearing || !opts.onClear) return;
-    clearing = true;
-    confirmBar.hidden = true;
-    confirmYesBtn.disabled = true;
-    clearBtn.disabled = true;
-    void opts.onClear().finally(() => {
-      clearing = false;
-      confirmYesBtn.disabled = false;
-      renderTable();
-    });
-  });
 
   bind(copyMdBtn, 'click', () => {
     const entry = getSelectedEntry();
@@ -461,7 +364,7 @@ export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsS
   renderTable();
 
   return {
-    element: root,
+    element: shell.root,
     update: (next) => {
       payload = next;
       if (loadingState !== 'idle') applyLoading('idle');
@@ -472,32 +375,25 @@ export function createErrorsSettingsTab(opts: ErrorsSettingsTabOptions): ErrorsS
     },
     setError: (message) => {
       applyLoading('idle');
-      if (message.length > 0) opts.onNotify?.({ tone: 'error', title: message });
       if (payload === null && message.length > 0 && opts.onRetry) {
         for (const fn of rowCleanups.splice(0)) fn();
-        tbody.textContent = '';
-        const tr = hEl('tr');
-        const td = hEl('td');
-        td.colSpan = 5;
-        td.appendChild(createRetryCard(message, opts.onRetry));
-        tr.appendChild(td);
-        tbody.appendChild(tr);
       }
+      shell.showRetryRow(message, payload !== null);
     },
     reset: () => {
-      clearSearchTimer();
+      shell.clearSearchTimer();
       payload = null;
       selectedId = null;
-      confirmBar.hidden = true;
+      shell.resetConfirm();
       applyLoading('idle');
       renderTable();
     },
     destroy: () => {
-      clearSearchTimer();
-      loadingRegion.destroy();
+      shell.clearSearchTimer();
+      shell.loadingRegion.destroy();
       for (const fn of rowCleanups.splice(0)) fn();
       for (const fn of cleanups.splice(0)) fn();
-      root.remove();
+      shell.root.remove();
     }
   };
 }

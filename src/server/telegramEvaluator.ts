@@ -44,6 +44,7 @@ import {
   type TelegramDeliveryStatus,
   upsertTelegramDeliveryStates
 } from './telegramDb.ts';
+import type { InsertTopologyMoveLogInput } from './topologyMoveLogDb.ts';
 
 export interface CollectorHealthSnapshot {
   readonly wifiStale: boolean;
@@ -111,6 +112,11 @@ function normalizeTopologyPortKey(rawLabel: string): string {
   return shortPortLabel(base).toLowerCase().replace(WHITESPACE_RE, '');
 }
 
+function resolveMoveNodeName(nodesById: ReadonlyMap<string, TopologyNode>, nodeId: string): string {
+  const name = nodesById.get(nodeId)?.name.trim();
+  return name && name.length > 0 ? name : '[sin nombre]';
+}
+
 function buildTopologyMoveBatchReason(moves: readonly { readonly name: string }[]): string {
   const sample = moves
     .slice(0, TOPOLOGY_MOVE_BATCH_SAMPLE_LIMIT)
@@ -128,6 +134,13 @@ interface PersistentTransitionFlags {
   readonly allowRecovery: boolean;
 }
 
+interface ConfirmedTopologyMove {
+  readonly from: string;
+  readonly to: string;
+  readonly fromParentId: string | null;
+  readonly toParentId: string;
+}
+
 interface EvaluateContext {
   readonly nodes: readonly TopologyNode[];
   readonly nodesById: ReadonlyMap<string, TopologyNode>;
@@ -137,7 +150,7 @@ interface EvaluateContext {
   readonly suppressedOffline: ReadonlySet<string>;
   readonly alertsByNode: ReadonlyMap<string, ReadonlyMap<string, NodeAlert>>;
   readonly prevConnectivity: ReadonlyMap<string, ConnectivityTrack>;
-  readonly confirmedMoves: ReadonlyMap<string, { from: string; to: string }>;
+  readonly confirmedMoves: ReadonlyMap<string, ConfirmedTopologyMove>;
   readonly health: CollectorHealthSnapshot;
   readonly nowTs: number;
   readonly isBaseline: boolean;
@@ -165,6 +178,7 @@ export interface TelegramEvaluatorOptions {
     alertKey: string,
     deliverySeq: number
   ) => boolean;
+  readonly onTopologyMoveLog?: (entry: InsertTopologyMoveLogInput) => void;
 }
 
 function dKey(user: string, nodeId: string, alertKey: string): string {
@@ -218,6 +232,7 @@ export class TelegramEvaluator {
     alertKey: string,
     deliverySeq: number
   ) => boolean;
+  private readonly onTopologyMoveLog: ((entry: InsertTopologyMoveLogInput) => void) | undefined;
 
   private readonly settingsCache = new Map<string, DbUserTelegramSettings>();
   private readonly subsCache = new Map<
@@ -227,6 +242,7 @@ export class TelegramEvaluator {
   private readonly deliveryCache = new Map<string, DeliveryTrack>();
   private readonly lastNodeConnectivity = new Map<string, ConnectivityTrack>();
   private readonly attachmentByNode = new Map<string, AttachmentTrack>();
+  private readonly lastFrozenMovePair = new Map<string, string>();
   private topologyBaselineTs: number | null = null;
   private baselineCommitted = false;
   private seqCounter = 1;
@@ -238,6 +254,7 @@ export class TelegramEvaluator {
     this.resolveActiveAccounts = opts.resolveActiveAccounts;
     this.enqueue = opts.enqueue;
     this.cancelUnsentAlert = opts.cancelUnsentAlert;
+    this.onTopologyMoveLog = opts.onTopologyMoveLog;
   }
 
   public setActiveAccountsResolver(fn: () => Map<string, ActiveAccountContact>): void {
@@ -337,6 +354,7 @@ export class TelegramEvaluator {
     const camKey = `camera:nvr:${nodeId}`;
     this.lastNodeConnectivity.delete(nodeId);
     this.attachmentByNode.delete(nodeId);
+    this.lastFrozenMovePair.delete(nodeId);
     for (const userMap of this.subsCache.values()) {
       userMap.delete(nodeId);
     }
@@ -350,6 +368,7 @@ export class TelegramEvaluator {
   public handleNodeMerged(secondaryId: string, targetId: string): void {
     this.lastNodeConnectivity.delete(secondaryId);
     this.attachmentByNode.delete(secondaryId);
+    this.lastFrozenMovePair.delete(secondaryId);
     for (const userMap of this.subsCache.values()) {
       const sec = userMap.get(secondaryId);
       if (!sec) continue;
@@ -878,13 +897,76 @@ export class TelegramEvaluator {
     );
   }
 
+  private recordFrozenMove(
+    nodeId: string,
+    track: AttachmentTrack,
+    att: AttachmentEntry,
+    nodesById: ReadonlyMap<string, TopologyNode>,
+    tsMs: number
+  ): void {
+    if (track.confirmed === null || att.key === track.confirmed) return;
+    const pairKey = `${track.confirmed}->${att.key}`;
+    if (this.lastFrozenMovePair.get(nodeId) === pairKey) return;
+    this.lastFrozenMovePair.set(nodeId, pairKey);
+    this.onTopologyMoveLog?.({
+      ts: tsMs,
+      node_id: nodeId,
+      node_name: resolveMoveNodeName(nodesById, nodeId),
+      from_attachment: track.confirmed,
+      to_attachment: att.key,
+      from_parent_id: track.confirmedParentId,
+      to_parent_id: att.parentId,
+      outcome: 'frozen'
+    });
+  }
+
+  private commitAttachmentCandidate(
+    nodeId: string,
+    track: AttachmentTrack,
+    att: AttachmentEntry,
+    nodesById: ReadonlyMap<string, TopologyNode>,
+    tsMs: number,
+    inGracePeriod: boolean,
+    confirmedMoves: Map<string, ConfirmedTopologyMove>
+  ): void {
+    const prevConfirmed = track.confirmed;
+    const prevParentId = track.confirmedParentId;
+    if (prevConfirmed !== null) {
+      if (inGracePeriod) {
+        this.onTopologyMoveLog?.({
+          ts: tsMs,
+          node_id: nodeId,
+          node_name: resolveMoveNodeName(nodesById, nodeId),
+          from_attachment: prevConfirmed,
+          to_attachment: att.key,
+          from_parent_id: prevParentId,
+          to_parent_id: att.parentId,
+          outcome: 'grace'
+        });
+      } else {
+        confirmedMoves.set(nodeId, {
+          from: prevConfirmed,
+          to: att.key,
+          fromParentId: prevParentId,
+          toParentId: att.parentId
+        });
+      }
+    }
+    track.confirmed = att.key;
+    track.confirmedParentId = att.parentId;
+    track.candidate = null;
+    track.candidatePolls = 0;
+  }
+
   private updateAttachmentTracks(
     attachments: ReadonlyMap<string, AttachmentEntry>,
+    nodesById: ReadonlyMap<string, TopologyNode>,
     nowTs: number,
     isBaseline: boolean,
     failingManagedDeviceIds: ReadonlySet<string>
-  ): Map<string, { from: string; to: string }> {
-    const confirmedMoves = new Map<string, { from: string; to: string }>();
+  ): Map<string, ConfirmedTopologyMove> {
+    const confirmedMoves = new Map<string, ConfirmedTopologyMove>();
+    const tsMs = nowTs * 1_000;
     if (isBaseline) {
       this.topologyBaselineTs = nowTs;
       for (const [nodeId, att] of attachments) {
@@ -919,10 +1001,12 @@ export class TelegramEvaluator {
           failingManagedDeviceIds.has(track.confirmedParentId)) ||
         failingManagedDeviceIds.has(att.parentId);
       if (parentFailing) {
+        this.recordFrozenMove(nodeId, track, att, nodesById, tsMs);
         track.candidate = null;
         track.candidatePolls = 0;
         continue;
       }
+      this.lastFrozenMovePair.delete(nodeId);
       if (att.key === track.confirmed) {
         track.candidate = null;
         track.candidatePolls = 0;
@@ -936,13 +1020,15 @@ export class TelegramEvaluator {
       }
       track.candidatePolls += 1;
       if (track.candidatePolls >= 2 && nowTs - track.candidateSinceTs >= this.holdDownSec) {
-        if (!inGracePeriod) {
-          confirmedMoves.set(nodeId, { from: track.confirmed, to: att.key });
-        }
-        track.confirmed = att.key;
-        track.confirmedParentId = att.parentId;
-        track.candidate = null;
-        track.candidatePolls = 0;
+        this.commitAttachmentCandidate(
+          nodeId,
+          track,
+          att,
+          nodesById,
+          tsMs,
+          inGracePeriod,
+          confirmedMoves
+        );
       }
     }
     return confirmedMoves;
@@ -1443,7 +1529,7 @@ export class TelegramEvaluator {
     const eligibleMoves: {
       readonly nodeId: string;
       readonly node: TopologyNode;
-      readonly move: { readonly from: string; readonly to: string };
+      readonly move: ConfirmedTopologyMove;
     }[] = [];
     for (const [nodeId, move] of ctx.confirmedMoves) {
       const node = ctx.nodesById.get(nodeId);
@@ -1611,10 +1697,27 @@ export class TelegramEvaluator {
     const attachments = this.computeAttachments(nodesById, links);
     const confirmedMoves = this.updateAttachmentTracks(
       attachments,
+      nodesById,
       nowTs,
       isBaseline,
       health.failingManagedDeviceIds
     );
+    if (this.onTopologyMoveLog && confirmedMoves.size > 0) {
+      const outcome = confirmedMoves.size >= TOPOLOGY_MOVE_STORM_THRESHOLD ? 'batch' : 'alert';
+      const tsMs = nowTs * 1_000;
+      for (const [nodeId, move] of confirmedMoves) {
+        this.onTopologyMoveLog({
+          ts: tsMs,
+          node_id: nodeId,
+          node_name: resolveMoveNodeName(nodesById, nodeId),
+          from_attachment: move.from,
+          to_attachment: move.to,
+          from_parent_id: move.fromParentId,
+          to_parent_id: move.toParentId,
+          outcome
+        });
+      }
+    }
 
     const ctx: EvaluateContext = {
       nodes,

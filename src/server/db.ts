@@ -28,6 +28,10 @@ import {
   TELEGRAM_DROP_TABLES_SQL,
   TELEGRAM_SCHEMA_SQL
 } from './telegramDb.ts';
+import {
+  TOPOLOGY_MOVE_LOGS_DROP_TABLES_SQL,
+  TOPOLOGY_MOVE_LOGS_SCHEMA_SQL
+} from './topologyMoveLogDb.ts';
 import { runInImmediateTx, USERS_DROP_TABLES_SQL, USERS_SCHEMA_SQL } from './usersDb.ts';
 
 export { runInImmediateTx };
@@ -41,7 +45,8 @@ const SCHEMA_V8 = 8;
 const SCHEMA_V9 = 9;
 const SCHEMA_V10 = 10;
 const SCHEMA_V11 = 11;
-export const SCHEMA_VERSION = 12;
+const SCHEMA_V12 = 12;
+export const SCHEMA_VERSION = 13;
 
 export interface PrinterSampleRow {
   readonly device: string;
@@ -106,6 +111,7 @@ DROP TABLE IF EXISTS offline_nodes;
 ${TELEGRAM_DROP_TABLES_SQL}
 ${USERS_DROP_TABLES_SQL}
 ${ERROR_LOGS_DROP_TABLES_SQL}
+${TOPOLOGY_MOVE_LOGS_DROP_TABLES_SQL}
 `;
 
 const LEGACY_ENDPOINT_PREFIXES = ['host:', 'arp:', 'wifi:'] as const;
@@ -440,6 +446,7 @@ CREATE INDEX IF NOT EXISTS idx_printer_ts ON printer_samples(ts);
 ${TELEGRAM_SCHEMA_SQL}
 ${USERS_SCHEMA_SQL}
 ${ERROR_LOGS_SCHEMA_SQL}
+${TOPOLOGY_MOVE_LOGS_SCHEMA_SQL}
 `;
 
 function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
@@ -539,7 +546,8 @@ export class MetricsDB {
         storedVersion === SCHEMA_V8 ||
         storedVersion === SCHEMA_V9 ||
         storedVersion === SCHEMA_V10 ||
-        storedVersion === SCHEMA_V11)
+        storedVersion === SCHEMA_V11 ||
+        storedVersion === SCHEMA_V12)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -565,7 +573,7 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11,
+    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -601,8 +609,11 @@ export class MetricsDB {
       if (storedVersion < SCHEMA_V11) {
         this.migrateV10ToV11(db);
       }
-      if (storedVersion < SCHEMA_VERSION) {
+      if (storedVersion < SCHEMA_V12) {
         this.migrateV11ToV12(db);
+      }
+      if (storedVersion < SCHEMA_VERSION) {
+        this.migrateV12ToV13(db);
       }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
@@ -709,6 +720,10 @@ export class MetricsDB {
 
   private migrateV11ToV12(db: Database): void {
     db.exec(ERROR_LOGS_SCHEMA_SQL);
+  }
+
+  private migrateV12ToV13(db: Database): void {
+    db.exec(TOPOLOGY_MOVE_LOGS_SCHEMA_SQL);
   }
 
   private migrateV10ToV11(db: Database): void {

@@ -25,6 +25,7 @@ import {
   type ThresholdPair,
   type ThresholdsKindPatch
 } from '../shared/thresholds.ts';
+import type { TopologyMoveLogListPayload } from '../shared/topologyMoveLog.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import type {
   CreateUserBody,
@@ -53,9 +54,11 @@ import {
 import { hEl } from './svgDom.ts';
 import { createTelegramSettingsTab } from './telegramSettingsTab.ts';
 import type { ToastOptions } from './toast.ts';
+import type { TopologyMovesQuery } from './topologyMovesApi.ts';
+import { createTopologyMovesSettingsTab } from './topologyMovesSettingsTab.ts';
 import { createUsersSettingsTab } from './usersSettingsTab.ts';
 
-export type SettingsSubTab = 'general' | 'users' | 'telegram' | 'errors';
+export type SettingsSubTab = 'general' | 'users' | 'telegram' | 'errors' | 'moves';
 
 interface SettingsTabDescriptor {
   readonly key: SettingsSubTab;
@@ -76,6 +79,10 @@ export interface SettingsPanelOptions {
   readonly onErrorsRefresh?: (query: ErrorLogsQuery) => void;
   readonly onErrorsClear?: () => Promise<boolean>;
   readonly onErrorsRetry?: () => void;
+  readonly onMovesOpen?: (query: TopologyMovesQuery) => void;
+  readonly onMovesRefresh?: (query: TopologyMovesQuery) => void;
+  readonly onMovesClear?: () => Promise<boolean>;
+  readonly onMovesRetry?: () => void;
   readonly onUsersOpen?: () => void;
   readonly onUsersCreate?: (body: CreateUserBody) => Promise<UsersListPayload>;
   readonly onUsersUpdate?: (body: UpdateUserBody) => Promise<UsersListPayload>;
@@ -116,6 +123,10 @@ export interface SettingsPanelHandle {
   readonly setErrorsLoading: (state: LoadingState) => void;
   readonly setErrorsError: (message: string) => void;
   readonly resetErrorsState: () => void;
+  readonly updateMoves: (payload: TopologyMoveLogListPayload | null) => void;
+  readonly setMovesLoading: (state: LoadingState) => void;
+  readonly setMovesError: (message: string) => void;
+  readonly resetMovesState: () => void;
   readonly destroy: () => void;
 }
 
@@ -509,7 +520,13 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   errorsTabBtn.setAttribute('role', 'tab');
   errorsTabBtn.setAttribute('aria-controls', 'sb-settings-errors-panel');
   errorsTabBtn.setAttribute('aria-selected', 'false');
-  subtabsBar.append(generalTabBtn, usersTabBtn, telegramTabBtn, errorsTabBtn);
+  const movesTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'Cambios');
+  movesTabBtn.type = 'button';
+  movesTabBtn.id = 'sb-settings-subtab-moves';
+  movesTabBtn.setAttribute('role', 'tab');
+  movesTabBtn.setAttribute('aria-controls', 'sb-settings-moves-panel');
+  movesTabBtn.setAttribute('aria-selected', 'false');
+  subtabsBar.append(generalTabBtn, usersTabBtn, telegramTabBtn, errorsTabBtn, movesTabBtn);
 
   const generalWrap = hEl('div', 'sb-settings-general-wrap');
   generalWrap.id = 'sb-settings-general-panel';
@@ -611,6 +628,25 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     return errorsTab;
   };
 
+  const movesWrap = hEl('div', 'sb-settings-errors-wrap');
+  movesWrap.id = 'sb-settings-moves-panel';
+  movesWrap.setAttribute('role', 'tabpanel');
+  movesWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-moves');
+  movesWrap.hidden = true;
+  let movesTab: ReturnType<typeof createTopologyMovesSettingsTab> | null = null;
+  const ensureMovesTab = (): ReturnType<typeof createTopologyMovesSettingsTab> => {
+    if (!movesTab) {
+      movesTab = createTopologyMovesSettingsTab({
+        onRefresh: options.onMovesRefresh,
+        onClear: options.onMovesClear,
+        onNotify: options.onNotify,
+        onRetry: options.onMovesRetry ?? (() => options.onMovesOpen?.({}))
+      });
+      movesWrap.appendChild(movesTab.element);
+    }
+    return movesTab;
+  };
+
   let isAdminRole = true;
   let isAuthenticated = true;
   let activeSubTab: SettingsSubTab = 'general';
@@ -663,6 +699,19 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       setLoading: (state) => ensureErrorsTab().setLoading(state),
       reset: () => errorsTab?.reset(),
       destroy: () => errorsTab?.destroy()
+    },
+    {
+      key: 'moves',
+      tabBtn: movesTabBtn,
+      panelEl: movesWrap,
+      isVisible: () => isAuthenticated && isAdminRole,
+      ensureMounted: () => {
+        ensureMovesTab();
+      },
+      onOpen: () => options.onMovesOpen?.({}),
+      setLoading: (state) => ensureMovesTab().setLoading(state),
+      reset: () => movesTab?.reset(),
+      destroy: () => movesTab?.destroy()
     }
   ];
 
@@ -1312,6 +1361,18 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     },
     resetErrorsState: () => {
       errorsTab?.reset();
+    },
+    updateMoves: (payload) => {
+      ensureMovesTab().update(payload);
+    },
+    setMovesLoading: (state) => {
+      ensureMovesTab().setLoading(state);
+    },
+    setMovesError: (message) => {
+      ensureMovesTab().setError(message);
+    },
+    resetMovesState: () => {
+      movesTab?.reset();
     },
     destroy: () => {
       for (const fn of cleanups) fn();

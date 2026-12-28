@@ -39,10 +39,12 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 
 - [auth.ts](auth.ts) — `AuthService` handling scrypt auth, rate limiting, sliding `HttpOnly` sessions, LRU cache, and role payloads.
 - [config.ts](config.ts) — Environment settings loader (`AUTH_*`, `RETENTION_DAYS <= 365`), `stripIpv4Mapped`, CIDR allowlist matching, and MAC normalization helpers.
-- [db.ts](db.ts) — SQLite WAL metrics storage (`SCHEMA_VERSION = 12`, `error_logs`, `auth_users`, `printer_samples`, Telegram tables), `auth_sessions`, hourly rollup tables, `cleanupOldChunked()`, `getConnection()`, `node_identities`, `port_anchors`, `v2..v11 → v12` migration, and node override persistence.
-- [deviceIdentity.ts](deviceIdentity.ts) — Physical router/switch identity normalization (`normalizeEngineId`), `engine_id`/MAC matching, LAN-preferred IP promotion, and fixed-point deduplication.
+- [db.ts](db.ts) — SQLite WAL metrics storage (`SCHEMA_VERSION = 13`, `topology_move_logs`, `error_logs`, `auth_users`, `printer_samples`, Telegram tables), `auth_sessions`, hourly rollup tables, `cleanupOldChunked()`, `getConnection()`, `node_identities`, `port_anchors`, `v2..v12 → v13` migration, and node override persistence.
+- [deviceEngineId.ts](deviceEngineId.ts) — Leaf SNMP engine ID normalization and derived node ownership helpers (`extractDerivedOwnerId`, `isDerivedFromDeviceId`).
+- [deviceIdentity.ts](deviceIdentity.ts) — Physical router/switch identity matching, LAN-preferred IP promotion, and fixed-point deduplication.
 - [errorLogDb.ts](errorLogDb.ts) — SQLite persistence for `error_logs` with independent `700`/`300` server/client quotas and atomic scalar-cutoff pruning.
 - [errorLogRoutes.ts](errorLogRoutes.ts) — Authenticated HTTP handlers for `/topology/errors` (`POST`, rate-limited) and admin-only `/topology/admin/errors` (`GET`/`DELETE`).
+- [logDbHelpers.ts](logDbHelpers.ts) — Shared SQLite log-store helpers (`escapeLikePattern`, `clampLogLimit`) reused by `errorLogDb.ts` and `topologyMoveLogDb.ts`.
 - [historyExecutor.ts](historyExecutor.ts) — Single-flight worker executor with LRU 16 cache, timeout, and bounded respawn for `/topology/history`.
 - [historyQueries.ts](historyQueries.ts) — Shared read-only SQL queries and formatters merging raw and hourly rollup history tables.
 - [historyWorker.ts](historyWorker.ts) — Read-only WAL worker thread computing history JSON, Gzip, and ETag off the event loop.
@@ -98,10 +100,14 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [temporal-env.d.ts](temporal-env.d.ts) — Ambient declaration for Node.js 26 native `Temporal.Now` API.
 - [topologyAssembly.ts](topologyAssembly.ts) — Pure ARP indexing and override-enriched node pusher helpers.
 - [topologyBuilder.ts](topologyBuilder.ts) — Topology graph payload builder and ETag hashing.
+- [topologyMoveLogDb.ts](topologyMoveLogDb.ts) — SQLite persistence for `topology_move_logs` (schema v13) with configurable max row cap and atomic scalar-cutoff pruning.
+- [topologyMoveLogRoutes.ts](topologyMoveLogRoutes.ts) — Admin-only HTTP handlers for `/topology/admin/topology-moves` (`GET`/`DELETE` with CSRF).
 - [topologyNodes.ts](topologyNodes.ts) — Node builders for routers, switches, hosts, NVR cameras, and Wi-Fi devices.
 - [topologyPrinter.ts](topologyPrinter.ts) — Printer telemetry enrichment and `arp_fallback` promotion helpers.
 - [topologyRetained.ts](topologyRetained.ts) — Retained critical and offline node synthesis helpers.
 - [topologySnapshot.ts](topologySnapshot.ts) — Non-secret runtime topology snapshot serializer and parser for instant warm restarts.
+- [topologySnapshotDeviceParsers.ts](topologySnapshotDeviceParsers.ts) — Leaf device metrics and topology table parsing helpers extracted from `topologySnapshot.ts`.
+- [topologySnapshotTopologyParsers.ts](topologySnapshotTopologyParsers.ts) — Leaf topology graph and collector status parsing helpers extracted from `topologySnapshot.ts`.
 - [topologyTree.ts](topologyTree.ts) — Pure multi-device tree inference (LLDP/FDB/cache parent selection and depth computation).
 - [tplinkAxProtocol.ts](tplinkAxProtocol.ts) — AX (non-SG) TP-Link HTTP protocol adapter using RSA PKCS#1 v1.5 and AES-128-CBC.
 - [tplinkClassicProtocol.ts](tplinkClassicProtocol.ts) — Classic (`TplinkRouter` / `TplinkRouterC6U`) TP-Link HTTP protocol adapter using MD5/RSA login.

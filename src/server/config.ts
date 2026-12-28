@@ -10,9 +10,11 @@ import {
   MIN_AUTH_PASSWORD_LEN,
   MIN_AUTH_SESSION_SECRET_LEN
 } from '../shared/auth.ts';
+import { ERROR_LOG_MAX_CLIENT, ERROR_LOG_MAX_SERVER } from '../shared/errorLog.ts';
 import { hasControlChar } from '../shared/normalize.ts';
 import { TELEGRAM_LIMITS } from '../shared/telegram.ts';
 import { RUNTIME_SETTING_BOUNDS, type RuntimeSettingKey } from '../shared/thresholds.ts';
+import { TOPOLOGY_MOVE_LOG_MAX_ROWS } from '../shared/topologyMoveLog.ts';
 import {
   assertSafeSnmpConfValue,
   parseOptionalStrictBool,
@@ -168,6 +170,9 @@ export interface Settings {
 
   readonly winExporterEnabled: boolean;
   readonly winExporterPort: number;
+  readonly errorLogMaxServer: number;
+  readonly errorLogMaxClient: number;
+  readonly topologyMoveLogMaxRows: number;
 
   readonly snmpDiscoveryEnabled: boolean;
   readonly snmpDiscoveryInterval: number;
@@ -754,6 +759,14 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
 
     winExporterEnabled: readBool(env, 'WIN_EXPORTER_ENABLED', true),
     winExporterPort: readInt(env, 'WIN_EXPORTER_PORT', DEFAULT_WIN_EXP_PORT, 1),
+    errorLogMaxServer: readInt(env, 'ERROR_LOG_MAX_SERVER', ERROR_LOG_MAX_SERVER, 1),
+    errorLogMaxClient: readInt(env, 'ERROR_LOG_MAX_CLIENT', ERROR_LOG_MAX_CLIENT, 1),
+    topologyMoveLogMaxRows: readInt(
+      env,
+      'TOPOLOGY_MOVE_LOG_MAX_ROWS',
+      TOPOLOGY_MOVE_LOG_MAX_ROWS,
+      1
+    ),
 
     snmpDiscoveryEnabled: readBool(env, 'SNMP_DISCOVERY_ENABLED', true),
     snmpDiscoveryInterval: readInt(

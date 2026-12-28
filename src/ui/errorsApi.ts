@@ -7,7 +7,7 @@ import type {
   ErrorLogListPayload,
   ErrorLogSource
 } from '../shared/errorLog.ts';
-import { HttpError, readErrorDetail } from './telegramApi.ts';
+import { requestLogClear, requestLogList } from './logApiHelpers.ts';
 
 export interface ErrorLogsQuery {
   readonly source?: ErrorLogSource;
@@ -26,33 +26,20 @@ export async function requestErrorLogs(
   if (query.level) params.set('level', query.level);
   if (query.q && query.q.trim().length > 0) params.set('q', query.q.trim());
   if (query.limit !== undefined) params.set('limit', String(query.limit));
-  const qs = params.toString();
-  const res = await fetchFn(`${baseUrl}/topology/admin/errors${qs ? `?${qs}` : ''}`);
-  if (!res.ok) {
-    throw new HttpError(
-      res.status,
-      await readErrorDetail(res, `HTTP ${String(res.status)} al cargar errores.`)
-    );
-  }
-  return (await res.json()) as ErrorLogListPayload;
+  return requestLogList<ErrorLogListPayload>(
+    fetchFn,
+    baseUrl,
+    '/topology/admin/errors',
+    params,
+    'Error al cargar errores.'
+  );
 }
 
 export async function requestClearErrorLogs(
   fetchFn: typeof fetch,
   baseUrl: string
 ): Promise<{ ok: boolean; deleted: number }> {
-  const res = await fetchFn(`${baseUrl}/topology/admin/errors`, {
-    method: 'DELETE',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}'
-  });
-  if (!res.ok) {
-    throw new HttpError(
-      res.status,
-      await readErrorDetail(res, `HTTP ${String(res.status)} al limpiar errores.`)
-    );
-  }
-  return (await res.json()) as { ok: boolean; deleted: number };
+  return requestLogClear(fetchFn, baseUrl, '/topology/admin/errors', 'Error al limpiar errores.');
 }
 
 export async function requestReportClientError(

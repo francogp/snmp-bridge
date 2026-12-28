@@ -1067,4 +1067,146 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
     evaluator.evaluate([sw, h1], link2, new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1080, true);
     expect(dispatched).toHaveLength(0);
   });
+
+  it('emits onTopologyMoveLog once per poll for alert, batch, grace, and deduplicated frozen outcomes', () => {
+    const db = makeDb();
+    const logged: Array<{
+      ts?: number;
+      node_id: string;
+      from_attachment: string;
+      to_attachment: string;
+      from_parent_id: string | null;
+      to_parent_id: string | null;
+      outcome: string;
+    }> = [];
+    const evaluator = new TelegramEvaluator({
+      db,
+      holdDownSec: 30,
+      defaultCooldownSec: 300,
+      // Zero subscribed users: move diagnostics must still be recorded!
+      resolveActiveAccounts: () => new Map(),
+      enqueue: () => {},
+      cancelUnsentAlert: () => true,
+      onTopologyMoveLog: (entry) => logged.push(entry)
+    });
+    evaluator.hydrateFromDb();
+
+    const sw: TopologyNode = {
+      id: 'switch:192.168.1.145',
+      name: 'POSTES',
+      type: 'switch',
+      status: 'up',
+      source: 'fdb'
+    };
+    const hosts: TopologyNode[] = Array.from({ length: 4 }, (_, i) => ({
+      id: `h${i + 1}`,
+      name: `PC${i + 1}`,
+      type: 'host',
+      status: 'up',
+      source: 'fdb'
+    }));
+    const linksA: TopologyLink[] = hosts.map((h, i) => ({
+      source: sw.id,
+      target: h.id,
+      status: 'up',
+      label: `Ether ${i + 1}`
+    }));
+    const linksB: TopologyLink[] = hosts.map((h, i) => ({
+      source: sw.id,
+      target: h.id,
+      status: 'up',
+      label: `Ether ${i + 11}`
+    }));
+    const healthFail: CollectorHealthSnapshot = {
+      ...HEALTH_OK,
+      failingManagedDeviceIds: new Set([sw.id])
+    };
+
+    // Baseline at 1000
+    evaluator.evaluate(
+      [sw, ...hosts],
+      linksA,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1000,
+      true
+    );
+    // Grace move on h1 (confirms at 1045 < 1060)
+    evaluator.evaluate(
+      [sw, ...hosts],
+      [linksB[0]!, ...linksA.slice(1)],
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1010,
+      true
+    );
+    evaluator.evaluate(
+      [sw, ...hosts],
+      [linksB[0]!, ...linksA.slice(1)],
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1045,
+      true
+    );
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.outcome).toBe('grace');
+    expect(logged[0]?.ts).toBe(1045 * 1_000);
+    expect(logged[0]?.from_parent_id).toBe(sw.id);
+    expect(logged[0]?.to_parent_id).toBe(sw.id);
+
+    // Frozen on h2 twice in a row -> deduplicated to 1 frozen row
+    evaluator.evaluate(
+      [sw, ...hosts],
+      [linksB[0]!, linksB[1]!, ...linksA.slice(2)],
+      new Map(),
+      healthFail,
+      DEFAULT_THRESHOLDS,
+      1080,
+      true
+    );
+    evaluator.evaluate(
+      [sw, ...hosts],
+      [linksB[0]!, linksB[1]!, ...linksA.slice(2)],
+      new Map(),
+      healthFail,
+      DEFAULT_THRESHOLDS,
+      1110,
+      true
+    );
+    const frozenRows = logged.filter((r) => r.outcome === 'frozen');
+    expect(frozenRows).toHaveLength(1);
+    expect(frozenRows[0]?.node_id).toBe('h2');
+
+    // Batch move on all 4 hosts -> 4 batch rows with epoch ms timestamp
+    const linksC: TopologyLink[] = hosts.map((h, i) => ({
+      source: sw.id,
+      target: h.id,
+      status: 'up',
+      label: `Ether ${i + 21}`
+    }));
+    evaluator.evaluate(
+      [sw, ...hosts],
+      linksC,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1150,
+      true
+    );
+    evaluator.evaluate(
+      [sw, ...hosts],
+      linksC,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1190,
+      true
+    );
+    const batchRows = logged.filter((r) => r.outcome === 'batch');
+    expect(batchRows).toHaveLength(4);
+    expect(batchRows[0]?.ts).toBe(1190 * 1_000);
+  });
 });

@@ -26,6 +26,10 @@ import type {
   SettingsUpdatePatch,
   ThresholdsConfig
 } from '../shared/thresholds.ts';
+import {
+  TOPOLOGY_MOVE_LOG_MAX_ROWS,
+  type TopologyMoveLogListPayload
+} from '../shared/topologyMoveLog.ts';
 import type {
   AlertMode,
   HistoryPayload,
@@ -87,6 +91,11 @@ import {
   sendTelegramTestApi
 } from './telegramApi.ts';
 import { createToastHost, type ToastOptions } from './toast.ts';
+import {
+  requestClearTopologyMoveLogs,
+  requestTopologyMoveLogs,
+  type TopologyMovesQuery
+} from './topologyMovesApi.ts';
 import {
   requestCreateUser,
   requestDeleteUser,
@@ -672,9 +681,11 @@ export function mountTopologyWidget(
     telegramInFlight = null;
     usersPanel.reset();
     errorsPanel.reset();
+    movesPanel.reset();
     settingsPanel.resetTelegramState();
     settingsPanel.resetUsersState();
     settingsPanel.resetErrorsState();
+    settingsPanel.resetMovesState();
     setDetailTelegramLoading(detailPanel, 'idle');
     destroyDetailPanel(detailPanel);
   };
@@ -978,7 +989,11 @@ export function mountTopologyWidget(
       currentRole = session.authenticated ? session.role : 'viewer';
       currentUsername = session.authenticated ? session.username : null;
       if (wasAuthenticated && !isAuthenticated) clearTelegramState();
-      if (wasAdmin && !isAdminRole()) settingsPanel.resetErrorsState();
+      if (wasAdmin && !isAdminRole()) {
+        movesPanel.reset();
+        settingsPanel.resetErrorsState();
+        settingsPanel.resetMovesState();
+      }
       applyAuthRoleUi();
       if (wasAdmin && !isAdminRole()) {
         reportError(new Error('Tu sesión pasó a modo solo lectura.'), HTTP_FORBIDDEN);
@@ -1581,6 +1596,31 @@ export function mountTopologyWidget(
     void errorsPanel.load(query);
   };
 
+  let lastMovesMaxRows = TOPOLOGY_MOVE_LOG_MAX_ROWS;
+
+  const movesPanel = createAsyncPanel<TopologyMoveLogListPayload, TopologyMovesQuery>({
+    label: 'registro de cambios de puerto',
+    queryKey: (q) => JSON.stringify([q.outcome ?? '', q.q ?? '', q.limit ?? '']),
+    loader: (q) => requestTopologyMoveLogs(fetchFn, baseUrl, q),
+    isActive: () => !destroyed && isAuthenticated && isAdminRole(),
+    onStateChange: (state) => {
+      settingsPanel.setMovesLoading(state);
+    },
+    onData: (next) => {
+      lastMovesMaxRows = next.max_rows;
+      settingsPanel.updateMoves(next);
+    },
+    onError: (_err, msg) => {
+      settingsPanel.setMovesError(msg);
+    },
+    onUnauthorized: handleUnauthorizedResponse
+  });
+
+  const loadMoves = (query: TopologyMovesQuery): void => {
+    if (!isAuthenticated || !isAdminRole()) return;
+    void movesPanel.load(query);
+  };
+
   const loadUsers = (): void => {
     if (!isAuthenticated || !isAdminRole()) return;
     void usersPanel.load(undefined);
@@ -1594,6 +1634,28 @@ export function mountTopologyWidget(
     onErrorsOpen: loadErrors,
     onErrorsRefresh: loadErrors,
     onErrorsRetry: () => loadErrors({}),
+    onMovesOpen: loadMoves,
+    onMovesRefresh: loadMoves,
+    onMovesRetry: () => loadMoves({}),
+    onMovesClear: async () => {
+      try {
+        await requestClearTopologyMoveLogs(fetchFn, baseUrl);
+        const empty: TopologyMoveLogListPayload = {
+          moves: [],
+          total: 0,
+          max_rows: lastMovesMaxRows,
+          counts: { alert: 0, batch: 0, grace: 0, frozen: 0 }
+        };
+        movesPanel.setData(empty);
+        settingsPanel.updateMoves(empty);
+        toasts.show({ tone: 'ok', title: 'Registro de cambios limpiado' });
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Error al limpiar los cambios.';
+        toasts.show({ tone: 'error', title: 'Error al limpiar los cambios', message: msg });
+        return false;
+      }
+    },
     onErrorsClear: async () => {
       try {
         await requestClearErrorLogs(fetchFn, baseUrl);
@@ -2345,6 +2407,7 @@ export function mountTopologyWidget(
       globalTooltips.destroy();
       histLoadingRegion.destroy();
       errorsPanel.destroy();
+      movesPanel.destroy();
       usersPanel.destroy();
       destroyTooltipCache(tooltip);
       destroyDetailPanel(detailPanel);

@@ -33,6 +33,7 @@ import {
 import { BridgeState, NodeMutationError, WolMutationError } from './poller.ts';
 import { SnmpClient } from './snmpClient.ts';
 import { handleTelegramRoute } from './telegramRoutes.ts';
+import { handleTopologyMoveLogRoute } from './topologyMoveLogRoutes.ts';
 import { TplinkClient } from './tplinkClient.ts';
 import { handleUserRoute } from './userRoutes.ts';
 
@@ -689,6 +690,9 @@ async function handleTopologyRequest(
     ? { username: resolved.session.username, role: resolved.session.role }
     : null;
   if (await handleErrorLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
+    return;
+  }
+  if (await handleTopologyMoveLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
     return;
   }
   if (await handleTelegramRoute(req, res, pathname, method, state, resolvedUser, jsonRouteCtx)) {

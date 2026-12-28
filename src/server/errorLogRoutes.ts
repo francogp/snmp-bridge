@@ -8,7 +8,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AuthRole } from '../shared/auth.ts';
 import {
   ERROR_LOG_DEFAULT_LIMIT,
-  ERROR_LOG_LIMIT,
   ERROR_LOG_MAX_BODY_BYTES,
   isErrorLogLevel,
   isErrorLogSource,
@@ -16,6 +15,7 @@ import {
 } from '../shared/errorLog.ts';
 import { clearErrorLogs, insertErrorLog, queryErrorLogs } from './errorLogDb.ts';
 import { type JsonRouteContext, readCsrfJsonObject } from './httpJson.ts';
+import { clampLogLimit } from './logDbHelpers.ts';
 import { setLruEntry } from './lruMap.ts';
 import type { BridgeState } from './poller.ts';
 
@@ -132,9 +132,11 @@ function handleAdminErrorGet(
     return;
   }
   const parsedLimit = rawLimit.length > 0 ? Number.parseInt(rawLimit, 10) : Number.NaN;
-  const limit = Number.isFinite(parsedLimit)
-    ? Math.max(1, Math.min(ERROR_LOG_LIMIT, parsedLimit))
-    : ERROR_LOG_DEFAULT_LIMIT;
+  const limit = clampLogLimit(
+    Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+    ERROR_LOG_DEFAULT_LIMIT,
+    state.s.errorLogMaxServer + state.s.errorLogMaxClient
+  );
 
   const payload = queryErrorLogs(state.db.getConnection(), {
     ...(source !== undefined ? { source } : {}),

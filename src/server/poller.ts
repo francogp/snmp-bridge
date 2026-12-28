@@ -39,7 +39,7 @@ import {
 } from '../shared/types.ts';
 import { isManagedInfraId, isNodeWolOnline, WOL_WAKE_TIMEOUT_MS } from '../shared/wol.ts';
 import type { ActiveAccountContact } from './auth.ts';
-import { recordServerError } from './errorLogDb.ts';
+import { recordServerError, setErrorLogQuotas } from './errorLogDb.ts';
 import type { HistoryFormatInput } from './historyQueries.ts';
 import { collectDhcpBatch } from './pollerDhcpCollector.ts';
 import { collectAllPrinters, type PrinterDataEntry } from './pollerPrinterCollector.ts';
@@ -93,11 +93,10 @@ import {
   type DbPortAnchor,
   type MetricsDB
 } from './db.ts';
+import { extractDerivedOwnerId, isDerivedFromDeviceId } from './deviceEngineId.ts';
 import {
   deduplicateManagedDevices,
-  extractDerivedOwnerId,
   findExistingDeviceByIdentity,
-  isDerivedFromDeviceId,
   registerDeviceIp
 } from './deviceIdentity.ts';
 import type { DhcpLeaseEntry, RawDhcpConflict } from './dhcpClient.ts';
@@ -292,6 +291,7 @@ export class BridgeState {
   private topoInFlight: Promise<void> | null = null;
   private wifiInFlight: Promise<void> | null = null;
   private nvrInFlight: Promise<void> | null = null;
+  private winInFlight: Promise<void> | null = null;
   private timers: NodeJS.Timeout[] = [];
   private cleanupTimer: NodeJS.Timeout | null = null;
   private cleanupInFlight: Promise<void> | null = null;
@@ -317,6 +317,7 @@ export class BridgeState {
     tplink: TplinkClientLike
   ) {
     this.s = settings;
+    setErrorLogQuotas(settings.errorLogMaxServer, settings.errorLogMaxClient);
     this.db = db;
     this.snmp = snmp;
     this.tplink = tplink;
@@ -401,6 +402,14 @@ export class BridgeState {
       }, this.s.printerPollInterval * MS_PER_SECOND);
       printerTimer.unref();
       this.timers.push(printerTimer);
+    }
+
+    if (this.s.winExporterEnabled) {
+      const winTimer = setInterval(() => {
+        void this.collectWinOnce();
+      }, this.s.snmpMetricsInterval * MS_PER_SECOND);
+      winTimer.unref();
+      this.timers.push(winTimer);
     }
 
     this.scheduleTopologyGzip(this.topologyJson, this.topologyEtag);
@@ -508,7 +517,7 @@ export class BridgeState {
         this.collectNvrOnce(skipOpts),
         this.collectDhcpOnce(skipOpts)
       ]);
-      await this.collectWinOnce();
+      await this.collectWinOnce({ skipRebuild: true });
       this.firstPollAllDone = true;
       this.rebuildTopology(undefined, undefined, 'poll');
       if (this.s.printerEnabled && !this.stopped) {
@@ -1304,8 +1313,13 @@ export class BridgeState {
     await p;
   }
 
-  public async collectWinOnce(): Promise<void> {
-    await collectAllWinHosts({
+  public async collectWinOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
+    if (!this.s.winExporterEnabled || this.stopped) return;
+    if (this.winInFlight) {
+      await this.winInFlight;
+      return;
+    }
+    const p = collectAllWinHosts({
       settings: this.s,
       devices: this.devices,
       dhcpLeases: this.dhcpLeases,
@@ -1316,7 +1330,14 @@ export class BridgeState {
       isInLanCidrs: (ipStr) => this.isInLanCidrs(ipStr),
       onSample: (ts, ip, cpu, mem, up, temp) =>
         this.db.writeDeviceSample(ts, ip, cpu, mem, up, temp)
+    }).finally(() => {
+      this.winInFlight = null;
+      if (!opts?.skipRebuild && !this.stopped) {
+        this.rebuildTopology(undefined, undefined, 'poll');
+      }
     });
+    this.winInFlight = p;
+    await p;
   }
 
   public async forceRefresh(): Promise<{ refreshed: boolean; cooldown_remaining_sec?: number }> {
@@ -1764,7 +1785,7 @@ export class BridgeState {
       });
       await Promise.allSettled([
         this.collectDhcpOnce({ skipRebuild: true }),
-        this.collectWinOnce()
+        this.collectWinOnce({ skipRebuild: true })
       ]);
       const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
       const localRows = this.readStickyLocalArp(nowTs);

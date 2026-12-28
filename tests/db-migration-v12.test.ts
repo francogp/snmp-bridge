@@ -61,11 +61,11 @@ describe('SQLite schema v11 -> v12 migration & error_logs', () => {
     const upgraded = openTempMetricsDb(dbPath);
     upgraded.open();
     const conn = upgraded.getConnection();
-    expect(SCHEMA_VERSION).toBe(12);
+    expect(SCHEMA_VERSION).toBe(13);
     const ver = conn.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value?: string;
     };
-    expect(ver.value).toBe('12');
+    expect(ver.value).toBe('13');
 
     const delivery = conn
       .prepare(
@@ -159,7 +159,7 @@ describe('SQLite schema v11 -> v12 migration & error_logs', () => {
     expect(md).toContain('Error: EACCES');
   });
 
-  it('rejects downgrading future schema_version > 12', () => {
+  it('rejects downgrading future schema_version > 13', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-db-v12-'));
     tempDirs.push(dir);
     const dbPath = join(dir, 'metrics.db');

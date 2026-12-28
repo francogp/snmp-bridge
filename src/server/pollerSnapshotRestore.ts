@@ -4,7 +4,7 @@
 import { normalizeMac } from '../shared/mac.ts';
 import type { TopologyNode, TopologyPayload } from '../shared/types.ts';
 import type { DbNodeIdentity } from './db.ts';
-import { isDerivedFromDeviceId } from './deviceIdentity.ts';
+import { isDerivedFromDeviceId } from './deviceEngineId.ts';
 import { isMacLinkedToOtherNode } from './nodeIdentityGuard.ts';
 import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
 

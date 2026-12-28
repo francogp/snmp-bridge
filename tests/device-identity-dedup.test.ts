@@ -7,11 +7,13 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import {
-  deduplicateManagedDevices,
   extractDerivedOwnerId,
-  findExistingDeviceByIdentity,
   isDerivedFromDeviceId,
-  normalizeEngineId,
+  normalizeEngineId
+} from '../src/server/deviceEngineId.ts';
+import {
+  deduplicateManagedDevices,
+  findExistingDeviceByIdentity,
   registerDeviceIp
 } from '../src/server/deviceIdentity.ts';
 import { BridgeState } from '../src/server/poller.ts';

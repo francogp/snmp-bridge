@@ -1,6 +1,6 @@
 {
   "name": "snmp-bridge",
-  "version": "2.2.7-build.20261228-140153",
+  "version": "2.2.8-build.20261228-153808",
   "description": "TypeScript SNMP/EasyMesh/ISAPI network monitoring bridge and embeddable topology widget",
   "license": "MIT",
   "type": "module",

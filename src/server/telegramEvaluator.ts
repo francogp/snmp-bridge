@@ -15,6 +15,7 @@ import {
 } from '../shared/alertRegistry.ts';
 import type { AuthRole } from '../shared/auth.ts';
 import { resolveDeviceKind } from '../shared/deviceKindResolver.ts';
+import { shortPortLabel } from '../shared/format.ts';
 import {
   type ConnectivityState,
   getNodeAlerts,
@@ -79,11 +80,47 @@ interface DeliveryTrack {
   pendingRecoveryOnAck: TelegramNotificationEvent | null;
 }
 
+interface AttachmentEntry {
+  readonly key: string;
+  readonly parentId: string;
+}
+
 interface AttachmentTrack {
   confirmed: string | null;
+  confirmedParentId: string | null;
   candidate: string | null;
   candidateSinceTs: number;
   candidatePolls: number;
+}
+
+const TOPOLOGY_MOVE_STORM_THRESHOLD = 4;
+const TOPOLOGY_MOVE_BATCH_NODE_ID = 'global:topology_move:batch';
+const TOPOLOGY_MOVE_BATCH_SAMPLE_LIMIT = 5;
+const TOPOLOGY_MOVE_BATCH_META: NodeMetaSnapshot = {
+  name: 'Topología',
+  ip: null,
+  mac: null,
+  parentId: null
+};
+const PORT_ALIAS_PAREN_RE = /\s*\([^)]*\)/g;
+const WHITESPACE_RE = /\s+/g;
+
+function normalizeTopologyPortKey(rawLabel: string): string {
+  const base = rawLabel.replace(PORT_ALIAS_PAREN_RE, '').trim();
+  if (!base) return '';
+  return shortPortLabel(base).toLowerCase().replace(WHITESPACE_RE, '');
+}
+
+function buildTopologyMoveBatchReason(moves: readonly { readonly name: string }[]): string {
+  const sample = moves
+    .slice(0, TOPOLOGY_MOVE_BATCH_SAMPLE_LIMIT)
+    .map((m) => m.name)
+    .join(', ');
+  const extra =
+    moves.length > TOPOLOGY_MOVE_BATCH_SAMPLE_LIMIT
+      ? ` + ${moves.length - TOPOLOGY_MOVE_BATCH_SAMPLE_LIMIT} más`
+      : '';
+  return `Reorganización de topología: ${moves.length} equipos cambiaron de puerto (ej: ${sample}${extra})`;
 }
 
 interface PersistentTransitionFlags {
@@ -190,6 +227,7 @@ export class TelegramEvaluator {
   private readonly deliveryCache = new Map<string, DeliveryTrack>();
   private readonly lastNodeConnectivity = new Map<string, ConnectivityTrack>();
   private readonly attachmentByNode = new Map<string, AttachmentTrack>();
+  private topologyBaselineTs: number | null = null;
   private baselineCommitted = false;
   private seqCounter = 1;
 
@@ -508,7 +546,7 @@ export class TelegramEvaluator {
     target: TopologyNode,
     nodesById: ReadonlyMap<string, TopologyNode>,
     incoming: ReadonlyMap<string, readonly TopologyLink[]>
-  ): string | null {
+  ): AttachmentEntry | null {
     if (target.type === 'wan' || target.type === 'hub' || target.type === 'camera') return null;
     const inLinks = incoming.get(nodeId);
     if (!inLinks?.length) return null;
@@ -518,9 +556,11 @@ export class TelegramEvaluator {
     if (isWifiLink(link, target)) return null;
     const realParent = this.resolveEffectiveAttachmentParent(src, link, nodesById, incoming);
     if (!realParent) return null;
-    const normLabel = realParent.label.trim().toLowerCase();
-    if (!normLabel || isRouterFallbackLinkLabel(realParent.label)) return null;
-    return `port:${realParent.parentId}:${normLabel}`;
+    const rawLabel = realParent.label.trim();
+    if (!rawLabel || isRouterFallbackLinkLabel(realParent.label)) return null;
+    const portKey = normalizeTopologyPortKey(realParent.label);
+    if (!portKey) return null;
+    return { key: `port:${realParent.parentId}:${portKey}`, parentId: realParent.parentId };
   }
 
   private resolveEffectiveAttachmentParent(
@@ -545,8 +585,8 @@ export class TelegramEvaluator {
   private computeAttachments(
     nodesById: ReadonlyMap<string, TopologyNode>,
     links: readonly TopologyLink[]
-  ): Map<string, string> {
-    const out = new Map<string, string>();
+  ): Map<string, AttachmentEntry> {
+    const out = new Map<string, AttachmentEntry>();
     const incoming = new Map<string, TopologyLink[]>();
     for (const link of links) {
       if (link.status !== 'up' || link.synthetic || link.anchored) continue;
@@ -839,15 +879,19 @@ export class TelegramEvaluator {
   }
 
   private updateAttachmentTracks(
-    attachments: ReadonlyMap<string, string>,
+    attachments: ReadonlyMap<string, AttachmentEntry>,
     nowTs: number,
-    isBaseline: boolean
+    isBaseline: boolean,
+    failingManagedDeviceIds: ReadonlySet<string>
   ): Map<string, { from: string; to: string }> {
     const confirmedMoves = new Map<string, { from: string; to: string }>();
     if (isBaseline) {
+      this.topologyBaselineTs = nowTs;
       for (const [nodeId, att] of attachments) {
+        if (failingManagedDeviceIds.has(att.parentId)) continue;
         this.attachmentByNode.set(nodeId, {
-          confirmed: att,
+          confirmed: att.key,
+          confirmedParentId: att.parentId,
           candidate: null,
           candidateSinceTs: nowTs,
           candidatePolls: 0
@@ -855,32 +899,48 @@ export class TelegramEvaluator {
       }
       return confirmedMoves;
     }
+    const inGracePeriod =
+      this.topologyBaselineTs !== null && nowTs - this.topologyBaselineTs < 2 * this.holdDownSec;
     for (const [nodeId, att] of attachments) {
       const track = this.attachmentByNode.get(nodeId);
       if (!track || track.confirmed === null) {
+        if (failingManagedDeviceIds.has(att.parentId)) continue;
         this.attachmentByNode.set(nodeId, {
-          confirmed: att,
+          confirmed: att.key,
+          confirmedParentId: att.parentId,
           candidate: null,
           candidateSinceTs: nowTs,
           candidatePolls: 0
         });
         continue;
       }
-      if (att === track.confirmed) {
+      const parentFailing =
+        (track.confirmedParentId !== null &&
+          failingManagedDeviceIds.has(track.confirmedParentId)) ||
+        failingManagedDeviceIds.has(att.parentId);
+      if (parentFailing) {
         track.candidate = null;
         track.candidatePolls = 0;
         continue;
       }
-      if (track.candidate !== att) {
-        track.candidate = att;
+      if (att.key === track.confirmed) {
+        track.candidate = null;
+        track.candidatePolls = 0;
+        continue;
+      }
+      if (track.candidate !== att.key) {
+        track.candidate = att.key;
         track.candidateSinceTs = nowTs;
         track.candidatePolls = 1;
         continue;
       }
       track.candidatePolls += 1;
       if (track.candidatePolls >= 2 && nowTs - track.candidateSinceTs >= this.holdDownSec) {
-        confirmedMoves.set(nodeId, { from: track.confirmed, to: att });
-        track.confirmed = att;
+        if (!inGracePeriod) {
+          confirmedMoves.set(nodeId, { from: track.confirmed, to: att.key });
+        }
+        track.confirmed = att.key;
+        track.confirmedParentId = att.parentId;
         track.candidate = null;
         track.candidatePolls = 0;
       }
@@ -1327,44 +1387,105 @@ export class TelegramEvaluator {
     }
   }
 
+  private isTopologyMoveCooldownOk(
+    user: string,
+    nodeId: string,
+    nowTs: number,
+    effectiveCooldown: number
+  ): boolean {
+    const existing = this.deliveryCache.get(dKey(user, nodeId, 'global:topology_move'));
+    if (!existing) return true;
+    const refTs = existing.last_sent_ts !== null ? existing.last_sent_ts : existing.first_seen_ts;
+    return nowTs - refTs >= effectiveCooldown;
+  }
+
+  private emitTopologyMoveEvent(
+    target: UserEvalTarget,
+    ctx: EvaluateContext,
+    nodeId: string,
+    meta: NodeMetaSnapshot,
+    reason: string
+  ): void {
+    const mKey = dKey(target.user, nodeId, 'global:topology_move');
+    const seq = this.nextSeq();
+    const row: DeliveryTrack = {
+      username_lower: target.user,
+      node_id: nodeId,
+      alert_key: 'global:topology_move',
+      state: 'resolved',
+      first_seen_ts: ctx.nowTs,
+      last_seen_ts: ctx.nowTs,
+      last_sent_ts: null,
+      deliverySeq: seq,
+      pendingRecoveryOnAck: null
+    };
+    this.deliveryCache.set(mKey, row);
+    this.markChanged(ctx.changed, row);
+    this.enqueue(
+      this.makeEvent(
+        target.user,
+        target.role,
+        target.dest,
+        nodeId,
+        meta,
+        'global:topology_move',
+        'topology_move',
+        'alert',
+        reason,
+        ctx.nowTs,
+        seq
+      )
+    );
+  }
+
   private evaluateGlobalTopologyMoves(target: UserEvalTarget, ctx: EvaluateContext): void {
     if (ctx.isBaseline || ctx.confirmedMoves.size === 0) return;
+    const eligibleMoves: {
+      readonly nodeId: string;
+      readonly node: TopologyNode;
+      readonly move: { readonly from: string; readonly to: string };
+    }[] = [];
     for (const [nodeId, move] of ctx.confirmedMoves) {
       const node = ctx.nodesById.get(nodeId);
       if (!node) continue;
-      const mKey = dKey(target.user, nodeId, 'global:topology_move');
-      const existingM = this.deliveryCache.get(mKey);
-      const cooldownOk =
-        !existingM?.last_sent_ts || ctx.nowTs - existingM.last_sent_ts >= target.effectiveCooldown;
-      if (!cooldownOk) continue;
-      const seq = this.nextSeq();
-      const row: DeliveryTrack = {
-        username_lower: target.user,
-        node_id: nodeId,
-        alert_key: 'global:topology_move',
-        state: 'resolved',
-        first_seen_ts: ctx.nowTs,
-        last_seen_ts: ctx.nowTs,
-        last_sent_ts: null,
-        deliverySeq: seq,
-        pendingRecoveryOnAck: null
-      };
-      this.deliveryCache.set(mKey, row);
-      this.markChanged(ctx.changed, row);
-      this.enqueue(
-        this.makeEvent(
+      if (
+        !this.isTopologyMoveCooldownOk(target.user, nodeId, ctx.nowTs, target.effectiveCooldown)
+      ) {
+        continue;
+      }
+      eligibleMoves.push({ nodeId, node, move });
+    }
+    if (eligibleMoves.length === 0) return;
+    if (eligibleMoves.length >= TOPOLOGY_MOVE_STORM_THRESHOLD) {
+      if (
+        !this.isTopologyMoveCooldownOk(
           target.user,
-          target.role,
-          target.dest,
-          nodeId,
-          nodeMetaOf(node, ctx.parentsByTarget.get(nodeId)?.[0] ?? null),
-          'global:topology_move',
-          'topology_move',
-          'alert',
-          `Cambio de puerto físico: ${move.from} → ${move.to}`,
+          TOPOLOGY_MOVE_BATCH_NODE_ID,
           ctx.nowTs,
-          seq
+          target.effectiveCooldown
         )
+      ) {
+        return;
+      }
+      const batchReason = buildTopologyMoveBatchReason(
+        eligibleMoves.map((m) => ({ name: m.node.name }))
+      );
+      this.emitTopologyMoveEvent(
+        target,
+        ctx,
+        TOPOLOGY_MOVE_BATCH_NODE_ID,
+        TOPOLOGY_MOVE_BATCH_META,
+        batchReason
+      );
+      return;
+    }
+    for (const entry of eligibleMoves) {
+      this.emitTopologyMoveEvent(
+        target,
+        ctx,
+        entry.nodeId,
+        nodeMetaOf(entry.node, ctx.parentsByTarget.get(entry.nodeId)?.[0] ?? null),
+        `Cambio de puerto físico: ${entry.move.from} → ${entry.move.to}`
       );
     }
   }
@@ -1488,7 +1609,12 @@ export class TelegramEvaluator {
     );
     const alertsByNode = this.buildCollapsedNodeAlerts(nodes, nodeOverrides, thresholds);
     const attachments = this.computeAttachments(nodesById, links);
-    const confirmedMoves = this.updateAttachmentTracks(attachments, nowTs, isBaseline);
+    const confirmedMoves = this.updateAttachmentTracks(
+      attachments,
+      nowTs,
+      isBaseline,
+      health.failingManagedDeviceIds
+    );
 
     const ctx: EvaluateContext = {
       nodes,

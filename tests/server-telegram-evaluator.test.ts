@@ -836,4 +836,235 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
     expect(dispatched).toHaveLength(2);
     expect(dispatched[1]?.iconKey).toBe('printer_supply');
   });
+
+  function setupMoveEvaluator(holdDownSec: number, cooldownSec: number) {
+    const db = makeDb();
+    upsertUserTelegramSettings(db.getConnection(), {
+      username_lower: 'franco',
+      enabled: true,
+      chat_id: '12345678',
+      thread_id: null,
+      notify_new_intruder: false,
+      notify_ip_conflict: false,
+      notify_topology_move: true,
+      cooldown_sec: cooldownSec,
+      updated_at: 100
+    });
+    const dispatched: TelegramNotificationEvent[] = [];
+    const evaluator = new TelegramEvaluator({
+      db,
+      holdDownSec,
+      defaultCooldownSec: cooldownSec,
+      resolveActiveAccounts: () => new Map([['franco', { role: 'admin', assignedChatId: null }]]),
+      enqueue: (ev) => dispatched.push(ev),
+      cancelUnsentAlert: () => true
+    });
+    evaluator.hydrateFromDb();
+    return { evaluator, dispatched };
+  }
+
+  it('ignores port alias renames and hub-to-switch transitions on the same physical port', () => {
+    const { evaluator, dispatched } = setupMoveEvaluator(30, 0);
+    const sw: TopologyNode = {
+      id: 'switch:192.168.1.145',
+      name: 'POSTES',
+      type: 'switch',
+      status: 'up',
+      source: 'fdb'
+    };
+    const hub: TopologyNode = {
+      id: 'hub:voip',
+      name: 'VoIP-Taller',
+      type: 'hub',
+      status: 'up',
+      source: 'fdb'
+    };
+    const h1: TopologyNode = { id: 'h1', name: 'PC1', type: 'host', status: 'up', source: 'fdb' };
+    const h2: TopologyNode = { id: 'h2', name: 'PC2', type: 'host', status: 'up', source: 'fdb' };
+
+    const linksBase: TopologyLink[] = [
+      { source: sw.id, target: h1.id, status: 'up', label: 'Port1' },
+      { source: sw.id, target: h2.id, status: 'up', label: 'GigabitEthernet4' }
+    ];
+    const linksRenamedAndHub: TopologyLink[] = [
+      { source: sw.id, target: hub.id, status: 'up', label: 'Port1 (VoIP-Taller)' },
+      { source: hub.id, target: h1.id, status: 'up', label: 'Port1' },
+      { source: sw.id, target: h2.id, status: 'up', label: 'GigabitEthernet4(OFI)' }
+    ];
+
+    evaluator.evaluate(
+      [sw, h1, h2],
+      linksBase,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1000,
+      true
+    );
+    evaluator.evaluate(
+      [sw, hub, h1, h2],
+      linksRenamedAndHub,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1090,
+      true
+    );
+    evaluator.evaluate(
+      [sw, hub, h1, h2],
+      linksRenamedAndHub,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1130,
+      true
+    );
+    expect(dispatched).toHaveLength(0);
+  });
+
+  it('freezes topology_move and resets candidate when parent switch ID with colons is failing', () => {
+    const { evaluator, dispatched } = setupMoveEvaluator(30, 0);
+    const sw: TopologyNode = {
+      id: 'switch:192.168.1.145',
+      name: 'POSTES',
+      type: 'switch',
+      status: 'up',
+      source: 'fdb'
+    };
+    const h1: TopologyNode = { id: 'h1', name: 'PC1', type: 'host', status: 'up', source: 'fdb' };
+    const link1: TopologyLink[] = [
+      { source: sw.id, target: h1.id, status: 'up', label: 'Ether 1' }
+    ];
+    const link2: TopologyLink[] = [
+      { source: sw.id, target: h1.id, status: 'up', label: 'Ether 2' }
+    ];
+    const healthFail: CollectorHealthSnapshot = {
+      ...HEALTH_OK,
+      failingManagedDeviceIds: new Set([sw.id])
+    };
+
+    evaluator.evaluate([sw, h1], link1, new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1000, true);
+    // First moved poll while healthy builds candidate (poll 1)
+    evaluator.evaluate([sw, h1], link2, new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1090, true);
+    // Parent fails -> must freeze and reset candidate
+    evaluator.evaluate([sw, h1], link2, new Map(), healthFail, DEFAULT_THRESHOLDS, 1130, true);
+    // First healthy poll after failure -> candidate was reset, so poll 1 only (0 alerts)
+    evaluator.evaluate([sw, h1], link2, new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1170, true);
+    expect(dispatched).toHaveLength(0);
+  });
+
+  it('batches mass topology_move storms into a single summary alert respecting cooldown', () => {
+    const { evaluator, dispatched } = setupMoveEvaluator(30, 300);
+    const sw: TopologyNode = {
+      id: 'sw1',
+      name: 'SW1',
+      type: 'switch',
+      status: 'up',
+      source: 'fdb'
+    };
+    const hosts: TopologyNode[] = Array.from({ length: 5 }, (_, i) => ({
+      id: `h${i + 1}`,
+      name: `PC${i + 1}`,
+      type: 'host',
+      status: 'up',
+      source: 'fdb'
+    }));
+    const linksA: TopologyLink[] = hosts.map((h, i) => ({
+      source: sw.id,
+      target: h.id,
+      status: 'up',
+      label: `Ether ${i + 1}`
+    }));
+    const linksB: TopologyLink[] = hosts.map((h, i) => ({
+      source: sw.id,
+      target: h.id,
+      status: 'up',
+      label: `Ether ${i + 11}`
+    }));
+    const linksC: TopologyLink[] = hosts.map((h, i) => ({
+      source: sw.id,
+      target: h.id,
+      status: 'up',
+      label: `Ether ${i + 21}`
+    }));
+
+    evaluator.evaluate(
+      [sw, ...hosts],
+      linksA,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1000,
+      true
+    );
+    evaluator.evaluate(
+      [sw, ...hosts],
+      linksB,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1090,
+      true
+    );
+    evaluator.evaluate(
+      [sw, ...hosts],
+      linksB,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1130,
+      true
+    );
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]?.nodeId).toBe('global:topology_move:batch');
+    expect(dispatched[0]?.alertKey).toBe('global:topology_move');
+
+    // Immediate second storm within 300s cooldown -> 0 additional alerts
+    evaluator.evaluate(
+      [sw, ...hosts],
+      linksC,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1150,
+      true
+    );
+    evaluator.evaluate(
+      [sw, ...hosts],
+      linksC,
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1190,
+      true
+    );
+    expect(dispatched).toHaveLength(1);
+  });
+
+  it('silently absorbs topology moves confirming inside the post-baseline grace period', () => {
+    const { evaluator, dispatched } = setupMoveEvaluator(30, 0);
+    const sw: TopologyNode = {
+      id: 'sw1',
+      name: 'SW1',
+      type: 'switch',
+      status: 'up',
+      source: 'fdb'
+    };
+    const h1: TopologyNode = { id: 'h1', name: 'PC1', type: 'host', status: 'up', source: 'fdb' };
+    const link1: TopologyLink[] = [
+      { source: sw.id, target: h1.id, status: 'up', label: 'Ether 1' }
+    ];
+    const link2: TopologyLink[] = [
+      { source: sw.id, target: h1.id, status: 'up', label: 'Ether 2' }
+    ];
+
+    evaluator.evaluate([sw, h1], link1, new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1000, true);
+    evaluator.evaluate([sw, h1], link2, new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1010, true);
+    evaluator.evaluate([sw, h1], link2, new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1045, true);
+    expect(dispatched).toHaveLength(0);
+
+    // Subsequent poll after grace period confirms no alert because confirmed was silently updated
+    evaluator.evaluate([sw, h1], link2, new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1080, true);
+    expect(dispatched).toHaveLength(0);
+  });
 });

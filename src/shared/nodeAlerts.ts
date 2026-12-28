@@ -499,9 +499,10 @@ function pushPrinterFlagAlerts(
     if (flag === 'noToner' && hasInkCrit) continue;
     if (flag === 'lowToner' && (hasInkCrit || hasInkWarn)) continue;
     const cat = PRINTER_SUPPLY_FLAGS.has(flag) ? 'printer_supply' : 'printer_fault';
+    const icon = cat === 'printer_supply' ? 'printerSupply' : 'printerFault';
     if (PRINTER_CRIT_FLAGS.has(flag)) {
       alerts.push({
-        icon: 'printerSupply',
+        icon,
         level: 'crit',
         label: formatPrinterErrorFlag(flag),
         category: cat,
@@ -509,7 +510,7 @@ function pushPrinterFlagAlerts(
       });
     } else if (PRINTER_WARN_FLAGS.has(flag)) {
       alerts.push({
-        icon: 'printerSupply',
+        icon,
         level: 'warn',
         label: formatPrinterErrorFlag(flag),
         category: cat,
@@ -521,7 +522,7 @@ function pushPrinterFlagAlerts(
     for (const c of p.covers) {
       if (c.status === 'open' || c.status === 'interlockOpen') {
         alerts.push({
-          icon: 'printerSupply',
+          icon: 'printerFault',
           level: 'crit',
           label: `Tapa abierta (${c.descr})`,
           category: 'printer_fault',
@@ -540,7 +541,7 @@ function pushPrinterAlertTableEntries(
   for (const entry of p.alerts) {
     if (entry.severity === 'critical') {
       alerts.push({
-        icon: 'printerSupply',
+        icon: 'printerFault',
         level: 'crit',
         label: entry.description || 'Alerta crítica de impresora',
         category: 'printer_fault',
@@ -548,7 +549,7 @@ function pushPrinterAlertTableEntries(
       });
     } else if (entry.severity === 'warning' || entry.severity === 'warningBinaryChangeEvent') {
       alerts.push({
-        icon: 'printerSupply',
+        icon: 'printerFault',
         level: 'warn',
         label: entry.description || 'Advertencia de impresora',
         category: 'printer_fault',

@@ -26,7 +26,8 @@ export const ALERT_ICON_KEYS = [
   'shield',
   'intruder',
   'ipConflict',
-  'printerSupply'
+  'printerSupply',
+  'printerFault'
 ] as const;
 
 export type AlertIconKey = (typeof ALERT_ICON_KEYS)[number];

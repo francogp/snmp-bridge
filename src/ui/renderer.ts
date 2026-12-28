@@ -82,7 +82,11 @@ export function renderStatusBar(container: HTMLElement, collectors?: CollectorsM
   for (const item of collectStatusItems(collectors)) {
     const wrap = hEl('span');
     wrap.appendChild(hEl('span', `sb-dot sb-${item.status}`));
-    const ageTxt = item.age !== null && item.age !== undefined ? ` (${item.age}s)` : '';
+    const hasAge = item.age !== null && item.age !== undefined;
+    if (hasAge) {
+      wrap.setAttribute('title', `Última lectura hace ${item.age}s`);
+    }
+    const ageTxt = hasAge && item.status !== 'up' ? ` (${item.age}s)` : '';
     wrap.appendChild(document.createTextNode(`${item.label}${ageTxt}`));
     container.appendChild(wrap);
   }

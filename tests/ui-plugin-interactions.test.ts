@@ -356,9 +356,8 @@ describe('ui/plugin interactions', () => {
 
     const main = container.querySelector('.sb-main') as HTMLElement;
     const detailPanel = container.querySelector('.sb-detail-panel') as HTMLElement;
-    const buttons = [...container.querySelectorAll('button')];
-    const topoBtn = buttons.find((b) => b.textContent?.includes('Topología'));
-    const histBtn = buttons.find((b) => b.textContent?.includes('Histórico'));
+    const topoBtn = container.querySelector<HTMLButtonElement>('#sb-tab-topo');
+    const histBtn = container.querySelector<HTMLButtonElement>('#sb-tab-hist');
     const settingsBtn = container.querySelector<HTMLButtonElement>('#sb-tab-settings');
 
     openRouterDetail();

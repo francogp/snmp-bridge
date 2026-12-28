@@ -277,22 +277,17 @@ test.describe('Playwright parity: TS/Vite topology UI', () => {
         await expect(tsPage.locator('#app')).toHaveAttribute('data-refresh-seconds', REFRESH_SEC);
       }
 
-      // 1. Header controls & button labels (normalize diacritics for Topología / Histórico)
-      const stripDiacritics = (text: string): string =>
-        text
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase();
-      const tsHeaderText = stripDiacritics((await tsPage.locator('header').textContent()) ?? '');
-      for (const label of [
-        'Refrescar',
-        'Centrar todo',
-        'Topologia',
-        'Historico',
-        'Expandir hosts'
-      ]) {
-        expect(tsHeaderText).toContain(stripDiacritics(label));
+      // 1. Header controls (icon-only buttons expose accessible aria-label/title)
+      for (const [selector, label] of [
+        ['#sb-btn-refresh', 'Refrescar'],
+        ['#sb-btn-fit', 'Centrar todo'],
+        ['#sb-tab-topo', 'Topología'],
+        ['#sb-tab-hist', 'Histórico'],
+        ['#sb-tab-settings', 'Configuración']
+      ] as const) {
+        await expect(tsPage.locator(selector)).toHaveAttribute('aria-label', label);
       }
+      await expect(tsPage.locator('header')).toContainText('Expandir hosts');
 
       // 2. Legend item count and group titles
       const tsLegendTexts = await tsPage.locator('.sb-lg-item').allTextContents();

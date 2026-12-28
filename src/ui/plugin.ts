@@ -53,6 +53,7 @@ import {
   requestReportClientError
 } from './errorsApi.ts';
 import { toggleQueuesCollapsed } from './gauges.ts';
+import { installGlobalTitleTooltips } from './globalTooltip.ts';
 import {
   listHistoryFilterOptions,
   renderHistoryCharts,
@@ -187,6 +188,7 @@ export function mountTopologyWidget(
       forwardClientError(opts.scope ?? 'ui:toast', msg, null, 'error');
     }
   });
+  const globalTooltips = installGlobalTitleTooltips(root);
   const onWindowError = (ev: ErrorEvent): void => {
     const err = ev.error instanceof Error ? ev.error : null;
     forwardClientError(
@@ -206,25 +208,32 @@ export function mountTopologyWidget(
   const header = hEl('header', 'sb-header');
   const headerLeft = hEl('div', 'sb-header-left');
 
-  const BTN_ICON_SIZE = 12;
-  const setRefreshBtnIdle = (btn: HTMLButtonElement): void => {
-    btn.textContent = '';
-    btn.append(
-      createFaIconSvg(FA_UI_ICONS.refresh, { size: BTN_ICON_SIZE }),
-      globalThis.document.createTextNode('Refrescar')
+  const BTN_ICON_SIZE = 13;
+  const createHeaderIconBtn = (
+    id: string,
+    label: string,
+    icon: Parameters<typeof createFaIconSvg>[0],
+    extraClass = ''
+  ): HTMLButtonElement => {
+    const btn = hEl(
+      'button',
+      extraClass ? `sb-btn sb-btn-icon ${extraClass}` : 'sb-btn sb-btn-icon'
     );
+    btn.id = id;
+    btn.type = 'button';
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+    const svg = createFaIconSvg(icon, { size: BTN_ICON_SIZE });
+    svg.setAttribute('aria-hidden', 'true');
+    btn.appendChild(svg);
+    return btn;
   };
-  const refreshBtn = hEl('button', 'sb-btn');
-  refreshBtn.id = 'sb-btn-refresh';
-  refreshBtn.type = 'button';
-  setRefreshBtnIdle(refreshBtn);
-  const fitBtn = hEl('button', 'sb-btn');
-  fitBtn.id = 'sb-btn-fit';
-  fitBtn.type = 'button';
-  fitBtn.append(
-    createFaIconSvg(FA_UI_ICONS.crosshairs, { size: BTN_ICON_SIZE }),
-    globalThis.document.createTextNode('Centrar todo')
-  );
+  const setRefreshBtnIdle = (btn: HTMLButtonElement): void => {
+    btn.setAttribute('aria-label', 'Refrescar');
+    btn.setAttribute('title', 'Refrescar');
+  };
+  const refreshBtn = createHeaderIconBtn('sb-btn-refresh', 'Refrescar', FA_UI_ICONS.refresh);
+  const fitBtn = createHeaderIconBtn('sb-btn-fit', 'Centrar todo', FA_UI_ICONS.crosshairs);
   const titleWrap = hEl(
     'div',
     'sb-title-wrap',
@@ -232,23 +241,17 @@ export function mountTopologyWidget(
   );
 
   const tabs = hEl('div', 'sb-tabs');
-  const tabTopo = hEl('button', 'sb-btn sb-active', 'Topología');
-  tabTopo.id = 'sb-tab-topo';
-  tabTopo.type = 'button';
+  const tabTopo = createHeaderIconBtn(
+    'sb-tab-topo',
+    'Topología',
+    FA_UI_ICONS.diagramProject,
+    'sb-active'
+  );
   tabTopo.setAttribute('aria-pressed', 'true');
-  const tabHist = hEl('button', 'sb-btn', 'Histórico');
-  tabHist.id = 'sb-tab-hist';
-  tabHist.type = 'button';
+  const tabHist = createHeaderIconBtn('sb-tab-hist', 'Histórico', FA_UI_ICONS.chartLine);
   tabHist.setAttribute('aria-pressed', 'false');
-  const tabSettings = hEl('button', 'sb-btn sb-btn-icon');
-  tabSettings.id = 'sb-tab-settings';
-  tabSettings.type = 'button';
-  tabSettings.setAttribute('aria-label', 'Configuración');
-  tabSettings.setAttribute('title', 'Configuración');
+  const tabSettings = createHeaderIconBtn('sb-tab-settings', 'Configuración', FA_UI_ICONS.gear);
   tabSettings.setAttribute('aria-pressed', 'false');
-  const gearIcon = createFaIconSvg(FA_UI_ICONS.gear, { size: BTN_ICON_SIZE });
-  gearIcon.setAttribute('aria-hidden', 'true');
-  tabSettings.appendChild(gearIcon);
   tabs.append(tabTopo, tabHist, tabSettings);
 
   const expandLabel = hEl('label', 'sb-toggle-opt');
@@ -2216,7 +2219,8 @@ export function mountTopologyWidget(
   bind(refreshBtn, 'click', () => {
     void (async () => {
       refreshBtn.disabled = true;
-      refreshBtn.textContent = 'Refrescando…';
+      refreshBtn.setAttribute('aria-label', 'Refrescando…');
+      refreshBtn.setAttribute('title', 'Refrescando…');
       try {
         const res = await fetchFn(`${baseUrl}/topology/refresh`, { method: 'POST' });
         if (res.status === HTTP_UNAUTHORIZED) {
@@ -2238,7 +2242,9 @@ export function mountTopologyWidget(
             if (etag) lastEtag = etag;
             if (data.topology) renderGraph(data.topology);
           } else if (data.cooldown_seconds !== null && data.cooldown_seconds !== undefined) {
-            refreshBtn.textContent = `Esperá ${data.cooldown_seconds}s`;
+            const waitMsg = `Esperá ${data.cooldown_seconds}s`;
+            refreshBtn.setAttribute('aria-label', waitMsg);
+            refreshBtn.setAttribute('title', waitMsg);
             const COOLDOWN_NOTICE_MS = 1500;
             await new Promise((r) => setTimeout(r, COOLDOWN_NOTICE_MS));
           }
@@ -2336,6 +2342,7 @@ export function mountTopologyWidget(
       globalThis.window?.removeEventListener('error', onWindowError);
       globalThis.window?.removeEventListener('unhandledrejection', onWindowUnhandledRejection);
       toasts.destroy();
+      globalTooltips.destroy();
       histLoadingRegion.destroy();
       errorsPanel.destroy();
       usersPanel.destroy();

@@ -294,4 +294,34 @@ describe('Option F anchoring UI & native <dialog> WoL modal', () => {
       });
     }
   });
+
+  it('opens cleanly on plain HTTP LAN origins where crypto.randomUUID is unavailable', async () => {
+    const root = document.createElement('div');
+    root.className = 'sb-topo-root';
+    document.body.appendChild(root);
+    const node = makeWolStandbyNode('up');
+
+    const prevCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: {}
+    });
+    try {
+      const promise = openWolConfirmModal({
+        root,
+        node,
+        onConfirm: vi.fn()
+      });
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.sb-wol-dialog');
+      expect(dialog).not.toBeNull();
+      dialog?.close('cancel');
+      await expect(promise).resolves.toBe(false);
+    } finally {
+      if (prevCrypto) {
+        Object.defineProperty(globalThis, 'crypto', prevCrypto);
+      } else {
+        Reflect.deleteProperty(globalThis, 'crypto');
+      }
+    }
+  });
 });

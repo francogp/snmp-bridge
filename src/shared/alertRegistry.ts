@@ -175,7 +175,7 @@ export const ALERT_CATEGORY_REGISTRY = [
   },
   {
     id: 'printer_fault',
-    icon: 'printerSupply',
+    icon: 'printerFault',
     label: 'Atasco / error',
     telegramLabel: 'Atasco / error impresora',
     telegramScope: 'node',

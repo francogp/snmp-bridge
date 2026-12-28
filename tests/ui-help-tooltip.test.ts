@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vite-plus/test';
 
+import { installGlobalTitleTooltips } from '../src/ui/globalTooltip.ts';
 import { createHelpTooltip } from '../src/ui/helpTooltip.ts';
 
 describe('createHelpTooltip', () => {
@@ -95,5 +96,112 @@ describe('createHelpTooltip', () => {
     Object.defineProperty(closeEvent, 'newState', { value: 'closed' });
     popover?.dispatchEvent(closeEvent);
     expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
+describe('installGlobalTitleTooltips', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('migrates title to data-sb-title, supports dynamic title updates, and clears on empty title', () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const handle = installGlobalTitleTooltips(root);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('aria-label', 'Refrescar');
+    btn.setAttribute('title', 'Última lectura hace 10s');
+    root.appendChild(btn);
+
+    btn.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    const pop = root.querySelector<HTMLElement>('.sb-global-tip-popover');
+    expect(pop).not.toBeNull();
+    expect(pop?.getAttribute('data-open')).toBe('true');
+    expect(pop?.textContent).toBe('Última lectura hace 10s');
+    expect(btn.getAttribute('title')).toBeNull();
+    expect(btn.getAttribute('data-sb-title')).toBe('Última lectura hace 10s');
+    expect(btn.getAttribute('aria-describedby')).toBe(pop?.id ?? null);
+
+    // Dynamic update after first hover
+    btn.setAttribute('title', 'Última lectura hace 250s');
+    btn.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    expect(pop?.textContent).toBe('Última lectura hace 250s');
+    expect(btn.getAttribute('data-sb-title')).toBe('Última lectura hace 250s');
+    expect(btn.getAttribute('title')).toBeNull();
+
+    // Empty title hides open tooltip and clears data-sb-title
+    btn.setAttribute('title', '');
+    btn.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    expect(pop?.getAttribute('data-open')).toBeNull();
+    expect(btn.getAttribute('data-sb-title')).toBeNull();
+    expect(btn.getAttribute('aria-describedby')).toBeNull();
+
+    handle.destroy();
+  });
+
+  it('creates unique IDs across mounts, preserves aria-describedby tokens, and skips duplicates', () => {
+    const rootA = document.createElement('div');
+    const rootB = document.createElement('div');
+    document.body.append(rootA, rootB);
+    const hA = installGlobalTitleTooltips(rootA);
+    const hB = installGlobalTitleTooltips(rootB);
+
+    const popA = rootA.querySelector<HTMLElement>('.sb-global-tip-popover');
+    const popB = rootB.querySelector<HTMLElement>('.sb-global-tip-popover');
+    expect(popA?.id).toBeTruthy();
+    expect(popB?.id).toBeTruthy();
+    expect(popA?.id).not.toBe(popB?.id);
+
+    // Same as aria-label -> no aria-describedby added
+    const iconBtn = document.createElement('button');
+    iconBtn.setAttribute('aria-label', 'Topología');
+    iconBtn.setAttribute('title', 'Topología');
+    rootA.appendChild(iconBtn);
+    iconBtn.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    expect(iconBtn.getAttribute('aria-describedby')).toBeNull();
+
+    // Extra description with pre-existing token -> preserves token and removes only popA.id on Escape
+    const field = document.createElement('button');
+    field.setAttribute('aria-label', 'Impresora');
+    field.setAttribute('aria-describedby', 'existing-desc');
+    field.setAttribute('title', 'Última lectura hace 212s');
+    rootA.appendChild(field);
+    field.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    expect(field.getAttribute('aria-describedby')).toBe(`existing-desc ${popA?.id ?? ''}`);
+
+    const escEv = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.dispatchEvent(escEv);
+    expect(escEv.defaultPrevented).toBe(true);
+    expect(popA?.getAttribute('data-open')).toBeNull();
+    expect(field.getAttribute('aria-describedby')).toBe('existing-desc');
+
+    hA.destroy();
+    hB.destroy();
+    expect(rootA.querySelector('.sb-global-tip-popover')).toBeNull();
+    expect(rootB.querySelector('.sb-global-tip-popover')).toBeNull();
+  });
+
+  it('ignores pointerout onto child SVG and cleans up on destroy while open', () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const handle = installGlobalTitleTooltips(root);
+
+    const btn = document.createElement('button');
+    btn.setAttribute('title', 'Centrar todo');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    btn.appendChild(svg);
+    root.appendChild(btn);
+
+    btn.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    const pop = root.querySelector<HTMLElement>('.sb-global-tip-popover');
+    expect(pop?.getAttribute('data-open')).toBe('true');
+
+    btn.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: svg }));
+    expect(pop?.getAttribute('data-open')).toBe('true');
+
+    handle.destroy();
+    expect(root.querySelector('.sb-global-tip-popover')).toBeNull();
   });
 });

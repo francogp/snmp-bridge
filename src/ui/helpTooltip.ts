@@ -16,11 +16,16 @@ export interface HelpTooltipOptions {
 }
 
 const HELP_ICON_SIZE = 12;
-const HOVER_CLOSE_DELAY_MS = 180;
+export const HOVER_CLOSE_DELAY_MS = 180;
 const runtimeCleanups = new WeakMap<Document, Array<() => void>>();
 let autoIdCounter = 0;
 
-function supportsHintPopover(): boolean {
+export function nextTooltipId(): number {
+  autoIdCounter += 1;
+  return autoIdCounter;
+}
+
+export function supportsHintPopover(): boolean {
   const doc = globalThis.document;
   if (!doc) return false;
   const probe = doc.createElement('div');
@@ -161,9 +166,9 @@ export function createHelpTooltip(opts: HelpTooltipOptions): HTMLElement {
   const doc = globalThis.document;
   ensureHelpTooltipRuntime(doc);
 
-  autoIdCounter += 1;
-  const popoverId = opts.id ?? `sb-help-tip-${String(autoIdCounter)}`;
-  const anchorName = `--sb-tip-${String(autoIdCounter)}`;
+  const idSeq = nextTooltipId();
+  const popoverId = opts.id ?? `sb-help-tip-${String(idSeq)}`;
+  const anchorName = `--sb-tip-${String(idSeq)}`;
 
   const wrap = hEl('span', 'sb-help-tip');
 

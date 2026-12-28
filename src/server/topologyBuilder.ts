@@ -59,6 +59,7 @@ import {
 import { applyPrinterEnrichment } from './topologyPrinter.ts';
 import { appendRetainedOfflineNodes } from './topologyRetained.ts';
 import {
+  buildUniqueNameToId,
   inferMultiDeviceTree,
   type ParentTuple,
   type TreeDeviceInput,
@@ -265,19 +266,22 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   const pushNode = createNodePusher(seen, nodes, input.nodeOverrides, input.oui);
 
   const ctx: HostBuildCtx = { input, allIpsByMac, lanArpByMac };
+  const managedNameToId = buildUniqueNameToId(input.devices.values());
   const nvrLinkCtx: PortLinkCtx = {
     switches,
     routers,
     managedMacs,
     depthMap,
-    defaultParentId: switches[0]?.id ?? routers[0]?.id
+    defaultParentId: switches[0]?.id ?? routers[0]?.id,
+    managedNameToId
   };
   const wifiLinkCtx: PortLinkCtx = {
     switches,
     routers,
     managedMacs,
     depthMap,
-    defaultParentId: routers[0]?.id
+    defaultParentId: routers[0]?.id,
+    managedNameToId
   };
   const linkedByPrimary = seedExplicitLinkedMacs(
     input.wifiData.clients,
@@ -293,6 +297,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     parentMap,
     depthMap,
     managedMacs,
+    managedNameToId,
     ctx,
     placedMacs,
     pushNode,

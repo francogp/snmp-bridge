@@ -21,7 +21,7 @@ import { MS_PER_SECOND, type ManagedDevice } from './pollerUtils.ts';
 import { classificationToJson, classifyMultiMacPort } from './portClassifier.ts';
 import { resolveEndpointNodeId, setParentLink } from './topologyAssembly.ts';
 import type { TopologyBuildInput } from './topologyBuilder.ts';
-import { type ParentTuple, WAN_NAME_RE } from './topologyTree.ts';
+import { type ParentTuple, resolvePortLabelManagedDeviceId, WAN_NAME_RE } from './topologyTree.ts';
 import { extractUrlHostname } from './tplinkHttpHelpers.ts';
 
 export const MAX_STALE_MISSES = 3;
@@ -61,13 +61,14 @@ function buildRouterAccessPortMeta(
     NonNullable<NonNullable<ManagedDevice['metrics']>['interfaces']>[number]
   >,
   managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
   apMacs?: ReadonlySet<string>
 ): ActiveAccessPort | null {
   if (defaultWanIdx.has(ifIdx)) return null;
-  if (isUplinkPort(r, macsOnPort, managedMacs, apMacs)) return null;
   const iface = ifacesByIf.get(ifIdx);
   if (iface && iface.status !== 'up') return null;
   const ifName = firstNonEmpty(iface?.name);
+  if (isUplinkPort(r, macsOnPort, managedMacs, managedNameToId, ifName, apMacs)) return null;
   if (ifName && (/^bridge/i.test(ifName) || WAN_NAME_RE.test(ifName))) return null;
   const portInfo: ActivePortMeta | undefined = ifName
     ? {
@@ -84,6 +85,7 @@ function buildRouterAccessPortMeta(
 function appendRouterAccessPorts(
   routers: readonly ManagedDevice[],
   managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
   out: ActiveAccessPort[],
   apMacs?: ReadonlySet<string>
 ): void {
@@ -101,6 +103,7 @@ function appendRouterAccessPorts(
         defaultWanIdx,
         ifacesByIf,
         managedMacs,
+        managedNameToId,
         apMacs
       );
       if (entry) out.push(entry);
@@ -112,6 +115,7 @@ function iterActiveAccessPorts(
   switches: readonly ManagedDevice[],
   depthMap: ReadonlyMap<string, number>,
   managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
   routers: readonly ManagedDevice[] = [],
   apMacs?: ReadonlySet<string>
 ): ActiveAccessPort[] {
@@ -120,9 +124,11 @@ function iterActiveAccessPorts(
     const portsByIf = new Map((sw.metrics?.ports ?? []).map((p) => [p.if_index, p]));
     const byPort = groupFdbByPort(sw);
     for (const [ifIdx, macsOnPort] of [...byPort.entries()].sort(([a], [b]) => a - b)) {
-      if (isUplinkPort(sw, macsOnPort, managedMacs, apMacs)) continue;
       const rawPort = portsByIf.get(ifIdx);
       if (rawPort && rawPort.status !== 'up') continue;
+      if (isUplinkPort(sw, macsOnPort, managedMacs, managedNameToId, rawPort?.display, apMacs)) {
+        continue;
+      }
       const portInfo: ActivePortMeta | undefined = rawPort
         ? {
             port: rawPort.port,
@@ -135,7 +141,7 @@ function iterActiveAccessPorts(
       out.push({ sw, ifIdx, macsOnPort, portInfo });
     }
   }
-  appendRouterAccessPorts(routers, managedMacs, out, apMacs);
+  appendRouterAccessPorts(routers, managedMacs, managedNameToId, out, apMacs);
   return out;
 }
 
@@ -229,19 +235,22 @@ export interface PortLinkCtx {
   readonly managedMacs: ReadonlySet<string>;
   readonly depthMap: ReadonlyMap<string, number>;
   readonly defaultParentId: string | undefined;
+  readonly managedNameToId: ReadonlyMap<string, string>;
 }
 
 function isUplinkPort(
   sw: ManagedDevice,
   macsOnPort: ReadonlySet<string>,
   managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
+  portLabel?: string | null,
   apMacs?: ReadonlySet<string>
 ): boolean {
   for (const m of macsOnPort) {
     if (managedMacs.has(m) && !sw.macs.has(m)) return true;
     if (apMacs?.has(m)) return true;
   }
-  return false;
+  return resolvePortLabelManagedDeviceId(portLabel, sw.id, managedNameToId) !== null;
 }
 
 function groupFdbByPort(sw: ManagedDevice): Map<number, Set<string>> {
@@ -274,7 +283,8 @@ function resolveDevicePortLink(
   for (const port of iterActiveAccessPorts(
     linkCtx.switches,
     linkCtx.depthMap,
-    linkCtx.managedMacs
+    linkCtx.managedMacs,
+    linkCtx.managedNameToId
   )) {
     if (!port.macsOnPort.has(normMac)) continue;
     const label = firstNonEmpty(port.portInfo?.display) ?? `if${String(port.ifIdx)}`;
@@ -673,6 +683,7 @@ function appendSwitchAccessHosts(
   routers: readonly ManagedDevice[],
   depthMap: ReadonlyMap<string, number>,
   managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
   ctx: HostBuildCtx,
   placedMacs: Set<string>,
   pushNode: (node: TopologyNode) => boolean,
@@ -746,6 +757,7 @@ function appendSwitchAccessHosts(
     switches,
     depthMap,
     managedMacs,
+    managedNameToId,
     routers,
     apMacs
   )) {
@@ -799,6 +811,7 @@ export function appendSwitchNodes(
   parentMap: ReadonlyMap<string, ParentTuple>,
   depthMap: ReadonlyMap<string, number>,
   managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
   ctx: HostBuildCtx,
   placedMacs: Set<string>,
   pushNode: (node: TopologyNode) => boolean,
@@ -860,6 +873,7 @@ export function appendSwitchNodes(
     routers,
     depthMap,
     managedMacs,
+    managedNameToId,
     ctx,
     placedMacs,
     pushNode,

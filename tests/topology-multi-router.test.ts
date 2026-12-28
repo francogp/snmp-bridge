@@ -363,4 +363,386 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
     expect(depthMap.get(tramites.id)).toBe(5);
     expect(depthMap.get(cajeros.id)).toBe(5);
   });
+
+  it('prevents a labeled uplink port from hijacking a sibling switch when the router MAC ages out (Case 1)', () => {
+    const ofiCevt = makeRouterDevice(
+      'router',
+      '192.168.0.1',
+      'OFI-CEVT-001361',
+      ['D0:EA:11:36:64:9E'],
+      1,
+      'SFP-1-WAN'
+    );
+    const dcCore = makeSwitch(
+      'switch',
+      '192.168.1.171',
+      'DC-CORE-000973',
+      '18:FD:74:16:2D:06',
+      [
+        { if_index: 1, display: 'SFP1', speed_mbps: 10000 },
+        { if_index: 9, display: 'SFP9 (TRONC-PB-001375)', speed_mbps: 10000 },
+        { if_index: 10, display: 'SFP10 (PISO2-000571)', speed_mbps: 10000 }
+      ],
+      [
+        { if_index: 1, mac: 'D0:EA:11:36:64:9E' },
+        { if_index: 9, mac: '04:F4:1C:A3:F9:FA' },
+        { if_index: 9, mac: '04:F4:1C:A3:F9:FB' },
+        { if_index: 10, mac: 'AA:BB:CC:00:05:71' },
+        { if_index: 10, mac: 'AA:BB:CC:00:11:91' }
+      ]
+    );
+    const siblingPb = makeSwitch(
+      'switch:192.168.1.199',
+      '192.168.1.199',
+      'SIBLING-PB-001399',
+      '04:F4:1C:A3:F9:FB',
+      [{ if_index: 1, display: 'SFP1', speed_mbps: 10000 }],
+      []
+    );
+    const troncPb = makeSwitch(
+      'switch:192.168.1.195',
+      '192.168.1.195',
+      'TRONC-PB-001375',
+      '04:F4:1C:A3:F9:FA',
+      [{ if_index: 17, display: 'SFP1', speed_mbps: 10000 }],
+      [{ if_index: 17, mac: 'D0:EA:11:36:64:9E' }]
+    );
+    const piso2 = makeSwitch(
+      'switch:192.168.1.172',
+      '192.168.1.172',
+      'PISO2-000571',
+      'AA:BB:CC:00:05:71',
+      [
+        { if_index: 1, display: 'SFP1', speed_mbps: 10000 },
+        { if_index: 2, display: 'Port2 (USUARIOS-001191)', speed_mbps: 1000 }
+      ],
+      [
+        { if_index: 1, mac: 'D0:EA:11:36:64:9E' },
+        { if_index: 2, mac: 'AA:BB:CC:00:11:91' }
+      ]
+    );
+    // Router MAC aged out on Port1 (PISO2-000571), but TRONC-PB-001375 is still seen there (dlCount = 1 < 2 on DC-CORE SFP9).
+    const usuarios = makeSwitch(
+      'switch:192.168.1.168',
+      '192.168.1.168',
+      'USUARIOS-001191',
+      'AA:BB:CC:00:11:91',
+      [{ if_index: 1, display: 'Port1 (PISO2-000571)', speed_mbps: 1000 }],
+      [{ if_index: 1, mac: '04:F4:1C:A3:F9:FA' }]
+    );
+
+    const { parentMap } = inferMultiDeviceTree(
+      [ofiCevt],
+      [dcCore, piso2, usuarios, troncPb, siblingPb],
+      new Map(),
+      new Map()
+    );
+
+    expect(parentMap.get(piso2.id)?.[0]).toBe(dcCore.id);
+    expect(parentMap.get(usuarios.id)?.[0]).toBe(piso2.id);
+    expect(parentMap.get(troncPb.id)?.[0]).toBe(dcCore.id);
+    expect(parentMap.get(troncPb.id)?.[1]).toBe('SFP9 (TRONC-PB-001375)');
+  });
+
+  it('blocks an unlabeled uplink port from hijacking a sibling switch when an ancestor MAC is in its FDB (Case 2)', () => {
+    const ofiCevt = makeRouterDevice(
+      'router',
+      '192.168.0.1',
+      'OFI-CEVT-001361',
+      ['D0:EA:11:36:64:9E'],
+      1,
+      'SFP-1-WAN'
+    );
+    const dcCore = makeSwitch(
+      'switch',
+      '192.168.1.171',
+      'DC-CORE-000973',
+      '18:FD:74:16:2D:06',
+      [
+        { if_index: 1, display: 'SFP1', speed_mbps: 10000 },
+        { if_index: 9, display: 'SFP9', speed_mbps: 10000 },
+        { if_index: 10, display: 'SFP10', speed_mbps: 10000 }
+      ],
+      [
+        { if_index: 1, mac: 'D0:EA:11:36:64:9E' },
+        { if_index: 9, mac: '04:F4:1C:A3:F9:FA' },
+        { if_index: 9, mac: 'AA:BB:CC:00:99:99' },
+        { if_index: 9, mac: 'AA:BB:CC:00:99:98' },
+        { if_index: 10, mac: 'AA:BB:CC:00:05:71' },
+        { if_index: 10, mac: 'AA:BB:CC:00:11:91' }
+      ]
+    );
+    const piso2 = makeSwitch(
+      'switch:192.168.1.172',
+      '192.168.1.172',
+      'PISO2-000571',
+      'AA:BB:CC:00:05:71',
+      [
+        { if_index: 1, display: 'SFP1', speed_mbps: 10000 },
+        { if_index: 2, display: 'Port2', speed_mbps: 1000 }
+      ],
+      [
+        { if_index: 1, mac: 'D0:EA:11:36:64:9E' },
+        { if_index: 2, mac: 'AA:BB:CC:00:11:91' }
+      ]
+    );
+    // Unlabeled port sees ancestor PISO2 MAC AND TRONC-PB MAC (no router MAC); ordered before TRONC-PB.
+    const usuarios = makeSwitch(
+      'switch:192.168.1.168',
+      '192.168.1.168',
+      'USUARIOS-001191',
+      'AA:BB:CC:00:11:91',
+      [{ if_index: 1, display: 'ether1', speed_mbps: 1000 }],
+      [
+        { if_index: 1, mac: 'AA:BB:CC:00:05:71' },
+        { if_index: 1, mac: '04:F4:1C:A3:F9:FA' }
+      ]
+    );
+    const troncPb = makeSwitch(
+      'switch:192.168.1.195',
+      '192.168.1.195',
+      'TRONC-PB-001375',
+      '04:F4:1C:A3:F9:FA',
+      [{ if_index: 17, display: 'SFP1', speed_mbps: 10000 }],
+      [{ if_index: 17, mac: 'D0:EA:11:36:64:9E' }]
+    );
+    const siblingPb = makeSwitch(
+      'switch:192.168.1.199',
+      '192.168.1.199',
+      'SIBLING-PB-001399',
+      'AA:BB:CC:00:99:99',
+      [{ if_index: 1, display: 'SFP1', speed_mbps: 10000 }],
+      []
+    );
+    const siblingPb2 = makeSwitch(
+      'switch:192.168.1.198',
+      '192.168.1.198',
+      'SIBLING-PB-001398',
+      'AA:BB:CC:00:99:98',
+      [{ if_index: 1, display: 'SFP1', speed_mbps: 10000 }],
+      []
+    );
+
+    const { parentMap } = inferMultiDeviceTree(
+      [ofiCevt],
+      [dcCore, piso2, usuarios, troncPb, siblingPb, siblingPb2],
+      new Map(),
+      new Map()
+    );
+
+    expect(parentMap.get(piso2.id)?.[0]).toBe(dcCore.id);
+    expect(parentMap.get(usuarios.id)?.[0]).toBe(piso2.id);
+    expect(parentMap.get(troncPb.id)?.[0]).toBe(dcCore.id);
+  });
+
+  it('preserves indirect child fallback on labeled port when intermediate switch is down (Case 3)', () => {
+    const ofiCevt = makeRouterDevice(
+      'router',
+      '192.168.0.1',
+      'OFI-CEVT-001361',
+      ['D0:EA:11:36:64:9E'],
+      1,
+      'SFP-1-WAN'
+    );
+    const dcCore = makeSwitch(
+      'switch',
+      '192.168.1.171',
+      'DC-CORE-000973',
+      '18:FD:74:16:2D:06',
+      [
+        { if_index: 1, display: 'SFP1', speed_mbps: 10000 },
+        { if_index: 2, display: 'SFP2 (DC-01-000545)', speed_mbps: 10000 }
+      ],
+      [
+        { if_index: 1, mac: 'D0:EA:11:36:64:9E' },
+        { if_index: 2, mac: 'AA:BB:CC:00:05:71' }
+      ]
+    );
+    // Intermediate switch DC-01 is down / has empty FDB.
+    const dc01 = makeSwitch(
+      'switch:192.168.1.170',
+      '192.168.1.170',
+      'DC-01-000545',
+      'AA:BB:CC:00:05:45',
+      [{ if_index: 1, display: 'SFP1', speed_mbps: 10000 }],
+      []
+    );
+    const piso2 = makeSwitch(
+      'switch:192.168.1.172',
+      '192.168.1.172',
+      'PISO2-000571',
+      'AA:BB:CC:00:05:71',
+      [{ if_index: 1, display: 'SFP1', speed_mbps: 10000 }],
+      [{ if_index: 1, mac: 'D0:EA:11:36:64:9E' }]
+    );
+
+    const { parentMap } = inferMultiDeviceTree(
+      [ofiCevt],
+      [dcCore, dc01, piso2],
+      new Map(),
+      new Map()
+    );
+
+    expect(parentMap.get(dcCore.id)?.[0]).toBe(ofiCevt.id);
+    expect(parentMap.get(piso2.id)?.[0]).toBe(dcCore.id);
+    expect(parentMap.get(piso2.id)?.[1]).toBe('SFP2 (DC-01-000545)');
+  });
+
+  it('prefers an unlabeled router-uplink port over a port labeled with another managed switch (Case 4)', () => {
+    const ofiCevt = makeRouterDevice(
+      'router',
+      '192.168.0.1',
+      'OFI-CEVT-001361',
+      ['D0:EA:11:36:64:9E'],
+      1,
+      'SFP-1-WAN'
+    );
+    const dcCore = makeSwitch(
+      'switch',
+      '192.168.1.171',
+      'DC-CORE-000973',
+      '18:FD:74:16:2D:06',
+      [
+        { if_index: 11, display: 'SFP11 (NODO-LAB-000720)', speed_mbps: 10000 },
+        { if_index: 1, display: 'SFP1', speed_mbps: 10000 }
+      ],
+      [
+        { if_index: 11, mac: 'D0:EA:11:36:64:9E' },
+        { if_index: 1, mac: 'D0:EA:11:36:64:9E' }
+      ]
+    );
+    const nodoLab = makeSwitch(
+      'switch:192.168.1.180',
+      '192.168.1.180',
+      'NODO-LAB-000720',
+      'AA:BB:CC:00:07:20',
+      [{ if_index: 1, display: 'SFP1', speed_mbps: 10000 }],
+      []
+    );
+
+    const { parentMap } = inferMultiDeviceTree([ofiCevt], [dcCore, nodoLab], new Map(), new Map());
+
+    expect(parentMap.get(dcCore.id)?.[0]).toBe(ofiCevt.id);
+    expect(parentMap.get(dcCore.id)?.[1]).toBe('SFP1');
+  });
+
+  it('does not emit a synthetic ghost hub on a port labeled with another managed switch (Case 5)', () => {
+    const ofiCevt = makeRouterDevice(
+      'router',
+      '192.168.0.1',
+      'OFI-CEVT-001361',
+      ['D0:EA:11:36:64:9E'],
+      1,
+      'SFP-1-WAN'
+    );
+    const piso2: ManagedDevice = {
+      id: 'switch:192.168.1.172',
+      ip: '192.168.1.172',
+      name: 'PISO2-000571',
+      role: 'switch',
+      version: '3',
+      sys_descr: 'SwitchOS',
+      macs: new Set(['AA:BB:CC:00:05:71']),
+      metrics: {
+        ports: [
+          {
+            if_index: 1,
+            port: 'sfp1',
+            label: 'sfp1',
+            display: 'SFP1',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        bridge_mac: 'AA:BB:CC:00:05:71',
+        fdb: [{ if_index: 1, mac: 'D0:EA:11:36:64:9E', bridge_port: 1, status: 3 }]
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+    const usuarios: ManagedDevice = {
+      id: 'switch:192.168.1.168',
+      ip: '192.168.1.168',
+      name: 'USUARIOS-001191',
+      role: 'switch',
+      version: '3',
+      sys_descr: 'SwitchOS',
+      macs: new Set(['AA:BB:CC:00:11:91']),
+      metrics: {
+        ports: [
+          {
+            if_index: 1,
+            port: 'ether1',
+            label: 'Port1 (PISO2-000571)',
+            display: 'Port1 (PISO2-000571)',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        bridge_mac: 'AA:BB:CC:00:11:91',
+        fdb: [
+          { if_index: 1, mac: '10:00:00:00:00:01', bridge_port: 1, status: 3 },
+          { if_index: 1, mac: '10:00:00:00:00:02', bridge_port: 1, status: 3 },
+          { if_index: 1, mac: '10:00:00:00:00:03', bridge_port: 1, status: 3 },
+          { if_index: 1, mac: '10:00:00:00:00:04', bridge_port: 1, status: 3 }
+        ]
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+
+    const settings = loadSettings({
+      ...TEST_AUTH_ENV,
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: ':memory:',
+      LAN_CIDR: '192.168.0.0/24',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.0.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      OUI_LOOKUP_ENABLED: 'false'
+    });
+    const input: TopologyBuildInput = {
+      settings,
+      devices: new Map<string, ManagedDevice>([
+        [ofiCevt.id, ofiCevt],
+        [piso2.id, piso2],
+        [usuarios.id, usuarios]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => null } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      dhcpLeases: new Map(),
+      localArpRows: [],
+      freshLocalArpRows: [],
+      nodeOverrides: new Map(),
+      nodeIdentities: new Map(),
+      portAnchors: new Map(),
+      offlineNodes: new Map(),
+      lastKnownNodes: new Map(),
+      lastKnownLinks: new Map(),
+      lastOnlineTs: new Map(),
+      hostSnmpStats: new Map(),
+      nowTs: 1000
+    };
+
+    const { payload } = buildTopologyPayload(input);
+    expect(payload.nodes.some((n) => n.id === 'hub:switch:192.168.1.168:if1')).toBe(false);
+    expect(payload.links.some((l) => l.source === 'switch:192.168.1.168')).toBe(false);
+  });
 });

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 
 import { describe, expect, it } from 'vite-plus/test';
 
+import { getTplinkDispatcher, setTplinkTlsInsecure } from '../src/server/tplinkHttpHelpers.ts';
 import {
   enumBand,
   filterGhostDuplicates,
@@ -21,7 +22,9 @@ import {
   buildSignature,
   generateAesPair,
   hashTplinkPassword,
+  md5TplinkPassword,
   rsaEncryptHex,
+  rsaPkcs1ChunkedHex,
   TplinkRouterSGClient
 } from '../src/server/tplinkProtocol.ts';
 import { makeRsaHexPair } from './helpers/tplinkRsa.ts';
@@ -400,5 +403,27 @@ describe('server/tplinkClient helpers', () => {
       tx_rate_mbps: 65,
       rx_rate_mbps: 72.2
     });
+  });
+
+  it('toggles TP-Link-scoped insecure TLS dispatcher without mutating global fetch', () => {
+    setTplinkTlsInsecure(false);
+    expect(getTplinkDispatcher()).toBeUndefined();
+    setTplinkTlsInsecure(true);
+    expect(getTplinkDispatcher()).toBeDefined();
+    setTplinkTlsInsecure(false);
+    expect(getTplinkDispatcher()).toBeUndefined();
+  });
+
+  it('computes 32-char MD5 password hash and chunked RSA PKCS1 v1.5 signature for AX50 512-bit keys', () => {
+    const hash = md5TplinkPassword('secret', '');
+    expect(hash).toMatch(/^[0-9a-f]{32}$/);
+    expect(hash).toBe(createHash('md5').update('adminsecret', 'utf8').digest('hex'));
+
+    const { modHex, expHex } = makeRsaHexPair();
+    const sigPlain = `k=1234567890123456&i=6543210987654321&h=${hash}&s=123456789`;
+    const sign = rsaPkcs1ChunkedHex(sigPlain, modHex, expHex);
+    // 84 bytes split into 2 chunks of 53 bytes -> 2 * modHex.length hex chars.
+    expect(sign).toHaveLength(modHex.length * 2);
+    expect(sign).toMatch(/^[0-9a-f]+$/);
   });
 });

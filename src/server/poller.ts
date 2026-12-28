@@ -93,10 +93,18 @@ import {
   type DbPortAnchor,
   type MetricsDB
 } from './db.ts';
+import {
+  deduplicateManagedDevices,
+  extractDerivedOwnerId,
+  findExistingDeviceByIdentity,
+  isDerivedFromDeviceId,
+  registerDeviceIp
+} from './deviceIdentity.ts';
 import type { DhcpLeaseEntry, RawDhcpConflict } from './dhcpClient.ts';
 import { isMacLinkedToOtherNode } from './nodeIdentityGuard.ts';
 import { collectNvr, type NvrPayload } from './nvrClient.ts';
 import { type OfflineTrackerState, syncOfflineTransitions } from './pollerOffline.ts';
+import { filterRestoredTopology, seedWarmHostState } from './pollerSnapshotRestore.ts';
 import {
   ageSec,
   collectAllSwitchPortLabels,
@@ -525,8 +533,74 @@ export class BridgeState {
 
   private collectManagedIps(): Set<string> {
     const out = new Set<string>();
-    for (const d of this.devices.values()) out.add(d.ip);
+    for (const d of this.devices.values()) {
+      out.add(d.ip);
+      for (const altIp of d.alt_ips ?? []) out.add(altIp);
+    }
     return out;
+  }
+
+  private deduplicateAndEvictDevices(): string[] {
+    const removedIds = deduplicateManagedDevices(this.devices, this.ipToDevId, (ip) =>
+      this.isInLanCidrs(ip)
+    );
+    if (removedIds.length > 0) this.evictMergedDeviceIds(removedIds);
+    return removedIds;
+  }
+
+  private evictOrphanedDerivedNodes(snapshotNodes: readonly TopologyNode[]): Set<string> {
+    const dbOffline = this.db.getOfflineNodes();
+    const orphans = new Set<string>();
+    const check = (nodeId: string): void => {
+      const ownerId = extractDerivedOwnerId(nodeId);
+      if (ownerId && !this.devices.has(ownerId) && !dbOffline.has(ownerId)) {
+        orphans.add(nodeId);
+      }
+    };
+    for (const id of dbOffline.keys()) check(id);
+    for (const n of snapshotNodes) check(n.id);
+    if (orphans.size > 0) {
+      this.db.clearOfflineNodes([...orphans]);
+      for (const id of orphans) {
+        this.offlineNodes.delete(id);
+        this.evictLastKnownNode(id);
+      }
+    }
+    return orphans;
+  }
+
+  private evictMergedDeviceIds(removedIds: readonly string[]): void {
+    if (removedIds.length === 0) return;
+    const isEvicted = (candidateId: string): boolean =>
+      removedIds.some((rid) => isDerivedFromDeviceId(candidateId, rid));
+    const toEvict = new Set<string>(removedIds);
+    const collect = (keys: Iterable<string>): void => {
+      for (const k of keys) {
+        if (isEvicted(k)) toEvict.add(k);
+      }
+    };
+    collect(this.offlineNodes.keys());
+    collect(this.db.getOfflineNodes().keys());
+    collect(this.lastKnownNodes.keys());
+    collect(this.lastKnownLinks.keys());
+    collect(this.lastOnlineTs.keys());
+    collect(this.lastKnownBand.keys());
+    collect(this.topoEmptyStreak.keys());
+    collect(this.lastParents.keys());
+    const evictedList = [...toEvict];
+    this.db.clearOfflineNodes(evictedList);
+    for (const id of evictedList) {
+      this.offlineNodes.delete(id);
+      this.evictLastKnownNode(id);
+      this.lldpById.delete(id);
+      this.topoEmptyStreak.delete(id);
+      this.topoEmptyStreak.delete(`${id}:arp`);
+      this.topoEmptyStreak.delete(`${id}:fdb`);
+      this.lastParents.delete(id);
+    }
+    for (const [childId, parentEntry] of this.lastParents) {
+      if (toEvict.has(parentEntry[0])) this.lastParents.delete(childId);
+    }
   }
 
   private collectSweepCandidates(): string[] {
@@ -573,6 +647,10 @@ export class BridgeState {
       if (info.role === 'router' || (info.role === 'switch' && dev.role !== 'router')) {
         dev.role = info.role;
       }
+      if (info.engine_id) dev.engine_id = info.engine_id;
+      if (info.bridge_mac && isEligiblePhysicalMac(info.bridge_mac)) {
+        dev.macs.add(info.bridge_mac);
+      }
       dev.version = info.version;
     });
     this.rebuildTopology();
@@ -616,18 +694,41 @@ export class BridgeState {
             return;
           }
           if (info && (info.role === 'router' || info.role === 'switch')) {
-            const did = `${info.role}:${ipStr}`;
-            const dev = this.ensureDevice(
-              did,
-              ipStr,
-              info.sys_name.trim() || ipStr,
+            const probeMacs: string[] = [];
+            if (info.bridge_mac && isEligiblePhysicalMac(info.bridge_mac)) {
+              probeMacs.push(info.bridge_mac);
+            }
+            const curArpMac = arpMacByIp.get(ipStr);
+            if (curArpMac && isEligiblePhysicalMac(curArpMac)) {
+              probeMacs.push(curArpMac);
+            }
+            const existing = findExistingDeviceByIdentity(
+              this.devices.values(),
               info.role,
-              info.version
+              info.engine_id,
+              probeMacs,
+              (ip) => this.isInLanCidrs(ip)
             );
-            dev.sys_descr = info.sys_descr.trim();
-            this.ipToDevId.set(ipStr, did);
+            const targetDev =
+              existing ??
+              this.ensureDevice(
+                `${info.role}:${ipStr}`,
+                ipStr,
+                info.sys_name.trim() || ipStr,
+                info.role,
+                info.version
+              );
+            if (existing) {
+              registerDeviceIp(existing, ipStr, this.ipToDevId, (ip) => this.isInLanCidrs(ip));
+            } else {
+              targetDev.sys_descr = info.sys_descr.trim();
+              this.ipToDevId.set(ipStr, targetDev.id);
+              discoveredBatch += 1;
+            }
+            if (!targetDev.engine_id && info.engine_id) targetDev.engine_id = info.engine_id;
+            for (const mac of probeMacs) targetDev.macs.add(mac);
             this.negCache.delete(ipStr);
-            discoveredBatch += 1;
+            if (existing) return;
           } else {
             const prev = this.negCache.get(ipStr);
             const fails = (prev?.fails ?? 0) + 1;
@@ -689,7 +790,9 @@ export class BridgeState {
 
   private getRestQueuesForDevice(dev: ManagedDevice): readonly SimpleQueueRestEntry[] {
     if (dev.role !== 'router' || !this.s.routerRestTargets.length) return [];
-    const target = this.s.routerRestTargets.find((t) => t.hostname === dev.ip);
+    const target = this.s.routerRestTargets.find(
+      (t) => t.hostname === dev.ip || dev.alt_ips?.includes(t.hostname) === true
+    );
     if (!target) return [];
     return this.routerQueuesByHost.get(target.hostname) ?? [];
   }
@@ -998,6 +1101,7 @@ export class BridgeState {
           // Keep last topology snapshot
         }
       });
+      this.deduplicateAndEvictDevices();
       if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
       await this.discoverHostSnmpv3(opts);
     })();
@@ -1438,6 +1542,14 @@ export class BridgeState {
       if (ident.node_id === nodeId) this.nodeIdentities.delete(k);
     }
     this.purgeDeletedMacAndPrinterState(nodeId);
+    const removedDev = this.devices.get(nodeId);
+    if (removedDev) {
+      this.devices.delete(nodeId);
+      for (const ip of [removedDev.ip, ...(removedDev.alt_ips ?? [])]) {
+        if (this.ipToDevId.get(ip) === nodeId) this.ipToDevId.delete(ip);
+      }
+      this.evictMergedDeviceIds([nodeId]);
+    }
     this.offlineNodes.delete(nodeId);
     this.nodeOverrides.delete(nodeId);
     this.evictLastKnownNode(nodeId);
@@ -2102,43 +2214,16 @@ export class BridgeState {
   }
 
   private seedWarmHostStateFromSnapshot(nodes: readonly TopologyNode[], nowTs: number): void {
-    for (const n of nodes) {
-      if (n.ip && 'printer' in n && n.printer) {
-        const pMac = normalizeMac(n.mac);
-        this.printerData.set(n.ip, {
-          ip: n.ip,
-          mac: pMac,
-          serial: n.printer.serial_number,
-          telemetry: n.printer,
-          last_ok_ts: n.printer.polled_at,
-          miss_count: 0,
-          error: null
-        });
-      }
-      if (n.type !== 'host' || !n.ip) continue;
-      const mac = normalizeMac(n.mac);
-      if (mac && this.isInLanCidrs(n.ip)) {
-        this.lastLocalArpByMac.set(mac, { ip: n.ip, mac, seenTs: nowTs });
-      }
-      const hasSnmpMetrics =
-        n.is_hypervisor === true ||
-        n.cpu_pct !== null ||
-        n.mem_used_pct !== null ||
-        Boolean(n.storage?.length);
-      if (!hasSnmpMetrics) continue;
-      this.hostSnmpStats.set(n.ip, {
-        ...(n.is_hypervisor ? { is_hypervisor: true } : {}),
-        ...(n.cpu_pct !== null && n.cpu_pct !== undefined ? { cpu_pct: n.cpu_pct } : {}),
-        ...(n.mem_used_pct !== null && n.mem_used_pct !== undefined
-          ? { mem_used_pct: n.mem_used_pct }
-          : {}),
-        ...(n.storage ? { storage: n.storage } : {}),
-        ...(n.storage_used_pct !== null && n.storage_used_pct !== undefined
-          ? { storage_used_pct: n.storage_used_pct }
-          : {}),
-        ...(n.uptime_sec !== null && n.uptime_sec !== undefined ? { uptime_sec: n.uptime_sec } : {})
-      });
-    }
+    seedWarmHostState(
+      {
+        printerData: this.printerData,
+        lastLocalArpByMac: this.lastLocalArpByMac,
+        hostSnmpStats: this.hostSnmpStats,
+        isInLanCidrs: (ip) => this.isInLanCidrs(ip)
+      },
+      nodes,
+      nowTs
+    );
   }
 
   public loadSnapshotFromDb(): boolean {
@@ -2148,27 +2233,22 @@ export class BridgeState {
     for (const [id, dev] of restored.devices) {
       this.devices.set(id, dev);
       if (dev.ip) this.ipToDevId.set(dev.ip, id);
+      for (const altIp of dev.alt_ips ?? []) this.ipToDevId.set(altIp, id);
     }
     this.lastOnlineTs = restored.lastOnlineTs;
+    const removedIds = this.deduplicateAndEvictDevices();
+    const orphanIds = this.evictOrphanedDerivedNodes(restored.topology.nodes);
     this.dhcpLeases = restored.dhcpLeases;
     const primaryHost = this.s.routerRestTargets[0]?.hostname;
     if (primaryHost && restored.routerQueuesRest.length > 0) {
       this.routerQueuesByHost.set(primaryHost, restored.routerQueuesRest);
     }
-    const filteredNodes = restored.topology.nodes.filter(
-      (n) => !isMacLinkedToOtherNode(n.id, n.mac, this.nodeIdentities)
+    const filteredTopology = filterRestoredTopology(
+      restored.topology,
+      orphanIds,
+      removedIds,
+      this.nodeIdentities
     );
-    const validIds = new Set(filteredNodes.map((n) => n.id));
-    const filteredTopology: TopologyPayload =
-      filteredNodes.length === restored.topology.nodes.length
-        ? restored.topology
-        : {
-            ...restored.topology,
-            nodes: filteredNodes,
-            links: restored.topology.links.filter(
-              (l) => validIds.has(l.source) && validIds.has(l.target)
-            )
-          };
     this.topologyPayload = filteredTopology;
     this.seedWarmHostStateFromSnapshot(
       filteredTopology.nodes,

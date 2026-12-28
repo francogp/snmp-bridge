@@ -18,6 +18,20 @@ export interface ArpHeaderAnchor {
   readonly bottomY: number;
 }
 
+function buildLateralElbowPath(
+  xStart: number,
+  yStart: number,
+  xEnd: number,
+  yEnd: number,
+  midX: number
+): string {
+  const dy = Math.abs(yEnd - yStart);
+  if (dy < SNAP_PX) return `M ${xStart},${yStart} H ${xEnd}`;
+  const r = Math.min(CORNER_R, dy / DOUBLE, Math.abs(midX - xStart) / DOUBLE);
+  const dirY = yEnd > yStart ? 1 : -1;
+  return `M ${xStart},${yStart} H ${midX - r} Q ${midX},${yStart} ${midX},${yStart + dirY * r} V ${yEnd - dirY * r} Q ${midX},${yEnd} ${midX + r},${yEnd} H ${xEnd}`;
+}
+
 export function buildLinkPath(
   a: NodePosition,
   b: NodePosition,
@@ -61,13 +75,7 @@ export function buildLinkPath(
     const rxStart = a.x + srcW / DOUBLE;
     const lxEnd = b.x - tgtW / DOUBLE;
     const midX = rxStart + LATERAL_MID_OFFSET;
-    const r = Math.min(CORNER_R, Math.abs(b.y - a.y) / DOUBLE, Math.abs(midX - rxStart) / DOUBLE);
-    const dirY = b.y > a.y ? 1 : -1;
-    const pathD =
-      Math.abs(b.y - a.y) < SNAP_PX
-        ? `M ${rxStart},${a.y} H ${lxEnd}`
-        : `M ${rxStart},${a.y} H ${midX - r} Q ${midX},${a.y} ${midX},${a.y + dirY * r} V ${b.y - dirY * r} Q ${midX},${b.y} ${midX + r},${b.y} H ${lxEnd}`;
-    return { pathD, srcH, tgtH };
+    return { pathD: buildLateralElbowPath(rxStart, a.y, lxEnd, b.y, midX), srcH, tgtH };
   }
 
   if (
@@ -91,6 +99,14 @@ export function buildLinkPath(
       srcH,
       tgtH
     };
+  }
+
+  if (srcNode?.type === 'wan' && a.lateralWan) {
+    const lxStart = a.x + srcW / DOUBLE;
+    const rxEnd = b.x - tgtW / DOUBLE;
+    const gap = rxEnd - lxStart;
+    const midX = gap > LATERAL_MID_OFFSET ? lxStart + LATERAL_MID_OFFSET : lxStart + gap / DOUBLE;
+    return { pathD: buildLateralElbowPath(lxStart, a.y, rxEnd, b.y, midX), srcH, tgtH };
   }
 
   if (Math.abs(sx - tx) < SNAP_PX || sy >= ty) {

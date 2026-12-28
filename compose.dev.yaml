@@ -14,6 +14,9 @@ services:
       - '127.0.0.1:${BRIDGE_PORT:-8010}:${BRIDGE_PORT:-8010}'
     env_file:
       - .env
+    environment:
+      # Bind inside the bridge-networked container; host port stays restricted to 127.0.0.1 above.
+      BRIDGE_BIND_HOST: '0.0.0.0'
     volumes:
       - snmp-bridge-data:/app/data
       - ./src:/app/src:ro

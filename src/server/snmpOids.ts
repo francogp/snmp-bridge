@@ -4,6 +4,7 @@
 export const OID_SYS_DESCR = '.1.3.6.1.2.1.1.1.0';
 export const OID_SYS_UPTIME = '.1.3.6.1.2.1.1.3.0';
 export const OID_SYS_NAME = '.1.3.6.1.2.1.1.5.0';
+export const OID_SNMP_ENGINE_ID = '.1.3.6.1.6.3.10.2.1.1.0';
 export const OID_IP_FORWARDING = '.1.3.6.1.2.1.4.1.0';
 export const OID_BRIDGE_NUM_PORTS = '.1.3.6.1.2.1.17.1.2.0';
 export const OID_LLDP_LOC_PORT_DESC = '.1.0.8802.1.1.2.1.3.7.1.4';

@@ -12,6 +12,7 @@ import { isEligiblePhysicalMac, sanitizeSerialNumber } from '../shared/deviceIde
 import { normalizeMac } from '../shared/mac.ts';
 import type { HddDisk, PrinterTelemetry, StorageVolume } from '../shared/types.ts';
 import { snmpPortFor, type Settings } from './config.ts';
+import { normalizeEngineId } from './deviceIdentity.ts';
 import type { PrinterSnmpCredential } from './printerConfig.ts';
 import {
   buildBrotherMetrics,
@@ -36,6 +37,7 @@ import {
   OID_BASE_PORT_IFINDEX,
   OID_BRIDGE_ADDR,
   OID_BRIDGE_NUM_PORTS,
+  OID_SNMP_ENGINE_ID,
   OID_BROTHER_ERROR_HISTORY_TABLE,
   OID_BROTHER_INK_STATUS,
   OID_BROTHER_JOBS_TABLE,
@@ -887,11 +889,36 @@ export class SnmpClient {
         defaultRouteKnown = false;
       }
     }
+    const caps = classifyDeviceCapabilities(sysName, sysDescr, ipFwd, bridgePorts, hasDefaultRoute);
+    let engineId: string | null = null;
+    let bridgeMac: string | null = null;
+    if (caps.role === 'router' || caps.role === 'switch') {
+      try {
+        const idKv = await this.getMulti(
+          hit.ver,
+          hit.cdir,
+          host,
+          [OID_SNMP_ENGINE_ID, OID_BRIDGE_ADDR],
+          this.s.snmpDiscoveryTimeout,
+          this.s.snmpDiscoveryRetries,
+          this.discSem,
+          ['-Ox']
+        );
+        engineId = normalizeEngineId(idKv.get(OID_SNMP_ENGINE_ID));
+        const rawBridgeMac = normalizeMac(idKv.get(OID_BRIDGE_ADDR));
+        bridgeMac = rawBridgeMac && isEligiblePhysicalMac(rawBridgeMac) ? rawBridgeMac : null;
+      } catch {
+        engineId = null;
+        bridgeMac = null;
+      }
+    }
     return {
       ip: host,
       version: hit.ver,
       default_route_known: defaultRouteKnown,
-      ...classifyDeviceCapabilities(sysName, sysDescr, ipFwd, bridgePorts, hasDefaultRoute)
+      engine_id: engineId,
+      bridge_mac: bridgeMac,
+      ...caps
     };
   }
 

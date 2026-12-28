@@ -68,4 +68,6 @@ export interface SnmpProbedDevice extends DeviceCapabilities {
   readonly ip: string;
   readonly version: '3' | '2c';
   readonly default_route_known: boolean;
+  readonly engine_id: string | null;
+  readonly bridge_mac: string | null;
 }

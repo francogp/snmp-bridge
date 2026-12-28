@@ -143,6 +143,7 @@ export interface Settings {
   readonly tplinkEnabled: boolean;
   readonly tplinkHost: string;
   readonly tplinkPassword: string;
+  readonly tplinkTlsInsecure: boolean;
   readonly tplinkTimeout: number;
   readonly tplinkBackoff: number;
   readonly tplinkStaleTtl: number;
@@ -718,6 +719,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     tplinkEnabled,
     tplinkHost,
     tplinkPassword,
+    tplinkTlsInsecure: readBool(env, 'TPLINK_TLS_INSECURE', false),
     tplinkTimeout: readInt(env, 'TPLINK_TIMEOUT_SECONDS', DEFAULT_TPLINK_TIMEOUT, 2),
     tplinkBackoff: readInt(env, 'TPLINK_BACKOFF_SECONDS', DEFAULT_TPLINK_BACKOFF, 10),
     tplinkStaleTtl: readInt(

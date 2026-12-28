@@ -7,11 +7,13 @@ import type { LldpNeighbor } from './snmpTypes.ts';
 export const WAN_NAME_RE = /(isp|wan|pppoe)/i;
 const DEPTH_ITER_PAD = 2;
 
+export type ParentEvidence = 'lldp' | 'fdb' | 'wan_arp' | 'cached';
+
 export type ParentTuple = readonly [
   parentId: string,
   parentPort: string | null,
   childPort: string | null,
-  evidence: string
+  evidence: ParentEvidence
 ];
 
 export interface TreeDeviceInput {
@@ -20,7 +22,11 @@ export interface TreeDeviceInput {
   readonly name?: string | null;
   readonly macs?: Iterable<string>;
   readonly metrics?: {
-    readonly interfaces?: ReadonlyArray<{ readonly name?: string; readonly status?: string }>;
+    readonly interfaces?: ReadonlyArray<{
+      readonly if_index?: number;
+      readonly name?: string;
+      readonly status?: string;
+    }>;
     readonly ports?: ReadonlyArray<{
       readonly if_index: number;
       readonly display?: string;
@@ -29,8 +35,91 @@ export interface TreeDeviceInput {
   } | null;
   readonly topo?: {
     readonly default_wan_if_indices?: readonly number[];
+    readonly arp?: ReadonlyArray<{ readonly if_index: number; readonly mac?: string }>;
     readonly fdb?: ReadonlyArray<{ readonly mac?: string; readonly if_index: number }>;
   } | null;
+}
+
+interface DownstreamRouterInfo {
+  readonly upstreamId: string;
+  readonly childWanPort: string | null;
+}
+
+function getWanIfIndices(dev: TreeDeviceInput): Set<number> {
+  const out = new Set<number>(dev.topo?.default_wan_if_indices ?? []);
+  for (const it of dev.metrics?.interfaces ?? []) {
+    if (it.if_index !== undefined && it.status === 'up' && WAN_NAME_RE.test(it.name ?? '')) {
+      out.add(it.if_index);
+    }
+  }
+  return out;
+}
+
+function removeCyclesFromDownstream(downstreamOf: Map<string, DownstreamRouterInfo>): void {
+  const cycleNodes = new Set<string>();
+  for (const startId of downstreamOf.keys()) {
+    const path: string[] = [];
+    const pos = new Map<string, number>();
+    let cur: string | undefined = startId;
+    while (cur && downstreamOf.has(cur)) {
+      const seenAt = pos.get(cur);
+      if (seenAt !== undefined) {
+        for (const id of path.slice(seenAt)) cycleNodes.add(id);
+        break;
+      }
+      pos.set(cur, path.length);
+      path.push(cur);
+      cur = downstreamOf.get(cur)?.upstreamId;
+    }
+  }
+  for (const id of cycleNodes) downstreamOf.delete(id);
+}
+
+function inferDownstreamRouters(
+  wanRouters: readonly TreeDeviceInput[],
+  macToId: ReadonlyMap<string, string>
+): {
+  downstreamOf: Map<string, DownstreamRouterInfo>;
+  wanArpMacsByRouter: Map<string, Set<string>>;
+} {
+  const wanById = new Map(wanRouters.map((r) => [r.id, r]));
+  const wanArpMacsByRouter = new Map<string, Set<string>>();
+  const wanArpRoutersByRouter = new Map<string, Map<string, string | null>>();
+
+  for (const r of wanRouters) {
+    const wanIdx = getWanIfIndices(r);
+    const ifNameByIdx = new Map<number, string>();
+    for (const it of r.metrics?.interfaces ?? []) {
+      if (it.if_index !== undefined && it.name) ifNameByIdx.set(it.if_index, it.name);
+    }
+    const macSet = new Set<string>();
+    const upstreamMap = new Map<string, string | null>();
+    for (const row of r.topo?.arp ?? []) {
+      if (!row.mac || !wanIdx.has(row.if_index)) continue;
+      macSet.add(row.mac);
+      const uId = macToId.get(row.mac);
+      if (uId && uId !== r.id && wanById.has(uId) && !upstreamMap.has(uId)) {
+        upstreamMap.set(uId, ifNameByIdx.get(row.if_index) ?? null);
+      }
+    }
+    wanArpMacsByRouter.set(r.id, macSet);
+    wanArpRoutersByRouter.set(r.id, upstreamMap);
+  }
+
+  const downstreamOf = new Map<string, DownstreamRouterInfo>();
+  for (const r of wanRouters) {
+    const seenUp = wanArpRoutersByRouter.get(r.id);
+    if (!seenUp || seenUp.size === 0) continue;
+    const candidates = [...seenUp.keys()]
+      .filter((uId) => !wanArpRoutersByRouter.get(uId)?.has(r.id))
+      .sort((a, b) => (wanById.get(a)?.ip ?? a).localeCompare(wanById.get(b)?.ip ?? b));
+    const chosen = candidates[0];
+    if (chosen) {
+      downstreamOf.set(r.id, { upstreamId: chosen, childWanPort: seenUp.get(chosen) ?? null });
+    }
+  }
+  removeCyclesFromDownstream(downstreamOf);
+  return { downstreamOf, wanArpMacsByRouter };
 }
 
 type Cand = readonly [
@@ -40,7 +129,7 @@ type Cand = readonly [
   parentId: string,
   parentPort: string | null,
   childPort: string | null,
-  evidence: string
+  evidence: ParentEvidence
 ];
 
 function collectDeviceIndices(allDevs: ReadonlyMap<string, TreeDeviceInput>): {
@@ -126,42 +215,96 @@ function addLldpCandidates(
   }
 }
 
+function isSwitchUpstreamOfDownstreamRouter(
+  uDev: TreeDeviceInput,
+  rId: string,
+  rootRouterIds: ReadonlySet<string>,
+  downstreamOf: ReadonlyMap<string, DownstreamRouterInfo>,
+  wanArpMacsByRouter: ReadonlyMap<string, ReadonlySet<string>>,
+  directRouterCands: ReadonlyMap<string, readonly [string, string | null, string | null]>
+): boolean {
+  const directParent = directRouterCands.get(uDev.id)?.[0];
+  if (
+    directParent &&
+    (rootRouterIds.has(directParent) || directParent === downstreamOf.get(rId)?.upstreamId)
+  ) {
+    return true;
+  }
+  const wanMacs = wanArpMacsByRouter.get(rId);
+  if (!wanMacs || wanMacs.size === 0) return false;
+  for (const m of uDev.macs ?? []) {
+    if (wanMacs.has(m)) return true;
+  }
+  return false;
+}
+
 function processSwitchFdbPort(
-  uDevId: string,
+  uDev: TreeDeviceInput,
   pmacs: ReadonlySet<string>,
   plbl: string,
   speedMbps: number,
-  allDevs: ReadonlyMap<string, TreeDeviceInput>,
   macToId: ReadonlyMap<string, string>,
   rootRouterIds: ReadonlySet<string>,
-  routerMacs: ReadonlySet<string>,
+  downstreamOf: ReadonlyMap<string, DownstreamRouterInfo>,
+  wanArpMacsByRouter: ReadonlyMap<string, ReadonlySet<string>>,
   directRouterCands: Map<string, readonly [string, string | null, string | null]>,
   candParents: Map<string, Cand[]>
 ): number {
-  const seenRouters: string[] = [];
-  for (const m of pmacs) {
-    if (!routerMacs.has(m)) continue;
-    const rid = macToId.get(m);
-    if (rid && !seenRouters.includes(rid)) seenRouters.push(rid);
-  }
-  if (seenRouters.length > 0) {
-    if (!directRouterCands.has(uDevId)) {
-      seenRouters.sort((a, b) => (allDevs.get(a)?.ip ?? a).localeCompare(allDevs.get(b)?.ip ?? b));
-      const topRouter = seenRouters[0];
-      if (topRouter) directRouterCands.set(uDevId, [topRouter, plbl, null]);
-    }
-    return 0;
-  }
   const seenChildren = new Set<string>();
   for (const m of pmacs) {
     const cid = macToId.get(m);
-    if (cid && cid !== uDevId && !rootRouterIds.has(cid)) seenChildren.add(cid);
+    if (!cid || cid === uDev.id || rootRouterIds.has(cid)) continue;
+    if (
+      downstreamOf.has(cid) &&
+      !isSwitchUpstreamOfDownstreamRouter(
+        uDev,
+        cid,
+        rootRouterIds,
+        downstreamOf,
+        wanArpMacsByRouter,
+        directRouterCands
+      )
+    ) {
+      if (!directRouterCands.has(uDev.id)) {
+        directRouterCands.set(uDev.id, [cid, plbl, null]);
+      }
+      return 0;
+    }
+    seenChildren.add(cid);
   }
   if (!seenChildren.size) return 0;
   for (const vId of seenChildren) {
-    candParents.get(vId)?.push([1, seenChildren.size, -speedMbps, uDevId, plbl, null, 'fdb']);
+    candParents.get(vId)?.push([1, seenChildren.size, -speedMbps, uDev.id, plbl, null, 'fdb']);
   }
   return seenChildren.size;
+}
+
+function collectRootUplinkPorts(
+  uDev: TreeDeviceInput,
+  macsByIf: ReadonlyMap<number, ReadonlySet<string>>,
+  portsByIf: ReadonlyMap<number, { readonly display?: string }>,
+  allDevs: ReadonlyMap<string, TreeDeviceInput>,
+  macToId: ReadonlyMap<string, string>,
+  routerMacs: ReadonlySet<string>,
+  directRouterCands: Map<string, readonly [string, string | null, string | null]>
+): Set<number> {
+  const rootUplinkIfs = new Set<number>();
+  for (const [ifi, pmacs] of macsByIf) {
+    const seenRouters: string[] = [];
+    for (const m of pmacs) {
+      if (!routerMacs.has(m)) continue;
+      const rid = macToId.get(m);
+      if (rid && !seenRouters.includes(rid)) seenRouters.push(rid);
+    }
+    if (seenRouters.length === 0) continue;
+    rootUplinkIfs.add(ifi);
+    if (directRouterCands.has(uDev.id)) continue;
+    seenRouters.sort((a, b) => (allDevs.get(a)?.ip ?? a).localeCompare(allDevs.get(b)?.ip ?? b));
+    const topRouter = seenRouters[0];
+    const plbl = portsByIf.get(ifi)?.display ?? `if${String(ifi)}`;
+    if (topRouter) directRouterCands.set(uDev.id, [topRouter, plbl, null]);
+  }
+  return rootUplinkIfs;
 }
 
 function addFdbCandidates(
@@ -170,6 +313,8 @@ function addFdbCandidates(
   macToId: ReadonlyMap<string, string>,
   rootRouterIds: ReadonlySet<string>,
   routerMacs: ReadonlySet<string>,
+  downstreamOf: ReadonlyMap<string, DownstreamRouterInfo>,
+  wanArpMacsByRouter: ReadonlyMap<string, ReadonlySet<string>>,
   candParents: Map<string, Cand[]>
 ): {
   switchDownlinkCounts: Map<string, number>;
@@ -188,18 +333,30 @@ function addFdbCandidates(
       set.add(row.mac);
       macsByIf.set(row.if_index, set);
     }
+    // Pass A: identify root-router uplink ports across the whole switch before processing children
+    const rootUplinkIfs = collectRootUplinkPorts(
+      uDev,
+      macsByIf,
+      portsByIf,
+      allDevs,
+      macToId,
+      routerMacs,
+      directRouterCands
+    );
+    // Pass B: emit children and downstream-router edges on non-root-uplink ports
     let totalDlDevs = 0;
     for (const [ifi, pmacs] of macsByIf) {
+      if (rootUplinkIfs.has(ifi)) continue;
       const p = portsByIf.get(ifi);
       totalDlDevs += processSwitchFdbPort(
-        uDev.id,
+        uDev,
         pmacs,
         p?.display ?? `if${String(ifi)}`,
         p?.speed_mbps ?? 0,
-        allDevs,
         macToId,
         rootRouterIds,
-        routerMacs,
+        downstreamOf,
+        wanArpMacsByRouter,
         directRouterCands,
         candParents
       );
@@ -252,17 +409,25 @@ function selectBestParents(
       parentMap.set(dev.id, [lldpRoot[3], lldpRoot[4], lldpRoot[5], lldpRoot[6]]);
     }
   }
+  const isAnchoredRouter = (devId: string): boolean => {
+    const target = directRouterCands.get(devId)?.[0];
+    return target !== undefined && (rootRouterIds.has(target) || parentMap.has(target));
+  };
+  const compareDirectRouterCand = (a: TreeDeviceInput, b: TreeDeviceInput): number => {
+    const ra = isAnchoredRouter(a.id) ? 0 : 1;
+    const rb = isAnchoredRouter(b.id) ? 0 : 1;
+    if (ra !== rb) return ra - rb;
+    const da = switchDownlinkCounts.get(a.id) ?? 0;
+    const db = switchDownlinkCounts.get(b.id) ?? 0;
+    if (da !== db) return db - da;
+    return (a.ip ?? a.id).localeCompare(b.ip ?? b.id);
+  };
   // Pass 1b: if no switch anchored via LLDP, anchor the single FDB direct-router switch
-  // with the highest downlink count (the core switch) — never flatten all access switches.
+  // with the highest downlink count (preferring root-router uplinks over downstream routers).
   if (parentMap.size === 0 && directRouterCands.size > 0) {
     const rankedDr = nonRootDevs
       .filter((dev) => directRouterCands.has(dev.id))
-      .sort((a, b) => {
-        const da = switchDownlinkCounts.get(a.id) ?? 0;
-        const db = switchDownlinkCounts.get(b.id) ?? 0;
-        if (da !== db) return db - da;
-        return (a.ip ?? a.id).localeCompare(b.ip ?? b.id);
-      });
+      .sort(compareDirectRouterCand);
     const coreDev = rankedDr[0];
     const dr = coreDev ? directRouterCands.get(coreDev.id) : undefined;
     if (coreDev && dr && !wouldCreateCycle(parentMap, coreDev.id, dr[0])) {
@@ -294,17 +459,23 @@ function selectBestParents(
     }
   };
   expandFromAnchored();
-  // Pass 3 (fallback): attach still-unparented devices via direct FDB router uplink, then expand.
-  let attachedFallback = false;
-  for (const dev of nonRootDevs) {
-    if (parentMap.has(dev.id)) continue;
-    const dr = directRouterCands.get(dev.id);
-    if (dr && !wouldCreateCycle(parentMap, dev.id, dr[0])) {
-      parentMap.set(dev.id, [dr[0], dr[1], null, 'fdb']);
-      attachedFallback = true;
-    }
+  // Pass 3 (fallback): anchor unparented devices via direct FDB router uplink one at a time
+  // (highest downlink count first, preferring already-anchored routers) and expand outward
+  // after each anchor so a downstream router's core switch builds its full LAN tree instead
+  // of flattening every switch onto the router.
+  while (directRouterCands.size > 0) {
+    const nextDev = nonRootDevs
+      .filter((dev) => {
+        if (parentMap.has(dev.id)) return false;
+        const dr = directRouterCands.get(dev.id);
+        return dr !== undefined && !wouldCreateCycle(parentMap, dev.id, dr[0]);
+      })
+      .sort(compareDirectRouterCand)[0];
+    const dr = nextDev ? directRouterCands.get(nextDev.id) : undefined;
+    if (!nextDev || !dr) break;
+    parentMap.set(nextDev.id, [dr[0], dr[1], null, 'fdb']);
+    expandFromAnchored();
   }
-  if (attachedFallback) expandFromAnchored();
   // Pass 4 (last resort): attach any remaining non-root devices even if no root anchor exists.
   assignFromCands(false);
   return parentMap;
@@ -360,7 +531,11 @@ export function inferMultiDeviceTree(
       (it) => it.status === 'up' && WAN_NAME_RE.test(it.name ?? '')
     );
   const wanRouters = routers.filter(hasWan);
-  const rootRouterIds = new Set((wanRouters.length ? wanRouters : routers).map((r) => r.id));
+  const { downstreamOf, wanArpMacsByRouter } = inferDownstreamRouters(wanRouters, macToId);
+  const edgeRouters = wanRouters.filter((r) => !downstreamOf.has(r.id));
+  const rootPool =
+    edgeRouters.length > 0 ? edgeRouters : wanRouters.length > 0 ? wanRouters : routers;
+  const rootRouterIds = new Set(rootPool.map((r) => r.id));
   const routerMacs = new Set<string>();
   for (const r of routers) {
     if (!rootRouterIds.has(r.id)) continue;
@@ -376,8 +551,16 @@ export function inferMultiDeviceTree(
     macToId,
     rootRouterIds,
     routerMacs,
+    downstreamOf,
+    wanArpMacsByRouter,
     candParents
   );
+  for (const [rid, info] of downstreamOf) {
+    const list = candParents.get(rid);
+    if (list && list.length === 0) {
+      list.push([3, 0, 0, info.upstreamId, null, info.childWanPort, 'wan_arp']);
+    }
+  }
   const parentMap = selectBestParents(
     nonRootDevs,
     candParents,

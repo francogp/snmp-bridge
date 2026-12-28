@@ -7,8 +7,8 @@ import { compareStableNodeIdentity } from './layoutSort.ts';
 import { nodeSize } from './nodeGeometry.ts';
 
 const DOUBLE = 2;
-const WAN_GAP_X = 36;
-const WAN_Y = 60;
+export const WAN_LATERAL_OFFSET_X = 156;
+const WAN_LATERAL_GAP_Y = 30;
 const PUB_OFFSET_X = 76;
 const PUB_GAP_Y = 30;
 const PUB_MIN_W = 156;
@@ -36,13 +36,20 @@ export function placeWanNodes(
   }
   for (const [rid, wlist] of wansByRouter) {
     const rp = positions.get(rid);
-    if (!rp) continue;
-    const total = wlist.reduce((s, w) => s + nodeSize(w).w, 0) + (wlist.length - 1) * WAN_GAP_X;
-    let wx = rp.x - total / DOUBLE;
-    for (const w of wlist) {
-      const ww = nodeSize(w).w;
-      positions.set(w.id, { x: wx + ww / DOUBLE, y: WAN_Y });
-      wx += ww + WAN_GAP_X;
+    const routerNode = nodeById.get(rid);
+    if (!rp || !routerNode) continue;
+    const sortedWans = [...wlist].sort(compareStableNodeIdentity);
+    const rSize = nodeSize(routerNode);
+    const rightEdge = rp.x - rSize.w / DOUBLE - WAN_LATERAL_OFFSET_X;
+    let cursorTopY = rp.y - rSize.h / DOUBLE;
+    for (const w of sortedWans) {
+      const ws = nodeSize(w);
+      positions.set(w.id, {
+        x: rightEdge - ws.w / DOUBLE,
+        y: cursorTopY + ws.h / DOUBLE,
+        lateralWan: true
+      });
+      cursorTopY += ws.h + WAN_LATERAL_GAP_Y;
     }
   }
 }

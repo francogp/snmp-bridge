@@ -646,7 +646,9 @@ describe('server/poller offline transition semantics', () => {
       has_default_route: false,
       default_route_known: false,
       is_mikrotik: true,
-      role: 'switch' as const
+      role: 'switch' as const,
+      engine_id: null,
+      bridge_mac: null
     }));
     const { state } = createOfflineTestState({
       probeDevice: probeMock
@@ -666,7 +668,9 @@ describe('server/poller offline transition semantics', () => {
       has_default_route: false,
       default_route_known: true,
       is_mikrotik: true,
-      role: 'switch'
+      role: 'switch',
+      engine_id: null,
+      bridge_mac: null
     });
     await state.refreshDeviceIdentities();
     expect(state.devices.get('router')?.role).toBe('router');
@@ -702,7 +706,9 @@ describe('server/poller offline transition semantics', () => {
       has_default_route: false,
       default_route_known: false,
       is_mikrotik: true,
-      role: 'switch' as const
+      role: 'switch' as const,
+      engine_id: null,
+      bridge_mac: null
     }));
     const state = new BridgeState(
       settings,

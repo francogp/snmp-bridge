@@ -82,8 +82,10 @@ function parseOuiInWorker(text: string): Promise<Map<string, string>> {
       void worker.terminate().finally(cb);
     };
 
-    worker.once('message', (entries: Array<[string, string]>) => {
-      finish(() => resolvePromise(new Map<string, string>(entries)));
+    // Use `on` instead of `once`: Node --watch emits non-array control messages (e.g. watch:import).
+    worker.on('message', (entries: unknown) => {
+      if (!Array.isArray(entries)) return;
+      finish(() => resolvePromise(new Map<string, string>(entries as Array<[string, string]>)));
     });
     worker.once('error', (err) => {
       finish(() => rejectPromise(err instanceof Error ? err : new Error(String(err))));

@@ -6,7 +6,10 @@ import { isRouterFallbackLinkLabel } from '../shared/routerFallbackLabels.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { formatSyntheticLinkLabel } from './detailLabels.ts';
 import type { NodePosition } from './layout.ts';
+import { nodeSize } from './nodeGeometry.ts';
 import { drawPill, drawSignalPill, formatRateCompact } from './rendererPills.ts';
+
+const DEFAULT_NODE_W = 132;
 
 const PUB_COLOR = '#38bdf8';
 const DOUBLE = 2;
@@ -111,6 +114,23 @@ function drawBackhaulLabels(
   });
 }
 
+export function computeWanLabelPosition(
+  a: NodePosition,
+  b: NodePosition,
+  srcW: number,
+  srcH: number,
+  tgtW: number,
+  lateralWan: boolean
+): { x: number; y: number } {
+  if (lateralWan) {
+    return {
+      x: (a.x + srcW / DOUBLE + b.x - tgtW / DOUBLE) / DOUBLE,
+      y: a.y
+    };
+  }
+  return { x: a.x, y: a.y + srcH / DOUBLE + WAN_LABEL_OFFSET };
+}
+
 function drawPortRatePill(
   labelLayer: SVGGElement,
   b: NodePosition,
@@ -146,6 +166,35 @@ function isRouterAccessPortLink(srcType: string | undefined, link: TopologyLink)
   return srcType === 'router' && Boolean(link.label) && !isRouterFallbackLinkLabel(link.label);
 }
 
+function drawWanRatePill(
+  labelLayer: SVGGElement,
+  a: NodePosition,
+  b: NodePosition,
+  srcH: number,
+  link: TopologyLink,
+  srcNode: TopologyNode | undefined,
+  tgtNode: TopologyNode | undefined,
+  stroke: string
+): void {
+  const hasRate =
+    (link.rx_mbps !== null && link.rx_mbps !== undefined) ||
+    (link.tx_mbps !== null && link.tx_mbps !== undefined);
+  const rate = hasRate ? `${link.rx_mbps ?? 0} / ${link.tx_mbps ?? 0} Mbps` : '';
+  const srcW = srcNode ? nodeSize(srcNode).w : DEFAULT_NODE_W;
+  const tgtW = tgtNode ? nodeSize(tgtNode).w : DEFAULT_NODE_W;
+  const pos = computeWanLabelPosition(a, b, srcW, srcH, tgtW, a.lateralWan === true);
+  drawPill(labelLayer, pos.x, pos.y, [link.label ?? '', rate], stroke, '#e4e4e7', FONT_LG);
+}
+
+function isWifiClientTarget(
+  link: TopologyLink,
+  tgtNode: TopologyNode | undefined
+): tgtNode is Extract<TopologyNode, { readonly type: 'wifi_client' | 'host' }> {
+  if (!tgtNode) return false;
+  if (tgtNode.type === 'wifi_client') return true;
+  return tgtNode.type === 'host' && (isWirelessBand(link.band) || link.rssi !== undefined);
+}
+
 export function drawLinkLabel(
   labelLayer: SVGGElement,
   a: NodePosition,
@@ -170,36 +219,29 @@ export function drawLinkLabel(
       '#e0f2fe',
       FONT_SM
     );
-  } else if (link.band === 'backhaul' && link.label) {
+    return;
+  }
+  if (link.band === 'backhaul' && link.label) {
     drawBackhaulLabels(labelLayer, b, tgtH, link.label);
-  } else if (srcType === 'wan') {
-    const rate =
-      (link.rx_mbps !== null && link.rx_mbps !== undefined) ||
-      (link.tx_mbps !== null && link.tx_mbps !== undefined)
-        ? `${link.rx_mbps ?? 0} / ${link.tx_mbps ?? 0} Mbps`
-        : '';
-    drawPill(
-      labelLayer,
-      a.x,
-      a.y + srcH / DOUBLE + WAN_LABEL_OFFSET,
-      [link.label ?? '', rate],
-      stroke,
-      '#e4e4e7',
-      FONT_LG
-    );
-  } else if (tgtType === 'switch' || tgtType === 'router') {
+    return;
+  }
+  if (srcType === 'wan') {
+    drawWanRatePill(labelLayer, a, b, srcH, link, srcNode, tgtNode, stroke);
+    return;
+  }
+  if (tgtType === 'switch' || tgtType === 'router') {
     drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_MD, link, stroke, FONT_LG);
-  } else if (srcType === 'router' && (tgtType === 'ap' || tgtType === 'nvr')) {
-    if (link.label) {
-      drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, link, '#22c55e', FONT_LG);
-    }
-  } else if (
-    tgtNode &&
-    (tgtType === 'wifi_client' ||
-      (tgtType === 'host' && (isWirelessBand(link.band) || link.rssi !== undefined)))
-  ) {
+    return;
+  }
+  if (srcType === 'router' && (tgtType === 'ap' || tgtType === 'nvr') && link.label) {
+    drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, link, '#22c55e', FONT_LG);
+    return;
+  }
+  if (tgtNode && isWifiClientTarget(link, tgtNode)) {
     drawWifiClientLabel(labelLayer, b, tgtH, link, tgtNode, stroke);
-  } else if (
+    return;
+  }
+  if (
     (srcType === 'switch' || isRouterAccessPortLink(srcType, link)) &&
     (tgtType === 'host' || tgtType === 'hub' || tgtType === 'nvr' || tgtType === 'ap')
   ) {

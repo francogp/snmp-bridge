@@ -27,6 +27,26 @@ const VENDOR_LINE_H = 11;
 const PRINTER_INK_STRIP_H = 16;
 const MULTI_IP_SIDE_MARGIN = 22;
 
+export const RACK_EAR_W = 22;
+
+export interface TrustEarSegment {
+  readonly key: 'critical' | 'intruder' | 'saved' | 'ignored';
+  readonly label: string;
+}
+
+export function collectTrustEarSegments(n: TopologyNode): TrustEarSegment[] {
+  const segments: TrustEarSegment[] = [];
+  if (n.alert_mode === 'critical') segments.push({ key: 'critical', label: 'Crítico' });
+  if (n.is_intruder) segments.push({ key: 'intruder', label: 'Intruso' });
+  if (n.saved) segments.push({ key: 'saved', label: 'Guardado' });
+  if (n.alert_mode === 'ignored') segments.push({ key: 'ignored', label: 'Alertas silenciadas' });
+  return segments;
+}
+
+export function trustEarWidth(n: TopologyNode, enabled = true): number {
+  return enabled && collectTrustEarSegments(n).length > 0 ? RACK_EAR_W : 0;
+}
+
 export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: number } {
   const isCam = node.type === 'camera';
   const isWan = node.type === 'wan';

@@ -40,7 +40,13 @@ import type { NodePosition } from './layout.ts';
 import { ANCHOR_TAB_PROTRUSION_PX, hasBottomAnchorTab } from './layoutHostState.ts';
 import { COLOR_CRIT, COLOR_WARN } from './metricThresholds.ts';
 import { nodeColor } from './nodeColors.ts';
-import { nodeSize } from './nodeGeometry.ts';
+import {
+  collectTrustEarSegments,
+  nodeSize,
+  RACK_EAR_W,
+  type TrustEarSegment,
+  trustEarWidth
+} from './nodeGeometry.ts';
 import {
   computeMultiIpChipLayout,
   IP_CHIP_BOTTOM_PAD,
@@ -384,7 +390,6 @@ const ALERT_ICON_SIZE = 11;
 const ALERT_ICON_GAP = 3;
 const ALERT_PILL_PAD = 5;
 
-const RACK_EAR_W = 22;
 const RACK_EAR_ICON_SIZE = 11;
 const RACK_EAR_ICON_GAP = 6;
 const RACK_EAR_INTRUDER_PAD = 3;
@@ -392,20 +397,6 @@ const RACK_EAR_SURFACE = '#14161b';
 const RACK_EAR_SURFACE_INTRUDER = '#241418';
 const RACK_EAR_DIVIDER_OPACITY = '0.45';
 const RACK_EAR_STROKE_PAD = 1;
-
-interface TrustEarSegment {
-  readonly key: 'critical' | 'intruder' | 'saved' | 'ignored';
-  readonly label: string;
-}
-
-function collectTrustEarSegments(n: TopologyNode): TrustEarSegment[] {
-  const segments: TrustEarSegment[] = [];
-  if (n.alert_mode === 'critical') segments.push({ key: 'critical', label: 'Crítico' });
-  if (n.is_intruder) segments.push({ key: 'intruder', label: 'Intruso' });
-  if (n.saved) segments.push({ key: 'saved', label: 'Guardado' });
-  if (n.alert_mode === 'ignored') segments.push({ key: 'ignored', label: 'Alertas silenciadas' });
-  return segments;
-}
 
 function buildRackEarPath(x: number, y: number, w: number, h: number, r: number): string {
   const rr = Math.min(r, w, h / DOUBLE);
@@ -956,10 +947,6 @@ function renderMultiIpChips(
     );
   });
   g.appendChild(chipsG);
-}
-
-function trustEarWidth(n: TopologyNode, enabled = true): number {
-  return enabled && collectTrustEarSegments(n).length > 0 ? RACK_EAR_W : 0;
 }
 
 interface AlertHaloOptions {

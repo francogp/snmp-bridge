@@ -1,10 +1,10 @@
 /**
  * Cross-platform dev Docker launcher: tears down the running stack (preserving volumes),
- * ensures host dist/ui assets exist, starts the live bind-mounted container (rebuilding only
- * when --rebuild is passed), and waits for the /health endpoint.
+ * cleans old dist/ui assets, builds a fresh UI bundle on the host, starts the live
+ * bind-mounted container (rebuilding only when --rebuild is passed), and waits for /health.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -65,11 +65,30 @@ async function waitForHealth(healthUrl: URL, timeoutMs: number): Promise<void> {
   throw new Error(`Timed out waiting for healthy response from ${healthUrl.href}`);
 }
 
+function runBuildUi(rootDir: string): void {
+  const npmCmd = resolveNpmCommand();
+  const buildResult = spawnSync(npmCmd, ['run', 'build:ui'], {
+    cwd: rootDir,
+    stdio: 'inherit',
+    shell: process.platform === 'win32'
+  });
+  if (buildResult.error) {
+    throw new Error(`Failed to build UI bundle: ${buildResult.error.message}`, {
+      cause: buildResult.error
+    });
+  }
+  if (buildResult.status !== 0) {
+    throw new Error(
+      `Failed to build UI bundle: exit code ${String(buildResult.status ?? 'unknown')}`
+    );
+  }
+}
+
 const command = defineCommand({
   meta: {
     name: 'dev-docker',
     description:
-      'Stop current dev container (preserving volumes), ensure dist/ui exists, start with live bind mounts (pass --rebuild for image rebuild), and verify /health'
+      'Stop current dev container (preserving volumes), clean and rebuild dist/ui, start with live bind mounts (pass --rebuild for image rebuild), and verify /health'
   },
   args: {
     composeFile: {
@@ -93,29 +112,13 @@ const command = defineCommand({
     const envContent = readFileSync(envPath, 'utf8');
     const healthUrl = resolveHealthUrl(parseEnvValue(envContent, 'BRIDGE_PORT'));
 
-    const uiIndexPath = path.join(rootDir, 'dist', 'ui', 'index.html');
-    if (!existsSync(uiIndexPath)) {
-      process.stdout.write('[dev:docker] dist/ui missing — running npm run build:ui on host...\n');
-      const npmCmd = resolveNpmCommand();
-      const buildResult = spawnSync(npmCmd, ['run', 'build:ui'], {
-        cwd: rootDir,
-        stdio: 'inherit',
-        shell: process.platform === 'win32'
-      });
-      if (buildResult.error) {
-        throw new Error(`Failed to build initial UI bundle: ${buildResult.error.message}`, {
-          cause: buildResult.error
-        });
-      }
-      if (buildResult.status !== 0) {
-        throw new Error(
-          `Failed to build initial UI bundle: exit code ${String(buildResult.status ?? 'unknown')}`
-        );
-      }
-    }
-
     process.stdout.write('[dev:docker] Stopping existing container (preserving volumes)...\n');
     runDocker(buildComposeDownArgs(args.composeFile), rootDir);
+
+    const distUiDir = path.join(rootDir, 'dist', 'ui');
+    process.stdout.write('[dev:docker] Cleaning old dist/ui and running npm run build:ui...\n');
+    rmSync(distUiDir, { recursive: true, force: true });
+    runBuildUi(rootDir);
 
     const actionLabel = args.rebuild
       ? 'Rebuilding and starting dev container...'

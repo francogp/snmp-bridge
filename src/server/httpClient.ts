@@ -113,7 +113,7 @@ export async function httpPostJson(
   );
 }
 
-function md5Hex(input: string): string {
+export function md5Hex(input: string): string {
   return createHash('md5').update(input, 'utf8').digest('hex');
 }
 

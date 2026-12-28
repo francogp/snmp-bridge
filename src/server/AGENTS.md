@@ -39,6 +39,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [auth.ts](auth.ts) — `AuthService` handling scrypt auth, rate limiting, sliding `HttpOnly` sessions, LRU cache, and role payloads.
 - [config.ts](config.ts) — Environment settings loader (`AUTH_*`, `RETENTION_DAYS <= 365`), `stripIpv4Mapped`, CIDR allowlist matching, and MAC normalization helpers.
 - [db.ts](db.ts) — SQLite WAL metrics storage (`SCHEMA_VERSION = 12`, `error_logs`, `auth_users`, `printer_samples`, Telegram tables), `auth_sessions`, hourly rollup tables, `cleanupOldChunked()`, `getConnection()`, `node_identities`, `port_anchors`, `v2..v11 → v12` migration, and node override persistence.
+- [deviceIdentity.ts](deviceIdentity.ts) — Physical router/switch identity normalization (`normalizeEngineId`), `engine_id`/MAC matching, LAN-preferred IP promotion, and fixed-point deduplication.
 - [errorLogDb.ts](errorLogDb.ts) — SQLite persistence for `error_logs` with independent `700`/`300` server/client quotas and atomic scalar-cutoff pruning.
 - [errorLogRoutes.ts](errorLogRoutes.ts) — Authenticated HTTP handlers for `/topology/errors` (`POST`, rate-limited) and admin-only `/topology/admin/errors` (`GET`/`DELETE`).
 - [historyExecutor.ts](historyExecutor.ts) — Single-flight worker executor with LRU 16 cache, timeout, and bounded respawn for `/topology/history`.
@@ -62,6 +63,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [poller.ts](poller.ts) — Polling orchestrator, rate calculation, ETag caching, and device state management.
 - [pollerDhcpCollector.ts](pollerDhcpCollector.ts) — RouterOS REST DHCP, ARP comments, Simple Queues, and Wi-Fi batch collector with change fingerprinting.
 - [pollerOffline.ts](pollerOffline.ts) — Offline-node retention and anti-cascade transition helpers.
+- [pollerSnapshotRestore.ts](pollerSnapshotRestore.ts) — Pure runtime-snapshot restoration helpers (warm host seeding and orphan/linked-MAC topology filtering).
 - [pollerSettings.ts](pollerSettings.ts) — Runtime settings and threshold resolution/patch helpers extracted from `BridgeState`.
 - [pollerTelegram.ts](pollerTelegram.ts) — Telegram opt-in alert wiring and collector-health snapshot builder extracted from `BridgeState`.
 - [wolClient.ts](wolClient.ts) — Native `node:dgram` UDP :9 Wake-on-LAN broadcast sender and CIDR broadcast resolver.

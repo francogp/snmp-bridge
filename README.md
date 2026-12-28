@@ -136,6 +136,15 @@ ROUTER_REST_CREDENTIALS=
 
 See [.env.example](.env.example) for the complete list (TP-Link EasyMesh, Hikvision NVR, RouterOS REST API, `windows_exporter`).
 
+#### `ALLOWED_CIDRS` vs `LAN_CIDRS` (and Intruder Discovery)
+
+- **`ALLOWED_CIDRS`** controls **who can access** the web UI and topology endpoints (`/topology`, `/topology/data`, etc.). Requests from IPs outside these CIDRs receive `{"detail":"Forbidden"}`. When running `compose.dev.yaml` (bridge network), include the Docker bridge subnet (e.g. `172.16.0.0/12`).
+- **`LAN_CIDRS`** controls **which subnets are scanned via SNMP** to auto-discover managed infrastructure (routers, switches, hypervisors, printers, etc.) and to classify internal vs. public/WAN addresses.
+- **Do not add broad ranges (e.g. `/16` or `/8`) to `LAN_CIDRS` to look for intruders:**
+  - Unmanaged or rogue devices will not answer your SNMPv3/v2c credentials anyway.
+  - Intruders and newly plugged-in devices are discovered **passively from already-monitored infrastructure**: switch/bridge **FDB** tables (any MAC on a physical port, even without an IP), router **ARP / DHCP** tables, and **Wi-Fi** AP client lists.
+  - To prevent scan storms, `src/server/pollerUtils.ts` enforces `MIN_CIDR_PREFIX = 23` and `src/server/poller.ts` caps active SNMP sweeping at `MAX_SWEEP_HOSTS = 1024`. List only your actual internal subnets in `LAN_CIDRS`.
+
 ### 3. Deploy & Tests
 
 ```bash

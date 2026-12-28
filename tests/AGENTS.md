@@ -45,6 +45,10 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [server-http-and-health.test.ts](server-http-and-health.test.ts) — Unit tests for HTTP client, Digest auth, and container healthcheck.
 - [server-http-security.test.ts](server-http-security.test.ts) — Integration tests for HTTP endpoints and CIDR/auth security rules.
 - [server-live-bugfixes.test.ts](server-live-bugfixes.test.ts) — Regression tests for `winHostData` merging, IP-less LAA `wifi_client` collapsing, and SwOS `mtxrGaugeTable` temperature parsing.
+- [device-identity-dedup.test.ts](device-identity-dedup.test.ts) — Unit and integration tests for physical device identity normalization, deduplication, snapshot round-trip, and derived child (`wan:`/`hub:`) orphan eviction.
+- [topology-multi-router.test.ts](topology-multi-router.test.ts) — Unit tests for dynamic multi-router hierarchy inference, cycle removal, `wan_arp` fallback, and `lastParents` non-persistence.
+- [ui-wan-lateral-layout.test.ts](ui-wan-lateral-layout.test.ts) — Unit tests for generic left-side WAN card placement, horizontal/orthogonal link routing, and pill label coordinates.
+- [ui-layout-compaction.test.ts](ui-layout-compaction.test.ts) — Unit tests for generic sibling compaction, corridor alignment, lateral WAN clearance, host/ARP separation, and recursive compaction invariants.
 - [server-poller-and-tplink.test.ts](server-poller-and-tplink.test.ts) — Integration tests for `BridgeState` polling lifecycle, cooldown, and TP-Link error paths.
 - [server-telegram-client.test.ts](server-telegram-client.test.ts) — Unit tests for `TelegramClient` batching, rate limiting, circuit breaker, cancellation, and formatting.
 - [server-telegram-db.test.ts](server-telegram-db.test.ts) — SQLite v7→v8 migration, per-user settings, subscription caps, and delivery-state persistence tests.

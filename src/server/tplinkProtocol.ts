@@ -19,13 +19,18 @@ import {
 
 import { fetch as undiciFetch } from 'undici';
 
-import { readBoundedText } from './httpClient.ts';
-import { BaseTplinkClient } from './tplinkHttpHelpers.ts';
+import { md5Hex, readBoundedText } from './httpClient.ts';
+import {
+  BaseTplinkClient,
+  extractSysauthCookie,
+  getTplinkDispatcher
+} from './tplinkHttpHelpers.ts';
 
 const TPLINK_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const AES_TOKEN_LEN = 16;
 const DECIMAL_BASE = 10;
 const RSA_SIGN_MAX_CHUNK = 53;
+export const RSA_512_HEX_LEN = 128;
 const RSA_OAEP_SHA1_OVERHEAD = 42;
 const DER_SHORT_LEN_MAX = 128;
 const BITS_PER_BYTE = 8;
@@ -112,26 +117,33 @@ export function rsaEncryptHex(payload: string, modulusHex: string, exponentHex: 
   return enc.toString('hex').padStart(modulusHex.length, '0');
 }
 
-function rsaOaepEncryptHex(payload: string, modulusHex: string, exponentHex: string): string {
-  const pem = buildRsaSpkiPem(modulusHex, exponentHex);
-  const pubKey = createPublicKey(pem);
-  const rsaByteLen = Math.ceil(modulusHex.length / 2);
-  const step = Math.max(1, Math.min(RSA_SIGN_MAX_CHUNK, rsaByteLen - RSA_OAEP_SHA1_OVERHEAD));
+function rsaChunkedEncryptHex(
+  payload: string,
+  modulusHex: string,
+  exponentHex: string,
+  step: number,
+  useOaep: boolean
+): string {
+  const pubKey = createPublicKey(buildRsaSpkiPem(modulusHex, exponentHex));
   const buf = Buffer.from(payload, 'utf8');
   let out = '';
   for (let offset = 0; offset < buf.length; offset += step) {
     const chunk = buf.subarray(offset, offset + step);
     const enc = publicEncrypt(
-      {
-        key: pubKey,
-        padding: cryptoConstants.RSA_PKCS1_OAEP_PADDING,
-        oaepHash: 'sha1'
-      },
+      useOaep
+        ? { key: pubKey, padding: cryptoConstants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha1' }
+        : { key: pubKey, padding: cryptoConstants.RSA_PKCS1_PADDING },
       chunk
     );
     out += enc.toString('hex').padStart(modulusHex.length, '0');
   }
   return out;
+}
+
+function rsaOaepEncryptHex(payload: string, modulusHex: string, exponentHex: string): string {
+  const rsaByteLen = Math.ceil(modulusHex.length / 2);
+  const step = Math.max(1, Math.min(RSA_SIGN_MAX_CHUNK, rsaByteLen - RSA_OAEP_SHA1_OVERHEAD));
+  return rsaChunkedEncryptHex(payload, modulusHex, exponentHex, step, true);
 }
 
 export function buildSignature(
@@ -170,9 +182,23 @@ export function generateAesPair(): { key: Buffer; iv: Buffer } {
   return { key: randomDigits(AES_TOKEN_LEN), iv: randomDigits(AES_TOKEN_LEN) };
 }
 
+export function rsaPkcs1ChunkedHex(
+  payload: string,
+  modulusHex: string,
+  exponentHex: string,
+  step = RSA_SIGN_MAX_CHUNK
+): string {
+  return rsaChunkedEncryptHex(payload, modulusHex, exponentHex, step, false);
+}
+
 export function hashTplinkPassword(password: string, username = 'admin'): string {
   const effectiveUser = username.length > 0 ? username : 'admin';
   return createHash('sha256').update(`${effectiveUser}${password}`, 'utf8').digest('hex');
+}
+
+export function md5TplinkPassword(password: string, username = 'admin'): string {
+  const effectiveUser = username.length > 0 ? username : 'admin';
+  return md5Hex(`${effectiveUser}${password}`);
 }
 
 function serializeFormPayload(payload: Record<string, unknown>): string {
@@ -334,18 +360,17 @@ export class TplinkRouterSGClient extends BaseTplinkClient {
       if (this.cookie) {
         headers.set('cookie', this.cookie);
       }
+      const dispatcher = getTplinkDispatcher();
       const resp = await undiciFetch(`${this.baseUrl}${path}`, {
         method: 'POST',
         redirect: 'manual',
         body,
         headers,
-        signal: controller.signal
+        signal: controller.signal,
+        ...(dispatcher ? { dispatcher } : {})
       });
-      const setCookie = resp.headers.get('set-cookie');
-      if (setCookie) {
-        const match = /sysauth=[^;]+/.exec(setCookie);
-        if (match) this.cookie = match[0];
-      }
+      const sysauth = extractSysauthCookie(resp.headers.get('set-cookie'));
+      if (sysauth) this.cookie = sysauth;
       if (resp.status < HTTP_OK_MIN || resp.status >= HTTP_OK_MAX) {
         throw new Error(`TP-Link HTTP ${String(resp.status)} on ${path}`);
       }

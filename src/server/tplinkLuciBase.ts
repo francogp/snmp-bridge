@@ -18,6 +18,7 @@ export abstract class BaseTplinkLuciClient extends BaseTplinkClient {
   protected readonly label: string;
   protected aesKey: Buffer | null = null;
   protected aesIv: Buffer | null = null;
+  protected cookie = '';
 
   public constructor(host: string, password: string, timeoutSec = 10, label = 'LuCI') {
     super();
@@ -29,6 +30,11 @@ export abstract class BaseTplinkLuciClient extends BaseTplinkClient {
 
   protected clearSession(): void {
     this.stok = '';
+    this.cookie = '';
+  }
+
+  protected buildRequestBody(encData: string): string {
+    return new URLSearchParams({ data: encData }).toString();
   }
 
   protected extractRsaPair(raw: unknown): readonly [string, string] {
@@ -67,9 +73,15 @@ export abstract class BaseTplinkLuciClient extends BaseTplinkClient {
     const raw = await postTplinkForm(
       this.baseUrl,
       `/cgi-bin/luci/;stok=${this.stok}${path}`,
-      new URLSearchParams({ data: encData }).toString(),
+      this.buildRequestBody(encData),
       this.timeoutMs,
-      this.label
+      this.label,
+      {
+        cookie: this.cookie,
+        onCookie: (c) => {
+          this.cookie = c;
+        }
+      }
     );
     return this.unwrapEncrypted(raw);
   }

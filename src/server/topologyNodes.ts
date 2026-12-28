@@ -22,6 +22,7 @@ import { classificationToJson, classifyMultiMacPort } from './portClassifier.ts'
 import { resolveEndpointNodeId, setParentLink } from './topologyAssembly.ts';
 import type { TopologyBuildInput } from './topologyBuilder.ts';
 import { type ParentTuple, WAN_NAME_RE } from './topologyTree.ts';
+import { extractUrlHostname } from './tplinkHttpHelpers.ts';
 
 export const MAX_STALE_MISSES = 3;
 const HUB_MIN_MACS = 2;
@@ -497,6 +498,74 @@ function appendRouterWanNodes(
   }
 }
 
+function appendRouterParentLink(
+  r: ManagedDevice,
+  parent: ParentTuple,
+  isStale: boolean,
+  links: TopologyLink[]
+): void {
+  const isWanArp = parent[3] === 'wan_arp';
+  const linkLabel = isWanArp
+    ? firstNonEmpty(parent[2], parent[1])
+    : firstNonEmpty(parent[1], parent[2]);
+  const linkStatus = isStale ? 'stale' : isWanArp ? 'arp' : 'up';
+  links.push({
+    source: parent[0],
+    target: r.id,
+    ...(linkLabel ? { label: linkLabel } : {}),
+    status: linkStatus,
+    ...(isWanArp ? { synthetic: true } : {})
+  });
+}
+
+function appendSingleRouterNode(
+  r: ManagedDevice,
+  parent: ParentTuple | undefined,
+  ctx: HostBuildCtx,
+  pushNode: (node: TopologyNode) => void,
+  links: TopologyLink[]
+): void {
+  const m = r.metrics;
+  const routerMac = r.macs.values().next().value ?? null;
+  const ov = ctx.input.nodeOverrides?.get(r.id);
+  const lease = findLeaseForDevice(ctx.input.dhcpLeases, r.macs);
+  const parentTag = parent && parent[3] !== 'wan_arp' ? firstNonEmpty(parent[2]) : null;
+  const customNm = firstNonEmpty(ov?.display_name);
+  const primaryName = resolveCanonicalNodeName({
+    id: r.id,
+    customName: customNm,
+    lease,
+    parentTag,
+    deviceName: r.name,
+    ip: r.ip,
+    mac: routerMac
+  });
+  const isStale = r.miss_count >= MAX_STALE_MISSES;
+  pushNode({
+    id: r.id,
+    name: primaryName,
+    real_name: r.name,
+    custom_name: customNm,
+    alias: firstNonEmpty(lease?.comment),
+    ...(lease?.disabled ? { arp_disabled: true } : {}),
+    type: 'router',
+    ip: r.ip,
+    ...(routerMac ? { mac: routerMac } : {}),
+    ...(r.topo?.serial_number ? { serial_number: r.topo.serial_number } : {}),
+    status: isStale ? 'stale' : 'up',
+    cpu_pct: m?.cpu_pct ?? null,
+    mem_used_pct: m?.mem_used_pct ?? null,
+    temp_c: m?.temp_c ?? null,
+    fan_rpm: m?.fan_rpm ?? null,
+    uptime_sec: m?.uptime_sec ?? null,
+    storage_used_pct: m?.storage_used_pct ?? null,
+    storage: m?.storage as TopologyNode['storage'],
+    ...(m?.queues?.length ? { queues: m.queues } : {})
+  });
+  if (parent) appendRouterParentLink(r, parent, isStale, links);
+  appendRouterWanNodes(r, pushNode, links);
+}
+
 export function appendRouterNodes(
   routers: readonly ManagedDevice[],
   parentMap: ReadonlyMap<string, ParentTuple>,
@@ -505,53 +574,7 @@ export function appendRouterNodes(
   links: TopologyLink[]
 ): void {
   for (const r of routers) {
-    const m = r.metrics;
-    const routerMac = r.macs.values().next().value ?? null;
-    const ov = ctx.input.nodeOverrides?.get(r.id);
-    const lease = findLeaseForDevice(ctx.input.dhcpLeases, r.macs);
-    const parent = parentMap.get(r.id);
-    const parentTag = parent ? firstNonEmpty(parent[2]) : null;
-    const customNm = firstNonEmpty(ov?.display_name);
-    const primaryName = resolveCanonicalNodeName({
-      id: r.id,
-      customName: customNm,
-      lease,
-      parentTag,
-      deviceName: r.name,
-      ip: r.ip,
-      mac: routerMac
-    });
-    pushNode({
-      id: r.id,
-      name: primaryName,
-      real_name: r.name,
-      custom_name: customNm,
-      alias: firstNonEmpty(lease?.comment),
-      ...(lease?.disabled ? { arp_disabled: true } : {}),
-      type: 'router',
-      ip: r.ip,
-      ...(routerMac ? { mac: routerMac } : {}),
-      ...(r.topo?.serial_number ? { serial_number: r.topo.serial_number } : {}),
-      status: r.miss_count >= MAX_STALE_MISSES ? 'stale' : 'up',
-      cpu_pct: m?.cpu_pct ?? null,
-      mem_used_pct: m?.mem_used_pct ?? null,
-      temp_c: m?.temp_c ?? null,
-      fan_rpm: m?.fan_rpm ?? null,
-      uptime_sec: m?.uptime_sec ?? null,
-      storage_used_pct: m?.storage_used_pct ?? null,
-      storage: m?.storage as TopologyNode['storage'],
-      ...(m?.queues?.length ? { queues: m.queues } : {})
-    });
-    if (parent) {
-      const linkLabel = firstNonEmpty(parent[1], parent[2]);
-      links.push({
-        source: parent[0],
-        target: r.id,
-        ...(linkLabel ? { label: linkLabel } : {}),
-        status: r.miss_count >= MAX_STALE_MISSES ? 'stale' : 'up'
-      });
-    }
-    appendRouterWanNodes(r, pushNode, links);
+    appendSingleRouterNode(r, parentMap.get(r.id), ctx, pushNode, links);
   }
 }
 
@@ -1216,6 +1239,8 @@ export function appendWifiNodes(
   pushNode: (node: TopologyNode) => boolean,
   links: TopologyLink[]
 ): void {
+  const tplinkCtrlIp = extractUrlHostname(input.settings.tplinkHost);
+  const tplinkWanMac = tplinkCtrlIp ? (lanArpByIp.get(tplinkCtrlIp) ?? null) : null;
   const apIdByMac = new Map<string, string>();
   const resolvedAps = input.wifiData.aps.map((ap, idx) => {
     const apMac = normalizeMac(ap.mac) ?? (ap.ip ? (lanArpByIp.get(ap.ip) ?? null) : null);
@@ -1223,6 +1248,9 @@ export function appendWifiNodes(
     if (apMac) {
       apIdByMac.set(apMac, apId);
       placedMacs.add(apMac);
+    }
+    if (ap.role === 'main_router' && tplinkWanMac) {
+      placedMacs.add(tplinkWanMac);
     }
     return { ap, apMac, apId };
   });
@@ -1244,7 +1272,16 @@ export function appendWifiNodes(
       });
       continue;
     }
-    const apLink = resolveDevicePortLink(apMac, linkCtx);
+    let apLink = resolveDevicePortLink(apMac, linkCtx);
+    if (
+      ap.role === 'main_router' &&
+      tplinkWanMac &&
+      tplinkWanMac !== apMac &&
+      (!apLink.label || apLink.source === linkCtx.defaultParentId)
+    ) {
+      const wanLink = resolveDevicePortLink(tplinkWanMac, linkCtx);
+      if (wanLink.source && wanLink.label) apLink = wanLink;
+    }
     if (apLink.source) {
       links.push({
         source: apLink.source,

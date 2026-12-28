@@ -5,6 +5,7 @@
 import type { MeshAp, MeshClient } from '../shared/types.ts';
 import { isIpAllowed, type Settings } from './config.ts';
 import { runWithConcurrency, type TplinkClientLike } from './pollerUtils.ts';
+import { extractUrlHostname, setTplinkTlsInsecure } from './tplinkHttpHelpers.ts';
 import {
   type FirmwareInfo,
   filterGhostDuplicates,
@@ -23,17 +24,6 @@ const MS_PER_SECOND = 1000;
 const MIN_BACKOFF_SEC = 120;
 const MAX_SAT_TIMEOUT_SEC = 5;
 
-function extractHostIp(hostOrUrl: string): string | null {
-  const raw = hostOrUrl.trim();
-  if (!raw) return null;
-  try {
-    const parsed = raw.includes('://') ? new URL(raw) : new URL(`http://${raw}`);
-    return parsed.hostname || null;
-  } catch {
-    return null;
-  }
-}
-
 export class TplinkClient implements TplinkClientLike {
   private readonly s: Settings;
   private readonly fwCache = new Map<string, FirmwareInfo>();
@@ -47,6 +37,7 @@ export class TplinkClient implements TplinkClientLike {
 
   public constructor(settings: Settings) {
     this.s = settings;
+    setTplinkTlsInsecure(settings.tplinkTlsInsecure);
   }
 
   public async poll(): Promise<{
@@ -59,7 +50,7 @@ export class TplinkClient implements TplinkClientLike {
     if (!this.s.tplinkEnabled) {
       return { aps: [], clients: [], stale: false, error: null, last_ok_ts: null };
     }
-    const ctrlIp = extractHostIp(this.s.tplinkHost);
+    const ctrlIp = extractUrlHostname(this.s.tplinkHost);
     let client: TplinkHttpClient | null = null;
 
     let aps: MeshAp[];
@@ -176,7 +167,13 @@ export class TplinkClient implements TplinkClientLike {
         // Fall back to mesh_sclient_list_all
       }
     }
-    const nodes = await client.getMeshNodes();
+    let nodes: unknown[] = [];
+    try {
+      nodes = await client.getMeshNodes();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('HTTP 404')) throw err;
+    }
     return {
       nodes,
       backhaulByMac: new Map(),

@@ -2,20 +2,21 @@
  * Unified orthogonal shared-trunk bus layout for all topology sizes.
  */
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
-import { placePublicHosts, placeWanNodes } from './layoutAnchors.ts';
+import { placePublicHosts, placeWanNodes, WAN_LATERAL_OFFSET_X } from './layoutAnchors.ts';
 import {
   ANCHOR_TAB_PROTRUSION_PX,
   hasBottomAnchorTab,
   isInactiveOrArpHost
 } from './layoutHostState.ts';
 import { compareRootNodes, compareTopologySiblings } from './layoutSort.ts';
-import { nodeSize } from './nodeGeometry.ts';
+import { nodeSize, trustEarWidth } from './nodeGeometry.ts';
 
 export interface NodePosition {
   readonly x: number;
   readonly y: number;
   readonly railX?: number;
   readonly lateralPublic?: boolean;
+  readonly lateralWan?: boolean;
 }
 
 export type LayoutNodeId = string & { readonly __layoutNodeId?: 'LayoutNodeId' };
@@ -60,9 +61,10 @@ const HOST_COLS = 3;
 const MIN_HOST_COL_W = 132;
 const MIN_HOST_ROW_H = 46;
 const LEVEL_GAP_Y = 92;
+const COMPACT_ASYMMETRY_RATIO = 3;
+const COMPACT_MIN_WIDE_SPAN = 600;
 const PUB_OFFSET_X = 76;
 const PUB_MIN_W = 156;
-const ROOT_TOP_WITH_WAN = 165;
 const ROOT_TOP_NO_WAN = 64;
 const BOUNDS_PAD_X = 60;
 const BOUNDS_PAD_TOP = 40;
@@ -76,6 +78,7 @@ interface HostGridMetrics {
   readonly h: number;
   readonly cols: number;
   readonly colW: number;
+  readonly maxEarW: number;
   readonly rowHs: number[];
 }
 
@@ -160,16 +163,62 @@ function splitChildren(
 }
 
 function computeHostGridMetrics(hosts: readonly TopologyNode[]): HostGridMetrics {
-  if (!hosts.length) return { w: 0, h: 0, cols: 0, colW: 0, rowHs: [] };
+  if (!hosts.length) return { w: 0, h: 0, cols: 0, colW: 0, maxEarW: 0, rowHs: [] };
   const cols = Math.min(HOST_COLS, hosts.length);
   const colW = Math.max(...hosts.map((h) => nodeSize(h).w), MIN_HOST_COL_W);
+  const maxEarW = Math.max(0, ...hosts.map((h) => trustEarWidth(h)));
   const rowHs: number[] = [];
   for (let i = 0; i < hosts.length; i += cols) {
     rowHs.push(Math.max(...hosts.slice(i, i + cols).map((h) => nodeSize(h).h), MIN_HOST_ROW_H));
   }
-  const w = cols * (HOST_RAIL_W + colW) + Math.max(0, cols - 1) * (HOST_GAP_X - HOST_RAIL_W);
+  const w =
+    cols * (HOST_RAIL_W + colW + maxEarW) + Math.max(0, cols - 1) * (HOST_GAP_X - HOST_RAIL_W);
   const h = rowHs.reduce((a, b) => a + b, 0) + Math.max(0, rowHs.length - 1) * HOST_GAP_Y;
-  return { w, h, cols, colW, rowHs };
+  return { w, h, cols, colW, maxEarW, rowHs };
+}
+
+interface CompactedInfra {
+  readonly wide: TopologyNode;
+  readonly leftCompact: readonly TopologyNode[];
+  readonly rightCompact: readonly TopologyNode[];
+}
+
+function spanOf(node: TopologyNode, spanW: ReadonlyMap<string, number>): number {
+  return spanW.get(node.id) ?? nodeSize(node).w;
+}
+
+function computeBandWidth(
+  band: readonly TopologyNode[],
+  spanW: ReadonlyMap<string, number>
+): number {
+  if (band.length === 0) return 0;
+  return band.reduce((sum, c) => sum + spanOf(c, spanW), 0) + (band.length - 1) * SUBTREE_GAP;
+}
+
+function partitionCompactedInfra(
+  infra: readonly TopologyNode[],
+  spanW: ReadonlyMap<string, number>,
+  hasHosts: boolean
+): CompactedInfra | null {
+  if (infra.length === 0) return null;
+  if (infra.length === 1) {
+    const only = infra[0];
+    if (!hasHosts || !only || spanOf(only, spanW) < COMPACT_MIN_WIDE_SPAN) return null;
+    return { wide: only, leftCompact: [], rightCompact: [] };
+  }
+  const maxSpan = Math.max(...infra.map((c) => spanOf(c, spanW)));
+  if (maxSpan < COMPACT_MIN_WIDE_SPAN) return null;
+  const threshold = maxSpan / COMPACT_ASYMMETRY_RATIO;
+  const wideChildren = infra.filter((c) => spanOf(c, spanW) > threshold);
+  const compactChildren = infra.filter((c) => spanOf(c, spanW) <= threshold);
+  const wide = wideChildren[0];
+  if (wideChildren.length !== 1 || !wide || compactChildren.length === 0) return null;
+  const mid = Math.floor(compactChildren.length / DOUBLE);
+  return {
+    wide,
+    leftCompact: compactChildren.slice(0, mid),
+    rightCompact: compactChildren.slice(mid)
+  };
 }
 
 function computeBounds(
@@ -224,7 +273,7 @@ function placeHostGrid(
   startY: number,
   positions: Map<string, NodePosition>
 ): void {
-  const colStride = HOST_RAIL_W + hg.colW + (HOST_GAP_X - HOST_RAIL_W);
+  const colStride = HOST_RAIL_W + hg.colW + hg.maxEarW + (HOST_GAP_X - HOST_RAIL_W);
   let ry = startY;
   for (let i = 0; i < hosts.length; i += hg.cols) {
     const row = hosts.slice(i, i + hg.cols);
@@ -272,7 +321,7 @@ function splitHostGroups(
   const inactive =
     inactiveHosts.length > 0 && !arpCollapsed
       ? computeHostGridMetrics(inactiveHosts)
-      : { w: 0, h: 0, cols: 0, colW: 0, rowHs: [] };
+      : { w: 0, h: 0, cols: 0, colW: 0, maxEarW: 0, rowHs: [] };
   const hasInactive = inactiveHosts.length > 0;
   const headerOffsetY = live.h > 0 ? live.h + ARP_SECTION_GAP_Y : 0;
   const inactiveOffsetY = hasInactive ? headerOffsetY + ARP_HEADER_H + ARP_SECTION_GAP_Y : 0;
@@ -310,8 +359,24 @@ export function computeLayout(
   const routers = nodes.filter((n) => n.type === 'router');
   const wans = nodes.filter((n) => n.type === 'wan');
   const graph = partitionTopologyLinks(nodes, links, expandedParents, expandAllHosts);
+  const wansByRouter = new Map<string, TopologyNode[]>();
+  for (const l of links) {
+    const src = graph.nodeById.get(l.source);
+    const tgt = graph.nodeById.get(l.target);
+    if (src?.type === 'wan' && tgt?.type === 'router') {
+      const list = wansByRouter.get(tgt.id) ?? [];
+      list.push(src);
+      wansByRouter.set(tgt.id, list);
+    }
+  }
+  const lateralWanReserveW = (nodeId: string): number => {
+    const rwans = wansByRouter.get(nodeId);
+    if (!rwans || rwans.length === 0) return 0;
+    return Math.max(...rwans.map((w) => nodeSize(w).w)) + WAN_LATERAL_OFFSET_X;
+  };
 
   const spanW = new Map<string, number>();
+  const centerOffsetX = new Map<string, number>();
   const visitedSpan = new Set<string>();
   const canFitBesideSingleInfra = (
     singleInfra: TopologyNode | undefined,
@@ -321,32 +386,154 @@ export function computeLayout(
     hgHeight > 0 &&
     hgHeight <= nodeSize(singleInfra).h + LEVEL_GAP_Y - HOST_GAP_Y;
 
+  const measureCompactedInfra = (
+    compacted: CompactedInfra,
+    hgWidth: number
+  ): {
+    readonly leftBandW: number;
+    readonly rightBandW: number;
+    readonly rightInfraBandW: number;
+    readonly wideLeftFromCenter: number;
+    readonly leftHalf: number;
+    readonly rightHalf: number;
+    readonly infraW: number;
+    readonly childrenTotalW: number;
+  } => {
+    const leftBandW = computeBandWidth(compacted.leftCompact, spanW);
+    const rightInfraBandW = computeBandWidth(compacted.rightCompact, spanW);
+    const rightBandW =
+      rightInfraBandW + (hgWidth > 0 ? (rightInfraBandW > 0 ? SUBTREE_GAP : 0) + hgWidth : 0);
+    const wideSpan = spanOf(compacted.wide, spanW);
+    const wideLeftFromCenter = centerOffsetX.get(compacted.wide.id) ?? wideSpan / DOUBLE;
+    const wideRightFromCenter = wideSpan - wideLeftFromCenter;
+    const leftHalf = Math.max(
+      wideLeftFromCenter,
+      leftBandW > 0 ? leftBandW + SUBTREE_GAP / DOUBLE : 0
+    );
+    const rightHalf = Math.max(
+      wideRightFromCenter,
+      rightBandW > 0 ? rightBandW + SUBTREE_GAP / DOUBLE : 0
+    );
+    const infraW = leftHalf + rightHalf;
+    return {
+      leftBandW,
+      rightBandW,
+      rightInfraBandW,
+      wideLeftFromCenter,
+      leftHalf,
+      rightHalf,
+      infraW,
+      childrenTotalW: infraW
+    };
+  };
+
+  const measureStandardInfra = (
+    infra: readonly TopologyNode[],
+    hg: HostSectionsMetrics
+  ): {
+    readonly singleInfra: TopologyNode | undefined;
+    readonly fitsBesideSingleInfra: boolean;
+    readonly childrenTotalW: number;
+  } => {
+    const infraW = computeBandWidth(infra, spanW);
+    const singleInfra = infra.length === 1 ? infra[0] : undefined;
+    const fitsBesideSingleInfra = canFitBesideSingleInfra(singleInfra, hg.h);
+    const childrenTotalW =
+      infraW > 0 && hg.w > 0
+        ? fitsBesideSingleInfra && singleInfra
+          ? infraW / DOUBLE +
+            Math.max(infraW / DOUBLE, nodeSize(singleInfra).w / DOUBLE + SUBTREE_GAP + hg.w)
+          : infraW + SUBTREE_GAP + hg.w
+        : infraW + hg.w;
+    return { singleInfra, fitsBesideSingleInfra, childrenTotalW };
+  };
+
   const computeSpan = (node: TopologyNode): number => {
     if (visitedSpan.has(node.id)) return nodeSize(node).w;
     visitedSpan.add(node.id);
     const ownW = nodeSize(node).w;
+    const reserveW = lateralWanReserveW(node.id);
     const { infra, hosts } = splitChildren(graph.childrenByParent, graph.linkByTarget, node.id);
-    const infraW = infra.length
-      ? infra.reduce((sum, c) => sum + computeSpan(c), 0) + (infra.length - 1) * SUBTREE_GAP
-      : 0;
+    for (const c of infra) computeSpan(c);
     const hg = splitHostGroups(hosts, node.id, collapsedArpParents).metrics;
-    const singleInfra = infra.length === 1 ? infra[0] : undefined;
-    const fitsBesideSingleInfra = canFitBesideSingleInfra(singleInfra, hg.h);
-    const total =
-      infraW > 0 && hg.w > 0
-        ? fitsBesideSingleInfra && singleInfra
-          ? Math.max(
-              ownW,
-              infraW / DOUBLE +
-                Math.max(infraW / DOUBLE, nodeSize(singleInfra).w / DOUBLE + SUBTREE_GAP + hg.w)
-            )
-          : Math.max(ownW, infraW + SUBTREE_GAP + hg.w)
-        : Math.max(ownW, infraW, hg.w);
+    const compacted = partitionCompactedInfra(infra, spanW, hg.w > 0);
+    if (compacted) {
+      const m = measureCompactedInfra(compacted, hg.w);
+      const baseSpan = Math.max(ownW, m.childrenTotalW);
+      const total = baseSpan + reserveW;
+      spanW.set(node.id, total);
+      centerOffsetX.set(node.id, reserveW + (baseSpan - m.childrenTotalW) / DOUBLE + m.leftHalf);
+      return total;
+    }
+    const std = measureStandardInfra(infra, hg);
+    const baseSpan = Math.max(ownW, std.childrenTotalW);
+    const total = baseSpan + reserveW;
     spanW.set(node.id, total);
+    centerOffsetX.set(node.id, reserveW + baseSpan / DOUBLE);
     return total;
   };
 
+  // Must only be called after computeSpan has populated spanW for the subtree.
+  const subH = new Map<string, number>();
+  const visitedHeight = new Set<string>();
+  const computeSubtreeHeight = (node: TopologyNode): number => {
+    const cached = subH.get(node.id);
+    if (cached !== undefined) return cached;
+    if (visitedHeight.has(node.id)) return nodeSize(node).h;
+    visitedHeight.add(node.id);
+    const ownH = nodeSize(node).h;
+    const { infra, hosts } = splitChildren(graph.childrenByParent, graph.linkByTarget, node.id);
+    const hg = splitHostGroups(hosts, node.id, collapsedArpParents).metrics;
+    const compacted = partitionCompactedInfra(infra, spanW, hg.w > 0);
+    let totalH = ownH;
+    if (compacted) {
+      const compactChildren = [...compacted.leftCompact, ...compacted.rightCompact];
+      const upperCompactH = Math.max(0, ...compactChildren.map(computeSubtreeHeight), hg.h);
+      totalH =
+        ownH + LEVEL_GAP_Y + upperCompactH + LEVEL_GAP_Y + computeSubtreeHeight(compacted.wide);
+    } else if (infra.length > 0) {
+      const maxChildH = Math.max(...infra.map(computeSubtreeHeight));
+      totalH = ownH + LEVEL_GAP_Y + Math.max(maxChildH, hg.h);
+    } else if (hg.h > 0) {
+      totalH = ownH + LEVEL_GAP_Y + hg.h;
+    }
+    subH.set(node.id, totalH);
+    return totalH;
+  };
+
   const placed = new Set<string>();
+  const placeHostBand = (
+    parentId: string,
+    liveHosts: readonly TopologyNode[],
+    inactiveHosts: readonly TopologyNode[],
+    hg: HostSectionsMetrics,
+    hostStartX: number,
+    hostTopY: number
+  ): void => {
+    if (liveHosts.length > 0) {
+      placeHostGrid(liveHosts, hg.live, hostStartX, hostTopY, positionsMap);
+    }
+    if (inactiveHosts.length > 0) {
+      arpSections.push({
+        parentId,
+        x: hostStartX,
+        y: hostTopY + hg.headerOffsetY,
+        width: hg.w,
+        count: inactiveHosts.length,
+        collapsed: hg.arpCollapsed
+      });
+      if (!hg.arpCollapsed) {
+        placeHostGrid(
+          inactiveHosts,
+          hg.inactive,
+          hostStartX,
+          hostTopY + hg.inactiveOffsetY,
+          positionsMap
+        );
+      }
+    }
+  };
+
   const placeSubtree = (node: TopologyNode, leftX: number, topY: number): void => {
     if (placed.has(node.id)) return;
     placed.add(node.id);
@@ -358,25 +545,54 @@ export function computeLayout(
       inactiveHosts,
       metrics: hg
     } = splitHostGroups(hosts, node.id, collapsedArpParents);
-    const infraW = infra.length
-      ? infra.reduce((sum, c) => sum + (spanW.get(c.id) ?? nodeSize(c).w), 0) +
-        (infra.length - 1) * SUBTREE_GAP
-      : 0;
-    const singleInfra = infra.length === 1 ? infra[0] : undefined;
-    const fitsBesideSingleInfra = canFitBesideSingleInfra(singleInfra, hg.h);
-    const childrenTotalW =
-      infraW > 0 && hg.w > 0
-        ? fitsBesideSingleInfra && singleInfra
-          ? infraW / DOUBLE +
-            Math.max(infraW / DOUBLE, nodeSize(singleInfra).w / DOUBLE + SUBTREE_GAP + hg.w)
-          : infraW + SUBTREE_GAP + hg.w
-        : infraW + hg.w;
-    positionsMap.set(node.id, { x: leftX + mySpan / DOUBLE, y: topY + sz.h / DOUBLE });
-
+    const reserveW = lateralWanReserveW(node.id);
+    const baseSpan = mySpan - reserveW;
     const childTopY = topY + sz.h + LEVEL_GAP_Y;
-    let cursorX = leftX + (mySpan - childrenTotalW) / DOUBLE;
+    const compacted = partitionCompactedInfra(infra, spanW, hg.w > 0);
+
+    if (compacted) {
+      const m = measureCompactedInfra(compacted, hg.w);
+      const childrenStartX = leftX + reserveW + (baseSpan - m.childrenTotalW) / DOUBLE;
+      const corridorX = childrenStartX + m.leftHalf;
+      positionsMap.set(node.id, { x: corridorX, y: topY + sz.h / DOUBLE });
+
+      let leftCursorX = corridorX - SUBTREE_GAP / DOUBLE - m.leftBandW;
+      for (const c of compacted.leftCompact) {
+        placeSubtree(c, leftCursorX, childTopY);
+        leftCursorX += spanOf(c, spanW) + SUBTREE_GAP;
+      }
+      let rightCursorX = corridorX + SUBTREE_GAP / DOUBLE;
+      for (const c of compacted.rightCompact) {
+        placeSubtree(c, rightCursorX, childTopY);
+        rightCursorX += spanOf(c, spanW) + SUBTREE_GAP;
+      }
+      if (hosts.length) {
+        const hostStartX =
+          corridorX +
+          SUBTREE_GAP / DOUBLE +
+          m.rightInfraBandW +
+          (m.rightInfraBandW > 0 ? SUBTREE_GAP : 0);
+        placeHostBand(node.id, liveHosts, inactiveHosts, hg, hostStartX, childTopY);
+      }
+      const compactChildren = [...compacted.leftCompact, ...compacted.rightCompact];
+      const upperCompactH = Math.max(0, ...compactChildren.map(computeSubtreeHeight), hg.h);
+      placeSubtree(
+        compacted.wide,
+        corridorX - m.wideLeftFromCenter,
+        childTopY + upperCompactH + LEVEL_GAP_Y
+      );
+      return;
+    }
+
+    const { singleInfra, fitsBesideSingleInfra, childrenTotalW } = measureStandardInfra(infra, hg);
+    positionsMap.set(node.id, {
+      x: leftX + reserveW + baseSpan / DOUBLE,
+      y: topY + sz.h / DOUBLE
+    });
+
+    let cursorX = leftX + reserveW + (baseSpan - childrenTotalW) / DOUBLE;
     for (const c of infra) {
-      const cw = spanW.get(c.id) ?? nodeSize(c).w;
+      const cw = spanOf(c, spanW);
       placeSubtree(c, cursorX, childTopY);
       cursorX += cw + SUBTREE_GAP;
     }
@@ -392,35 +608,14 @@ export function computeLayout(
         fitsBesideSingleInfra && singleInfra
           ? Math.max(minHostTopY, Math.min(childTopY, childTopY + nodeSize(singleInfra).h - hg.h))
           : childTopY;
-      if (liveHosts.length > 0) {
-        placeHostGrid(liveHosts, hg.live, hostStartX, hostTopY, positionsMap);
-      }
-      if (inactiveHosts.length > 0) {
-        arpSections.push({
-          parentId: node.id,
-          x: hostStartX,
-          y: hostTopY + hg.headerOffsetY,
-          width: hg.w,
-          count: inactiveHosts.length,
-          collapsed: hg.arpCollapsed
-        });
-        if (!hg.arpCollapsed) {
-          placeHostGrid(
-            inactiveHosts,
-            hg.inactive,
-            hostStartX,
-            hostTopY + hg.inactiveOffsetY,
-            positionsMap
-          );
-        }
-      }
+      placeHostBand(node.id, liveHosts, inactiveHosts, hg, hostStartX, hostTopY);
     }
   };
 
   const roots = sortRoots(nodes, graph.hasParent);
   for (const r of roots) computeSpan(r);
 
-  const rootTopY = wans.length ? ROOT_TOP_WITH_WAN : ROOT_TOP_NO_WAN;
+  const rootTopY = ROOT_TOP_NO_WAN;
   let rx = 0;
   for (const r of roots) {
     const rw = spanW.get(r.id) ?? nodeSize(r).w;

@@ -58,7 +58,12 @@ import {
 } from './topologyNodes.ts';
 import { applyPrinterEnrichment } from './topologyPrinter.ts';
 import { appendRetainedOfflineNodes } from './topologyRetained.ts';
-import { inferMultiDeviceTree, type TreeDeviceInput, WAN_NAME_RE } from './topologyTree.ts';
+import {
+  inferMultiDeviceTree,
+  type ParentTuple,
+  type TreeDeviceInput,
+  WAN_NAME_RE
+} from './topologyTree.ts';
 export { inferMultiDeviceTree, type TreeDeviceInput, WAN_NAME_RE };
 
 const ETAG_HEX_LEN = 16;
@@ -181,44 +186,11 @@ export interface PortAnchorMutations {
   readonly deletes: string[];
 }
 
-export function buildTopologyPayload(input: TopologyBuildInput): {
-  payload: TopologyPayload;
-  json: Buffer;
-  etag: string;
-  portAnchorMutations: PortAnchorMutations;
-} {
-  const routers = [...input.devices.values()].filter((d) => d.role === 'router');
-  const switches = [...input.devices.values()].filter((d) => d.role === 'switch');
-
-  const { lanArpByMac, lanArpByIp, allIpsByMac, macsByScopeIp } = collectLanArp(
-    routers,
-    input.localArpRows,
-    input.settings.lanCidrs,
-    input.freshLocalArpRows
-  );
-
-  // Enrich router and switch MAC sets from ARP (e.g. Linux host ARP seeing router bridge-local MAC)
-  for (const d of [...routers, ...switches]) {
-    const arpMac = lanArpByIp.get(d.ip);
-    if (arpMac) d.macs.add(arpMac);
-  }
-
-  const managedMacs = new Set<string>();
-  for (const d of [...routers, ...switches]) {
-    for (const m of d.macs) managedMacs.add(m);
-  }
-
-  const { parentMap, depthMap } = inferMultiDeviceTree(
-    routers,
-    switches,
-    input.lldpById,
-    input.lastParents
-  );
-  for (const [sid, [pid, pp, cp]] of parentMap) input.lastParents.set(sid, [pid, pp, cp]);
-
-  const nodes: TopologyNode[] = [];
-  const links: TopologyLink[] = [];
-  const seen = new Set<string>();
+function seedInitialPlacedMacs(
+  input: TopologyBuildInput,
+  managedMacs: ReadonlySet<string>,
+  lanArpByIp: ReadonlyMap<string, string>
+): { placedMacs: Set<string>; apMacs: Set<string> } {
   const placedMacs = new Set<string>(managedMacs);
   const nvrHostKey = extractHostFromSetting(input.settings.nvrHost);
   if (input.nvrData && nvrHostKey) {
@@ -233,6 +205,61 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
       placedMacs.add(apMac);
     }
   }
+  return { placedMacs, apMacs };
+}
+
+function enrichAndPersistParentMap(
+  routers: readonly ManagedDevice[],
+  switches: readonly ManagedDevice[],
+  lanArpByIp: ReadonlyMap<string, string>,
+  input: TopologyBuildInput
+): {
+  managedMacs: Set<string>;
+  parentMap: Map<string, ParentTuple>;
+  depthMap: Map<string, number>;
+} {
+  const managedMacs = new Set<string>();
+  for (const d of [...routers, ...switches]) {
+    const arpMac = lanArpByIp.get(d.ip);
+    if (arpMac) d.macs.add(arpMac);
+    for (const m of d.macs) managedMacs.add(m);
+  }
+  const { parentMap, depthMap } = inferMultiDeviceTree(
+    routers,
+    switches,
+    input.lldpById,
+    input.lastParents
+  );
+  for (const [sid, [pid, pp, cp, ev]] of parentMap) {
+    if (ev !== 'wan_arp') input.lastParents.set(sid, [pid, pp, cp]);
+  }
+  return { managedMacs, parentMap, depthMap };
+}
+
+export function buildTopologyPayload(input: TopologyBuildInput): {
+  payload: TopologyPayload;
+  json: Buffer;
+  etag: string;
+  portAnchorMutations: PortAnchorMutations;
+} {
+  const routers = [...input.devices.values()].filter((d) => d.role === 'router');
+  const switches = [...input.devices.values()].filter((d) => d.role === 'switch');
+  const { lanArpByMac, lanArpByIp, allIpsByMac, macsByScopeIp } = collectLanArp(
+    routers,
+    input.localArpRows,
+    input.settings.lanCidrs,
+    input.freshLocalArpRows
+  );
+  const { managedMacs, parentMap, depthMap } = enrichAndPersistParentMap(
+    routers,
+    switches,
+    lanArpByIp,
+    input
+  );
+  const nodes: TopologyNode[] = [];
+  const links: TopologyLink[] = [];
+  const seen = new Set<string>();
+  const { placedMacs, apMacs } = seedInitialPlacedMacs(input, managedMacs, lanArpByIp);
   const anchorUpserts = new Map<string, DbPortAnchor>();
   const anchorDeletes = new Set<string>();
   const pushNode = createNodePusher(seen, nodes, input.nodeOverrides, input.oui);

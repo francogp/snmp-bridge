@@ -35,6 +35,8 @@ export interface TplinkClientLike {
 export interface ManagedDevice {
   id: string;
   ip: string;
+  alt_ips?: string[];
+  engine_id?: string | null;
   name: string;
   role: 'router' | 'switch' | 'host';
   version: '3' | '2c';

@@ -10,7 +10,7 @@ import {
   type TplinkHttpClient,
   trimTplinkBaseUrl
 } from './tplinkHttpHelpers.ts';
-import { TplinkRouterSGClient } from './tplinkProtocol.ts';
+import { RSA_512_HEX_LEN, TplinkRouterSGClient } from './tplinkProtocol.ts';
 
 const MS_PER_SECOND = 1000;
 const RSA_KEY_PAIR_LEN = 2;
@@ -57,7 +57,13 @@ export async function createTplinkHttpClient(
     const hasAuthKey = Array.isArray(aData.key) && aData.key.length >= RSA_KEY_PAIR_LEN;
     const hasSeq = typeof aData.seq === 'number';
     if (hasPwdKey && hasAuthKey && hasSeq) {
-      if (kData.protocol === 'ax') {
+      const signMod = (aData.key as readonly unknown[])[0];
+      if (
+        kData.protocol === 'ax' ||
+        (typeof signMod === 'string' &&
+          signMod.length <= RSA_512_HEX_LEN &&
+          kData.protocol !== 'sg')
+      ) {
         return new TplinkAxClient(baseUrl, password, timeoutSec);
       }
       return new TplinkRouterSGClient(baseUrl, password, timeoutSec);

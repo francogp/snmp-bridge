@@ -72,6 +72,8 @@ function toSerializedDevice(d: ManagedDevice): SerializedDevice {
   return {
     id: d.id,
     ip: d.ip,
+    ...(d.alt_ips && d.alt_ips.length > 0 ? { alt_ips: [...d.alt_ips] } : {}),
+    ...(d.engine_id !== undefined ? { engine_id: d.engine_id } : {}),
     name: d.name,
     role: d.role,
     version: d.version,
@@ -232,9 +234,14 @@ function parseDevice(item: unknown): ManagedDevice | null {
   const macList = Array.isArray(item.macs)
     ? item.macs.filter((m): m is string => typeof m === 'string')
     : [];
+  const altIps = Array.isArray(item.alt_ips)
+    ? item.alt_ips.filter((ip): ip is string => typeof ip === 'string' && ip.trim().length > 0)
+    : [];
   return {
     id: item.id,
     ip: item.ip,
+    ...(altIps.length > 0 ? { alt_ips: altIps } : {}),
+    ...(isNullableString(item.engine_id) ? { engine_id: item.engine_id } : {}),
     name: item.name,
     role: item.role,
     version: item.version,

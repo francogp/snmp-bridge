@@ -1755,6 +1755,36 @@ describe('ui/plugin', () => {
     expect(() => listEl.dispatchEvent(new Event('scroll'))).not.toThrow();
   });
 
+  it('keeps alertsPanel filter checkboxes mounted on telemetry-only updates and restores focus on alert items', () => {
+    const critNode: TopologyNode = {
+      id: 'crit-focus-1',
+      name: 'FocusBox',
+      type: 'host',
+      status: 'up',
+      cpu_pct: 95
+    };
+    const panel = createAlertsPanel('test-focus-keep', { onSelectNode: vi.fn() });
+    document.body.appendChild(panel.element);
+    panel.update([critNode]);
+
+    const critChk = panel.element.querySelector<HTMLInputElement>(
+      'input[data-filter-key="sev:crit"]'
+    );
+    const firstItemBtn = panel.element.querySelector<HTMLButtonElement>('.sb-alert-item');
+    expect(critChk).not.toBeNull();
+    expect(firstItemBtn).not.toBeNull();
+    firstItemBtn?.focus();
+
+    // Telemetry tick (cpu_pct 95 -> 98) must NOT recreate filter checkboxes and must keep focus on item button
+    panel.update([{ ...critNode, cpu_pct: 98 }]);
+    expect(panel.element.querySelector('input[data-filter-key="sev:crit"]')).toBe(critChk);
+    const activeAfter = document.activeElement as HTMLButtonElement | null;
+    expect(activeAfter?.classList.contains('sb-alert-item')).toBe(true);
+    expect(activeAfter?.dataset.alertNodeId).toBe('crit-focus-1');
+
+    panel.destroy();
+  });
+
   it('includes visible anchor tab label in aria-label for WCAG 2.5.3 compliance', () => {
     const makeWolNode = (
       id: string,

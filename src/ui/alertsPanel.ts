@@ -171,6 +171,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
   let lastAlertsById: ReadonlyMap<string, readonly NodeAlert[]> | undefined;
   let lastThresholdsConfig: ThresholdsConfig | undefined;
   let lastRenderSignature = '';
+  let lastFiltersSignature = '';
 
   const panel = hEl('aside', 'sb-alerts-panel');
   panel.setAttribute('aria-label', 'Alertas activas');
@@ -286,42 +287,25 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     });
   };
 
-  const render = (): void => {
-    const { entries, critNodes, warnNodes, categoryCounts } = collectEntries(
-      lastNodes,
-      lastAlertsById,
-      lastThresholdsConfig
-    );
-    const sig = buildRenderSignature(entries, critNodes, warnNodes, categoryCounts);
-    if (sig === lastRenderSignature) return;
-    lastRenderSignature = sig;
-
-    const active = globalThis.document.activeElement;
-    const focusedKey =
-      active instanceof globalThis.HTMLInputElement && panel.contains(active)
-        ? active.dataset.filterKey
-        : undefined;
-
-    const totalNodes = entries.length;
-    const hiddenSet = new Set<AlertCategory>(state.hiddenCategories);
-
-    titleEl.textContent = `Alertas (${String(totalNodes)})`;
-    countsEl.textContent = '';
-    countsEl.append(
-      createFaIconSvg(FA_ALERT_ICONS.crit, { size: 11, fill: '#ef4444' }),
-      globalThis.document.createTextNode(` ${String(critNodes)} · `),
-      createFaIconSvg(FA_ALERT_ICONS.warn, { size: 11, fill: '#f59e0b' }),
-      globalThis.document.createTextNode(` ${String(warnNodes)}`)
-    );
-
-    collapsedTab.textContent = '';
-    collapsedTab.append(
-      createFaIconSvg(FA_ALERT_ICONS.warn, { size: 12 }),
-      globalThis.document.createTextNode(` ${String(totalNodes)}`)
-    );
-    collapsedTab.classList.toggle('sb-crit', critNodes > 0);
-    collapsedTab.classList.toggle('sb-warn', critNodes === 0 && warnNodes > 0);
-
+  const renderFiltersIfChanged = (
+    critNodes: number,
+    warnNodes: number,
+    categoryCounts: ReadonlyMap<AlertCategory, number>,
+    hiddenSet: ReadonlySet<AlertCategory>,
+    focusedKey: string | undefined
+  ): void => {
+    const filtersSig = JSON.stringify({
+      showCrit: state.showCrit,
+      showWarn: state.showWarn,
+      hidden: [...state.hiddenCategories].sort(),
+      critNodes,
+      warnNodes,
+      cats: [...categoryCounts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}:${String(v)}`)
+    });
+    if (filtersSig === lastFiltersSignature) return;
+    lastFiltersSignature = filtersSig;
     severityRow.textContent = '';
     severityRow.append(
       makeCheckboxChip(
@@ -375,20 +359,25 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     }
 
     if (focusedKey) {
-      const nextFocus = filtersWrap.querySelector<HTMLInputElement>(
-        `input[data-filter-key="${focusedKey}"]`
+      const nextFocus = [...filtersWrap.querySelectorAll<HTMLInputElement>('input')].find(
+        (el) => el.dataset.filterKey === focusedKey
       );
       nextFocus?.focus();
     }
+  };
 
+  const renderAlertItems = (
+    entries: readonly NodeAlertEntry[],
+    hiddenSet: ReadonlySet<AlertCategory>,
+    focusedNodeId: string | undefined
+  ): number => {
     listEl.textContent = '';
     let visibleCount = 0;
     for (const entry of entries) {
       const visibleAlerts = entry.alerts.filter((alert) => {
         if (alert.level === 'crit' && !state.showCrit) return false;
         if (alert.level === 'warn' && !state.showWarn) return false;
-        if (hiddenSet.has(alert.category)) return false;
-        return true;
+        return !hiddenSet.has(alert.category);
       });
       if (visibleAlerts.length === 0) continue;
       visibleCount += 1;
@@ -398,11 +387,66 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
       const summary = visibleAlerts.map((a) => a.label).join(' · ');
       const btn = hEl('button', `sb-alert-item sb-alert-${itemLevel}`);
       btn.type = 'button';
+      btn.dataset.alertNodeId = entry.node.id;
       btn.title = `${title} — ${summary}`;
       btn.addEventListener('click', () => options.onSelectNode(entry.node));
       btn.appendChild(renderStandaloneNodeCardSvg(entry.node, lastThresholdsConfig, entry.alerts));
       listEl.appendChild(btn);
     }
+
+    if (focusedNodeId) {
+      const nextItem = [...listEl.querySelectorAll<HTMLButtonElement>('.sb-alert-item')].find(
+        (b) => b.dataset.alertNodeId === focusedNodeId
+      );
+      nextItem?.focus();
+    }
+    return visibleCount;
+  };
+
+  const render = (): void => {
+    const { entries, critNodes, warnNodes, categoryCounts } = collectEntries(
+      lastNodes,
+      lastAlertsById,
+      lastThresholdsConfig
+    );
+    const sig = buildRenderSignature(entries, critNodes, warnNodes, categoryCounts);
+    if (sig === lastRenderSignature) return;
+    lastRenderSignature = sig;
+
+    const active = globalThis.document.activeElement;
+    const focusedKey =
+      active instanceof globalThis.HTMLInputElement && panel.contains(active)
+        ? active.dataset.filterKey
+        : undefined;
+    const focusedNodeId =
+      active instanceof globalThis.HTMLButtonElement &&
+      active.classList.contains('sb-alert-item') &&
+      listEl.contains(active)
+        ? active.dataset.alertNodeId
+        : undefined;
+
+    const totalNodes = entries.length;
+    const hiddenSet = new Set<AlertCategory>(state.hiddenCategories);
+
+    titleEl.textContent = `Alertas (${String(totalNodes)})`;
+    countsEl.textContent = '';
+    countsEl.append(
+      createFaIconSvg(FA_ALERT_ICONS.crit, { size: 11, fill: '#ef4444' }),
+      globalThis.document.createTextNode(` ${String(critNodes)} · `),
+      createFaIconSvg(FA_ALERT_ICONS.warn, { size: 11, fill: '#f59e0b' }),
+      globalThis.document.createTextNode(` ${String(warnNodes)}`)
+    );
+
+    collapsedTab.textContent = '';
+    collapsedTab.append(
+      createFaIconSvg(FA_ALERT_ICONS.warn, { size: 12 }),
+      globalThis.document.createTextNode(` ${String(totalNodes)}`)
+    );
+    collapsedTab.classList.toggle('sb-crit', critNodes > 0);
+    collapsedTab.classList.toggle('sb-warn', critNodes === 0 && warnNodes > 0);
+
+    renderFiltersIfChanged(critNodes, warnNodes, categoryCounts, hiddenSet, focusedKey);
+    const visibleCount = renderAlertItems(entries, hiddenSet, focusedNodeId);
 
     if (visibleCount === 0) {
       const emptyMsg =

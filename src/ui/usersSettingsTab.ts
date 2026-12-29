@@ -205,6 +205,7 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
   let loadingState: LoadingState = 'idle';
   let passwordResetUser: string | null = null;
   let pendingDeleteUser: string | null = null;
+  const rowDrafts = new Map<string, { role: AuthRole; chatId: string }>();
 
   const applyLoading = (next: LoadingState): void => {
     loadingState = next;
@@ -228,7 +229,8 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
 
   const runMutation = (
     action: (() => Promise<UsersListPayload>) | undefined,
-    _successMsg: string
+    _successMsg: string,
+    onSuccess?: () => void
   ): void => {
     if (!action || busy) return;
     busy = true;
@@ -239,6 +241,7 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
         payload = next;
         passwordResetUser = null;
         pendingDeleteUser = null;
+        onSuccess?.();
         renderList();
       })
       .catch(() => {
@@ -264,10 +267,14 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
     return row;
   };
 
-  const renderPasswordResetSubRow = (
-    user: ManagedUserSummary,
-    keyBtn: HTMLButtonElement
-  ): HTMLElement => {
+  const focusResetButton = (username: string): void => {
+    const btn = [...listEl.querySelectorAll<HTMLButtonElement>('button[data-reset-user]')].find(
+      (b) => b.dataset.resetUser === username
+    );
+    btn?.focus();
+  };
+
+  const renderPasswordResetSubRow = (user: ManagedUserSummary): HTMLElement => {
     const safeId = toSafeControlId(user.username);
     const subRow = hEl('div', 'sb-users-inline-panel');
     const passIn = hEl('input', 'sb-input');
@@ -302,7 +309,7 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
       () => {
         passwordResetUser = null;
         renderList();
-        keyBtn.focus();
+        focusResetButton(user.username);
       },
       bind,
       rowCleanups
@@ -315,7 +322,7 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
           ev.preventDefault();
           passwordResetUser = null;
           renderList();
-          keyBtn.focus();
+          focusResetButton(user.username);
         }
       },
       rowCleanups
@@ -351,7 +358,8 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
       o.value = val;
       roleSel.appendChild(o);
     }
-    roleSel.value = user.role;
+    const rowDraft = rowDrafts.get(user.username);
+    roleSel.value = rowDraft?.role ?? user.role;
     roleSel.disabled = busy;
 
     const chatIn = hEl('input', 'sb-input');
@@ -359,15 +367,29 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
     chatIn.id = `sb-users-chat-${safeId}`;
     chatIn.name = `telegram_chat_id_${safeId}`;
     chatIn.setAttribute('aria-label', `Chat ID de ${user.username}`);
-    chatIn.value = user.telegram_chat_id ?? '';
-    const syncRowChat = (): void => {
+    chatIn.value =
+      rowDraft !== undefined
+        ? rowDraft.chatId
+        : user.telegram_chat_id !== null
+          ? user.telegram_chat_id
+          : '';
+    const saveDraft = (): void => {
+      const nextRole: AuthRole = isAuthRole(roleSel.value) ? roleSel.value : user.role;
+      rowDrafts.set(user.username, {
+        role: nextRole,
+        chatId: nextRole === 'admin' ? '' : chatIn.value
+      });
+    };
+    const syncRowChat = (persist: boolean): void => {
       const isAdm = roleSel.value === 'admin';
       chatIn.disabled = busy || isAdm;
       chatIn.placeholder = isAdm ? 'En Opciones → Telegram' : 'Sin asignar';
       if (isAdm) chatIn.value = '';
+      if (persist) saveDraft();
     };
-    syncRowChat();
-    bind(roleSel, 'change', syncRowChat, rowCleanups);
+    syncRowChat(false);
+    bind(roleSel, 'change', () => syncRowChat(true), rowCleanups);
+    bind(chatIn, 'input', saveDraft, rowCleanups);
 
     const actions = hEl('div', 'sb-users-actions');
     const saveRowBtn = makeButton(
@@ -385,7 +407,10 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
               };
         runMutation(
           opts.onUpdate ? () => opts.onUpdate!(body) : undefined,
-          `Usuario ${user.username} actualizado.`
+          `Usuario ${user.username} actualizado.`,
+          () => {
+            rowDrafts.delete(user.username);
+          }
         );
       },
       bind,
@@ -422,6 +447,7 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
       bind,
       rowCleanups
     );
+    keyBtn.dataset.resetUser = user.username;
     keyBtn.disabled = busy;
 
     actions.append(saveRowBtn, toggleActiveBtn, keyBtn);
@@ -433,7 +459,10 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
         () => {
           runMutation(
             opts.onDelete ? () => opts.onDelete!({ username: user.username }) : undefined,
-            `Usuario ${user.username} eliminado.`
+            `Usuario ${user.username} eliminado.`,
+            () => {
+              rowDrafts.delete(user.username);
+            }
           );
         },
         bind,
@@ -470,7 +499,7 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
     row.append(nameWrap, roleSel, chatIn, actions);
     wrapper.appendChild(row);
     if (passwordResetUser === user.username) {
-      wrapper.appendChild(renderPasswordResetSubRow(user, keyBtn));
+      wrapper.appendChild(renderPasswordResetSubRow(user));
     }
     return wrapper;
   };
@@ -481,6 +510,10 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
     if (!payload) {
       listEl.appendChild(hEl('p', 'sb-users-empty', 'Cargando usuarios…'));
       return;
+    }
+    const existingNames = new Set(payload.users.map((u) => u.username));
+    for (const name of rowDrafts.keys()) {
+      if (!existingNames.has(name)) rowDrafts.delete(name);
     }
     for (const u of payload.users) {
       listEl.appendChild(u.is_super_admin ? renderSuperAdminRow(u) : renderManagedRow(u));
@@ -543,6 +576,7 @@ export function createUsersSettingsTab(opts: UsersSettingsTabOptions): UsersSett
       payload = null;
       passwordResetUser = null;
       pendingDeleteUser = null;
+      rowDrafts.clear();
       applyLoading('idle');
       renderList();
     },

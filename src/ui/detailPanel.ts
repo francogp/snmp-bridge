@@ -214,6 +214,7 @@ export function isDetailAliasEditing(panel: HTMLElement): boolean {
   }
   const iconMenu = panel.querySelector<HTMLElement>('.sb-dp-icon-menu');
   if (iconMenu && !iconMenu.classList.contains('sb-hidden')) return true;
+  if (panel.querySelector('.sb-dp-unsave-confirm') !== null) return true;
   return isHypervisorEditing(panel) || isMacLinkEditing(panel);
 }
 
@@ -1087,6 +1088,16 @@ function replaceSlot(
   return mount();
 }
 
+function tryReplaceSlot(
+  host: HTMLElement,
+  currentCleanup: (() => void) | null,
+  blocked: boolean,
+  mount: () => () => void
+): { cleanup: (() => void) | null; replaced: boolean } {
+  if (blocked) return { cleanup: currentCleanup, replaced: false };
+  return { cleanup: replaceSlot(host, currentCleanup, mount), replaced: true };
+}
+
 function updateDetailSession(
   panel: HTMLElement,
   existing: DetailPanelSession,
@@ -1099,85 +1110,143 @@ function updateDetailSession(
   wolState?: WolUiState,
   telegramPayload?: TelegramMePayload | null
 ): void {
+  const prevScrollTop = panel.scrollTop;
   existing.telegramHandle?.sync(node, telegramPayload ?? null);
   if (existing.globalSig === sigs.globalSig) {
     panel.style.display = 'block';
+    if (panel.scrollTop !== prevScrollTop) panel.scrollTop = prevScrollTop;
     return;
   }
-  const prevScrollTop = panel.scrollTop;
-  existing.globalSig = sigs.globalSig;
+  const active = globalThis.document.activeElement;
+  const hostHasFocus = (host: HTMLElement): boolean => active !== null && host.contains(active);
+  let skippedAnySlot = false;
+  const syncSlot = (
+    enabled: boolean,
+    prevSig: string,
+    nextSig: string,
+    host: HTMLElement,
+    cleanup: (() => void) | null,
+    mount: () => () => void,
+    onDone: (nextCleanup: (() => void) | null) => void,
+    extraBlocked = false
+  ): void => {
+    if (!enabled || prevSig === nextSig) return;
+    const res = tryReplaceSlot(host, cleanup, extraBlocked || hostHasFocus(host), mount);
+    if (res.replaced) onDone(res.cleanup);
+    else skippedAnySlot = true;
+  };
+
   existing.titleEl.textContent = sigs.titleText;
   updateIdentityChips(existing.chipsHost, node);
   existing.alertHandle?.sync(node, unsavedDescendantCount);
 
-  if (cbs.onSaveAlias && existing.aliasSig !== sigs.aliasSig) {
-    const fn = cbs.onSaveAlias;
-    existing.aliasCleanup = replaceSlot(existing.aliasHost, existing.aliasCleanup, () =>
-      appendAliasEditor(existing.aliasHost, node, fn)
+  const onSaveAlias = cbs.onSaveAlias;
+  if (onSaveAlias) {
+    syncSlot(
+      true,
+      existing.aliasSig,
+      sigs.aliasSig,
+      existing.aliasHost,
+      existing.aliasCleanup,
+      () => appendAliasEditor(existing.aliasHost, node, onSaveAlias),
+      (c) => {
+        existing.aliasCleanup = c;
+        existing.aliasSig = sigs.aliasSig;
+      }
     );
-    existing.aliasSig = sigs.aliasSig;
   }
-  if (
-    cbs.onSaveHypervisor &&
-    node.type === 'host' &&
-    existing.hypervisorSig !== sigs.hypervisorSig
-  ) {
-    const fn = cbs.onSaveHypervisor;
-    existing.hypervisorCleanup = replaceSlot(
+  const onSaveHypervisor = cbs.onSaveHypervisor;
+  if (onSaveHypervisor && node.type === 'host') {
+    syncSlot(
+      true,
+      existing.hypervisorSig,
+      sigs.hypervisorSig,
       existing.hypervisorHost,
       existing.hypervisorCleanup,
-      () => appendHypervisorEditor(existing.hypervisorHost, node, fn)
+      () => appendHypervisorEditor(existing.hypervisorHost, node, onSaveHypervisor),
+      (c) => {
+        existing.hypervisorCleanup = c;
+        existing.hypervisorSig = sigs.hypervisorSig;
+      }
     );
-    existing.hypervisorSig = sigs.hypervisorSig;
   }
-  if (
-    (cbs.onLinkNodeMac || cbs.onUnlinkNodeMac) &&
-    node.id.startsWith('dev:') &&
-    existing.macLinkSig !== sigs.macLinkSig
-  ) {
-    existing.macLinkCleanup = replaceSlot(existing.macLinkHost, existing.macLinkCleanup, () =>
+  syncSlot(
+    Boolean((cbs.onLinkNodeMac || cbs.onUnlinkNodeMac) && node.id.startsWith('dev:')),
+    existing.macLinkSig,
+    sigs.macLinkSig,
+    existing.macLinkHost,
+    existing.macLinkCleanup,
+    () =>
       appendMacLinkEditor(
         existing.macLinkHost,
         node,
         cbs.onLinkNodeMac,
         cbs.onUnlinkNodeMac,
         cbs.onNotify
-      )
+      ),
+    (c) => {
+      existing.macLinkCleanup = c;
+      existing.macLinkSig = sigs.macLinkSig;
+    }
+  );
+  const onSaveIconKind = cbs.onSaveIconKind;
+  if (onSaveIconKind) {
+    syncSlot(
+      true,
+      existing.iconSig,
+      sigs.iconSig,
+      existing.iconHost,
+      existing.iconCleanup,
+      () => appendIconKindSelector(existing.iconHost, node, onSaveIconKind),
+      (c) => {
+        existing.iconCleanup = c;
+        existing.iconSig = sigs.iconSig;
+      }
     );
-    existing.macLinkSig = sigs.macLinkSig;
   }
-  if (cbs.onSaveIconKind && existing.iconSig !== sigs.iconSig) {
-    const fn = cbs.onSaveIconKind;
-    existing.iconCleanup = replaceSlot(existing.iconHost, existing.iconCleanup, () =>
-      appendIconKindSelector(existing.iconHost, node, fn)
-    );
-    existing.iconSig = sigs.iconSig;
-  }
-  if (
-    (cbs.onSaveWolEnabled || cbs.onWakeNode) &&
-    isWolEligibleNode(node) &&
-    existing.wolSig !== sigs.wolSig
-  ) {
-    existing.wolCleanup = replaceSlot(existing.wolHost, existing.wolCleanup, () =>
-      appendWolSection(existing.wolHost, node, wolState, cbs.onSaveWolEnabled, cbs.onWakeNode)
-    );
-    existing.wolSig = sigs.wolSig;
-  }
+  syncSlot(
+    Boolean((cbs.onSaveWolEnabled || cbs.onWakeNode) && isWolEligibleNode(node)),
+    existing.wolSig,
+    sigs.wolSig,
+    existing.wolHost,
+    existing.wolCleanup,
+    () => appendWolSection(existing.wolHost, node, wolState, cbs.onSaveWolEnabled, cbs.onWakeNode),
+    (c) => {
+      existing.wolCleanup = c;
+      existing.wolSig = sigs.wolSig;
+    }
+  );
   if (existing.kvSig !== sigs.kvSig) {
     renderKvFields(existing.kvHost, node, linkInfo, thresholdsConfig);
     existing.kvSig = sigs.kvSig;
   }
   if (existing.sectionsSig !== sigs.sectionsSig) {
-    existing.sectionsHost.textContent = '';
-    appendDetailSections(existing.sectionsHost, node, cbs.onOpenHistory, thresholdsConfig);
-    existing.sectionsSig = sigs.sectionsSig;
+    if (hostHasFocus(existing.sectionsHost)) {
+      skippedAnySlot = true;
+    } else {
+      existing.sectionsHost.textContent = '';
+      appendDetailSections(existing.sectionsHost, node, cbs.onOpenHistory, thresholdsConfig);
+      existing.sectionsSig = sigs.sectionsSig;
+    }
   }
-  if (cbs.onDeleteNode && existing.deleteSig !== sigs.deleteSig) {
-    const fn = cbs.onDeleteNode;
-    existing.deleteCleanup = replaceSlot(existing.deleteHost, existing.deleteCleanup, () =>
-      appendDeleteSection(existing.deleteHost, panel, node, fn, cbs.onClose)
+  const onDeleteNode = cbs.onDeleteNode;
+  if (onDeleteNode) {
+    syncSlot(
+      true,
+      existing.deleteSig,
+      sigs.deleteSig,
+      existing.deleteHost,
+      existing.deleteCleanup,
+      () => appendDeleteSection(existing.deleteHost, panel, node, onDeleteNode, cbs.onClose),
+      (c) => {
+        existing.deleteCleanup = c;
+        existing.deleteSig = sigs.deleteSig;
+      },
+      existing.deleteHost.querySelector('.sb-confirm-dialog') !== null
     );
-    existing.deleteSig = sigs.deleteSig;
+  }
+  if (!skippedAnySlot) {
+    existing.globalSig = sigs.globalSig;
   }
   panel.style.display = 'block';
   panel.scrollTop = prevScrollTop;

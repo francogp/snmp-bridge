@@ -1359,7 +1359,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   return {
     element: root,
     update: (payload, force = false) => {
-      if (dirty && !force && serverPayload !== null) return;
+      if ((dirty || validationError.length > 0) && !force && serverPayload !== null) return;
       applyGeneralLoading('idle');
       loadFromPayload(payload);
     },

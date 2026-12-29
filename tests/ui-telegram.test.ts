@@ -406,4 +406,119 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
 
     panel.destroy();
   });
+
+  it('preserves detailTelegramEditor select DOM node on unchanged sync and defers real update while focused', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const node: TopologyNode = { id: 'n1', name: 'NAS', type: 'host', status: 'up' };
+    const handle = createDetailTelegramEditor(host, {
+      node,
+      payload: makePayload({ subscriptions: { n1: { disconnect: 'alert' } } }),
+      onSave: vi.fn().mockResolvedValue(null)
+    });
+
+    host.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    const selBefore = host.querySelector<HTMLSelectElement>('select[name="tg_node_disconnect"]');
+    expect(selBefore).not.toBeNull();
+    expect(selBefore?.value).toBe('alert');
+
+    // Unchanged sync must keep exact same DOM node
+    handle.sync({ ...node }, makePayload({ subscriptions: { n1: { disconnect: 'alert' } } }));
+    expect(host.querySelector('select[name="tg_node_disconnect"]')).toBe(selBefore);
+
+    // Real change while focused must defer DOM recreation until focusout leaves listEl
+    selBefore?.focus();
+    handle.sync(
+      { ...node },
+      makePayload({ subscriptions: { n1: { disconnect: 'alert_and_recovery' } } })
+    );
+    expect(host.querySelector('select[name="tg_node_disconnect"]')).toBe(selBefore);
+
+    selBefore?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+    const selAfter = host.querySelector<HTMLSelectElement>('select[name="tg_node_disconnect"]');
+    expect(selAfter?.value).toBe('alert_and_recovery');
+
+    handle.cleanup();
+  });
+
+  it('keeps telegramSettingsTab bulk select DOM node alive on change', () => {
+    const panel = createSettingsPanel({
+      onSave: vi.fn().mockResolvedValue(null),
+      onTelegramSaveSettings: vi.fn().mockResolvedValue(null),
+      onTelegramTest: vi.fn().mockResolvedValue({ ok: true }),
+      onTelegramBulkSave: vi.fn().mockResolvedValue(null)
+    });
+    panel.setRole(true);
+    panel.openSubTab('telegram');
+    document.body.appendChild(panel.element);
+
+    const nodes: TopologyNode[] = [{ id: 'r1', name: 'R1', type: 'router', status: 'up' }];
+    const payload = makePayload({ subscriptions: { r1: { disconnect: 'alert' } } });
+    panel.updateTelegram(payload, nodes, []);
+
+    const rowChk = panel.element.querySelector(
+      '.sb-tg-table tbody input[type="checkbox"]'
+    ) as HTMLInputElement;
+    rowChk.click();
+
+    const bulkSel = panel.element.querySelector('#sb-tg-bulk-sel-disconnect') as HTMLSelectElement;
+    bulkSel.focus();
+    bulkSel.value = 'off';
+    bulkSel.dispatchEvent(new Event('change'));
+
+    expect(panel.element.querySelector('#sb-tg-bulk-sel-disconnect')).toBe(bulkSel);
+    panel.destroy();
+  });
+
+  it('guards invalid mid-edit drafts in settingsPanel.update()', () => {
+    const panel = createSettingsPanel({ onSave: vi.fn().mockResolvedValue(null) });
+    panel.setRole(true);
+    panel.openSubTab('general');
+    document.body.appendChild(panel.element);
+
+    const baseSettings = {
+      thresholds: DEFAULT_THRESHOLDS,
+      defaults: {
+        thresholds: DEFAULT_THRESHOLDS,
+        runtime: {
+          site_name: 'Homelab',
+          topology_ui_refresh_seconds: 30,
+          offline_retention_hours: 336,
+          retention_days: 7,
+          db_cleanup_hour: 0
+        }
+      },
+      runtime: {
+        site_name: 'Homelab',
+        topology_ui_refresh_seconds: 30,
+        offline_retention_hours: 336,
+        retention_days: 7,
+        db_cleanup_hour: 0
+      },
+      runtime_sources: {
+        site_name: 'env' as const,
+        topology_ui_refresh_seconds: 'env' as const,
+        offline_retention_hours: 'env' as const,
+        retention_days: 'env' as const,
+        db_cleanup_hour: 'env' as const
+      }
+    };
+    panel.update(baseSettings);
+    const numInput = panel.element.querySelector(
+      '#sb-settings-general-panel input[type="number"]'
+    ) as HTMLInputElement;
+    numInput.value = '';
+    numInput.dispatchEvent(new Event('input', { bubbles: true }));
+    panel.update({
+      ...baseSettings,
+      runtime: { ...baseSettings.runtime, site_name: 'Other' }
+    });
+    expect(
+      panel.element.querySelector<HTMLInputElement>(
+        '#sb-settings-general-panel input[type="number"]'
+      )?.value
+    ).toBe('');
+
+    panel.destroy();
+  });
 });

@@ -670,12 +670,18 @@ export function createTelegramSettingsTab(
         const val = sel.value;
         if (val === 'inherit') deltaByKey.delete(desc.key);
         else if (isTelegramAlertSettingMode(val)) deltaByKey.set(desc.key, val);
-        renderBulkDeltaBar();
+        updateBulkActionButtons(selCount);
       },
       deltaCleanups
     );
     item.append(head, sel);
     return item;
+  };
+
+  const updateBulkActionButtons = (selCount = selectedIds.size): void => {
+    const hasChanges = deltaByKey.size > 0;
+    bulkSaveBtn.disabled = bulkSaving || selCount === 0 || !hasChanges;
+    bulkDiscardBtn.disabled = bulkSaving || (selCount === 0 && !hasChanges);
   };
 
   const renderBulkDeltaBar = (): void => {
@@ -689,7 +695,6 @@ export function createTelegramSettingsTab(
         : 'Elegí el modo para cada alerta en los equipos seleccionados y luego guardá.';
     bulkToggles.textContent = '';
     const subs = payload?.subscriptions ?? {};
-    let hasChanges = false;
 
     for (const desc of TELEGRAM_NODE_ALERT_REGISTRY) {
       const cov = resolveSelectedAlertCoverage(desc.key, selectedNodes, subs);
@@ -698,12 +703,10 @@ export function createTelegramSettingsTab(
         cov.kind === 'na' || cov.kind === 'none_selected'
           ? 'inherit'
           : (deltaByKey.get(desc.key) ?? 'inherit');
-      if (state !== 'inherit') hasChanges = true;
       bulkToggles.appendChild(buildBulkAlertItem(desc, cov, state, selCount));
     }
 
-    bulkSaveBtn.disabled = bulkSaving || selCount === 0 || !hasChanges;
-    bulkDiscardBtn.disabled = bulkSaving || (selCount === 0 && !hasChanges);
+    updateBulkActionButtons(selCount);
   };
 
   const renderTable = (): void => {
@@ -917,19 +920,28 @@ export function createTelegramSettingsTab(
   renderAccount();
   renderTable();
 
+  let lastPayload: TelegramMePayload | null = payload;
+  let lastNodes: readonly TopologyNode[] = allNodes;
+  let lastLinks: readonly TopologyLink[] = [];
+
   return {
     element: root,
     update: (nextPayload, nodes, links) => {
+      const unchanged = nextPayload === lastPayload && nodes === lastNodes && links === lastLinks;
       payload = nextPayload;
       allNodes = nodes;
-      incomingLinks = new Map();
-      for (const l of links) incomingLinks.set(l.target, l);
       if (loadingState !== 'idle') {
         applyLoading('idle');
       } else {
         retrySlot.hidden = true;
         retrySlot.textContent = '';
       }
+      if (unchanged) return;
+      lastPayload = nextPayload;
+      lastNodes = nodes;
+      lastLinks = links;
+      incomingLinks = new Map();
+      for (const l of links) incomingLinks.set(l.target, l);
       renderAccount();
       renderTable();
     },
@@ -949,6 +961,9 @@ export function createTelegramSettingsTab(
     },
     reset: () => {
       payload = null;
+      lastPayload = null;
+      lastNodes = [];
+      lastLinks = [];
       accountDirty = false;
       accountSaving = false;
       bulkSaving = false;

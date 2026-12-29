@@ -145,4 +145,95 @@ describe('UI Opciones -> Usuarios tab & WCAG 2.2 tablist', () => {
 
     panel.destroy();
   });
+
+  it('preserves unsaved row drafts across actions on other rows and restores focus on password reset cancel', async () => {
+    const twoUsers: UsersListPayload = {
+      users: [
+        SAMPLE_USERS.users[0]!,
+        SAMPLE_USERS.users[1]!,
+        {
+          username: 'beto',
+          role: 'viewer',
+          active: true,
+          is_super_admin: false,
+          telegram_chat_id: '111222333',
+          created_at: 200,
+          updated_at: 200
+        }
+      ]
+    };
+    const onUsersUpdate = vi.fn().mockResolvedValue(twoUsers);
+    const onUsersDelete = vi.fn().mockResolvedValue({
+      users: [SAMPLE_USERS.users[0]!, SAMPLE_USERS.users[1]!]
+    });
+    const panel = createSettingsPanel({
+      onSave: vi.fn().mockResolvedValue(null),
+      onUsersUpdate,
+      onUsersDelete
+    });
+    document.body.appendChild(panel.element);
+    panel.openSubTab('users');
+    panel.updateUsers(twoUsers);
+
+    const anaChat = panel.element.querySelector('#sb-users-chat-ana') as HTMLInputElement;
+    expect(anaChat).not.toBeNull();
+    anaChat.value = '999888777';
+    anaChat.dispatchEvent(new Event('input', { bubbles: true }));
+
+    // Opening password reset on beto must NOT wipe ana's unsaved draft
+    const keyButtons = [...panel.element.querySelectorAll('button')].filter(
+      (b) => b.textContent === 'Clave'
+    );
+    expect(keyButtons).toHaveLength(2);
+    keyButtons[1]?.click();
+
+    const anaChatAfter = panel.element.querySelector('#sb-users-chat-ana') as HTMLInputElement;
+    expect(anaChatAfter.value).toBe('999888777');
+
+    // Escape closes beto's reset and focuses beto's newly mounted Clave button
+    const betoReset = panel.element.querySelector('#sb-users-reset-beto') as HTMLInputElement;
+    betoReset.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.activeElement).toBeInstanceOf(HTMLButtonElement);
+    expect((document.activeElement as HTMLButtonElement).dataset.resetUser).toBe('beto');
+
+    // Saving ana clears ana's draft back to server payload value
+    const saveBtns = [...panel.element.querySelectorAll('button')].filter(
+      (b) => b.textContent === 'Guardar'
+    );
+    saveBtns[0]?.click();
+    await Promise.resolve();
+    expect(panel.element.querySelector<HTMLInputElement>('#sb-users-chat-ana')?.value).toBe(
+      '5549332783'
+    );
+
+    // Dirtying beto and deleting clears beto's draft; re-adding beto starts clean
+    const betoChat = panel.element.querySelector('#sb-users-chat-beto') as HTMLInputElement;
+    betoChat.value = '444555666';
+    betoChat.dispatchEvent(new Event('input', { bubbles: true }));
+    const delBtns = [...panel.element.querySelectorAll('button')].filter(
+      (b) => b.textContent === 'Eliminar'
+    );
+    delBtns[1]?.click();
+    const confirmBtn = [...panel.element.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Confirmar'
+    ) as HTMLButtonElement;
+    confirmBtn.click();
+    await Promise.resolve();
+    panel.updateUsers(twoUsers);
+    expect(panel.element.querySelector<HTMLInputElement>('#sb-users-chat-beto')?.value).toBe(
+      '111222333'
+    );
+
+    // Reset clears any remaining unsaved drafts
+    const anaChat2 = panel.element.querySelector('#sb-users-chat-ana') as HTMLInputElement;
+    anaChat2.value = '123123123';
+    anaChat2.dispatchEvent(new Event('input', { bubbles: true }));
+    panel.resetUsersState();
+    panel.updateUsers(twoUsers);
+    expect(panel.element.querySelector<HTMLInputElement>('#sb-users-chat-ana')?.value).toBe(
+      '5549332783'
+    );
+
+    panel.destroy();
+  });
 });

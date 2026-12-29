@@ -138,6 +138,8 @@ export function createDetailTelegramEditor(
   const cleanups: Array<() => void> = [];
   const listCleanups: Array<() => void> = [];
   const bind = createDomEventBinder(cleanups);
+  let lastChecklistSig: string | null = null;
+  let pendingChecklistRender = false;
   if (opts.onOpenSettings) {
     bind(openCfgBtn, 'click', () => opts.onOpenSettings?.());
   }
@@ -174,6 +176,25 @@ export function createDetailTelegramEditor(
 
   const isDirty = (): boolean => !mapsEqual(draft, baseline);
 
+  const computeChecklistSig = (): string => {
+    if (currentPayload === null) return 'null';
+    const applicable = getApplicableTelegramAlerts(currentNode, [...baseline.keys()]);
+    const entries = applicable.map((desc) => [
+      desc.key,
+      resolveEffectiveAlertMode(draft.get(desc.key), desc)
+    ]);
+    return JSON.stringify([
+      currentNode.id,
+      currentNode.alert_mode ?? 'normal',
+      currentPayload.settings.enabled,
+      currentPayload.settings.chat_id ?? '',
+      currentPayload.can_edit_chat_id,
+      Boolean(opts.onOpenSettings),
+      saving,
+      entries
+    ]);
+  };
+
   const renderCaret = (): void => {
     caretWrap.textContent = '';
     caretWrap.appendChild(
@@ -208,6 +229,8 @@ export function createDetailTelegramEditor(
       noticeBox.hidden = false;
       noticeText.textContent = 'Cargando configuración de Telegram…';
       openCfgBtn.hidden = true;
+      lastChecklistSig = computeChecklistSig();
+      pendingChecklistRender = false;
       updateActionButtons();
       return;
     }
@@ -270,6 +293,7 @@ export function createDetailTelegramEditor(
           } else {
             draft.set(desc.key, val);
           }
+          lastChecklistSig = computeChecklistSig();
           updateActionButtons();
         },
         listCleanups
@@ -278,6 +302,8 @@ export function createDetailTelegramEditor(
       row.append(label, sel);
       listEl.appendChild(row);
     }
+    lastChecklistSig = computeChecklistSig();
+    pendingChecklistRender = false;
     updateActionButtons();
   };
 
@@ -290,9 +316,32 @@ export function createDetailTelegramEditor(
       applyLoading('idle');
     }
     renderHeaderBadge();
-    if (expanded) renderChecklist();
-    else updateActionButtons();
+    if (!expanded) {
+      lastChecklistSig = null;
+      pendingChecklistRender = false;
+      updateActionButtons();
+      return;
+    }
+    const nextSig = computeChecklistSig();
+    if (nextSig === lastChecklistSig) {
+      updateActionButtons();
+      return;
+    }
+    const active = globalThis.document.activeElement;
+    if (active !== null && listEl.contains(active)) {
+      pendingChecklistRender = true;
+      updateActionButtons();
+      return;
+    }
+    renderChecklist();
   };
+
+  bind(listEl, 'focusout', (ev: Event) => {
+    const related = (ev as FocusEvent).relatedTarget;
+    if (related instanceof globalThis.Node && listEl.contains(related)) return;
+    if (!pendingChecklistRender || destroyed || !expanded || isDirty() || saving) return;
+    renderChecklist();
+  });
 
   bind(toggleBtn, 'click', () => {
     expanded = !expanded;

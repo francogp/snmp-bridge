@@ -330,10 +330,11 @@ export function mountTopologyWidget(
   histSwitchSelect.name = 'sb-hist-switch-select';
   histSwitchSelect.className = 'sb-hist-switch-select';
   histSwitchSelect.setAttribute('aria-label', 'Filtrar por switch');
+  const ALL_DEVICES_LABEL = 'Todos los equipos';
   const makeAllDevicesOption = (): HTMLOptionElement => {
     const opt = globalThis.document.createElement('option');
     opt.value = '';
-    opt.textContent = 'Todos los equipos';
+    opt.textContent = ALL_DEVICES_LABEL;
     return opt;
   };
   histSwitchSelect.appendChild(makeAllDevicesOption());
@@ -700,6 +701,26 @@ export function mountTopologyWidget(
     clearTelegramState();
   };
 
+  const syncSelectOptionsIfChanged = (
+    select: HTMLSelectElement,
+    nextOptions: ReadonlyArray<{ readonly value: string; readonly label: string }>
+  ): void => {
+    const cur = select.options;
+    if (
+      cur.length === nextOptions.length &&
+      nextOptions.every((o, i) => cur[i]?.value === o.value && cur[i]?.textContent === o.label)
+    ) {
+      return;
+    }
+    select.textContent = '';
+    for (const item of nextOptions) {
+      const opt = globalThis.document.createElement('option');
+      opt.value = item.value;
+      opt.textContent = item.label;
+      select.appendChild(opt);
+    }
+  };
+
   const syncTelegramViews = (): void => {
     if (destroyed) return;
     if (activeTab === 'settings') {
@@ -707,7 +728,17 @@ export function mountTopologyWidget(
     }
     if (selectedNodeId !== null && lastData) {
       const target = lastNodeById.get(selectedNodeId);
-      if (target) openDetailPanel(target, lastIncomingLink.get(target.id));
+      if (target) {
+        const unsavedCount =
+          target.type === 'router'
+            ? countUnsavedDescendantsForRouter(
+                lastData.nodes ?? [],
+                lastData.links ?? [],
+                target.id
+              )
+            : 0;
+        renderSelectedDetail(target, lastIncomingLink.get(target.id), unsavedCount);
+      }
     }
   };
 
@@ -856,13 +887,10 @@ export function mountTopologyWidget(
       activeHistoryHours = DEFAULT_HISTORY_HOURS;
       writeLocalTopologyPrefs(baseUrl, { history_hours: activeHistoryHours });
     }
-    histRangeSelect.textContent = '';
-    for (const h of optionsList) {
-      const opt = globalThis.document.createElement('option');
-      opt.value = String(h);
-      opt.textContent = formatRangeLabel(h);
-      histRangeSelect.appendChild(opt);
-    }
+    syncSelectOptionsIfChanged(
+      histRangeSelect,
+      optionsList.map((h) => ({ value: String(h), label: formatRangeLabel(h) }))
+    );
     histRangeSelect.value = String(activeHistoryHours);
   };
 
@@ -2066,14 +2094,10 @@ export function mountTopologyWidget(
   const renderHistoryViewIfVisible = (data: HistoryPayload): void => {
     if (activeTab !== 'hist') return;
     const prevSw = pendingHistDeviceId ?? histSwitchSelect.value;
-    histSwitchSelect.textContent = '';
-    histSwitchSelect.appendChild(makeAllDevicesOption());
-    for (const item of listHistoryFilterOptions(data, lastData?.nodes)) {
-      const opt = globalThis.document.createElement('option');
-      opt.value = item.value;
-      opt.textContent = item.label;
-      histSwitchSelect.appendChild(opt);
-    }
+    syncSelectOptionsIfChanged(histSwitchSelect, [
+      { value: '', label: ALL_DEVICES_LABEL },
+      ...listHistoryFilterOptions(data, lastData?.nodes)
+    ]);
     const matched = [...histSwitchSelect.options].find(
       (o) => o.value.toLowerCase() === prevSw.toLowerCase()
     );
@@ -2129,7 +2153,7 @@ export function mountTopologyWidget(
       }
       if (res.status === HTTP_NOT_MODIFIED) {
         const cached = historyByHours.get(hours);
-        if (cached) applyHistoryPayload(cached);
+        if (cached && cached !== cachedForRange) applyHistoryPayload(cached);
         return;
       }
       if (!res.ok) {

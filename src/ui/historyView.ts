@@ -866,6 +866,7 @@ export function renderHistoryCharts(
   nodes?: readonly TopologyNode[],
   thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
 ): void {
+  const prevScrollTop = container.scrollTop;
   container.textContent = '';
   const needle = filter.trim().toLowerCase();
   const specs = collectHistorySpecs(data, nodes, thresholdsConfig).filter((s) =>
@@ -880,6 +881,7 @@ export function renderHistoryCharts(
   for (const spec of specs) {
     container.appendChild(renderChartCard(spec));
   }
+  if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
 }
 
 export function renderNodeHistoryCharts(
@@ -888,11 +890,18 @@ export function renderNodeHistoryCharts(
   data: HistoryPayload | null | undefined,
   thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
 ): void {
+  const prevScrollTop = container.scrollTop;
   const host = container.querySelector<HTMLElement>('.sb-dp-charts-slot') ?? container;
   host.querySelector('.sb-detail-charts')?.remove();
-  if (!data) return;
+  if (!data) {
+    if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
+    return;
+  }
   const specs = findNodeHistorySpecs(node, data, thresholdsConfig);
-  if (!specs.length) return;
+  if (!specs.length) {
+    if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
+    return;
+  }
   const section = hEl('section', 'sb-detail-charts');
   section.appendChild(
     hEl(
@@ -905,6 +914,7 @@ export function renderNodeHistoryCharts(
     section.appendChild(renderChartCard(spec));
   }
   host.appendChild(section);
+  if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
 }
 
 export function renderNodeHistorySparklines(

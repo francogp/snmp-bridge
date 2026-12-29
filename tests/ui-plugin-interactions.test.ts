@@ -542,6 +542,71 @@ describe('ui/plugin interactions', () => {
     handle.destroy();
     container.remove();
   });
+
+  it('keeps histSwitchSelect option DOM nodes stable across 304 Not Modified revalidation', async () => {
+    const historyPayload = {
+      hours: 24,
+      router: [{ ts: 1000, cpu_pct: 10, mem_used_pct: 20, uptime_sec: 100, temp_c: 40 }],
+      devices: {},
+      interfaces: {}
+    };
+    const topologyPayload: TopologyPayload = {
+      nodes: [{ id: 'r1', name: 'CoreRouter', type: 'router', status: 'up', ip: '192.168.88.1' }],
+      links: []
+    };
+    let histCalls = 0;
+    const mockFetch: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/topology/auth/session')) {
+        return adminSessionResponse();
+      }
+      if (url.includes('/topology/history')) {
+        histCalls += 1;
+        if (histCalls === 1) {
+          return new Response(JSON.stringify(historyPayload), {
+            status: 200,
+            headers: { 'content-type': 'application/json', ETag: '"hist-v1"' }
+          });
+        }
+        return new Response(null, { status: 304, headers: { ETag: '"hist-v1"' } });
+      }
+      if (url.includes('/topology/settings')) {
+        return new Response('{}', { status: 404 });
+      }
+      return new Response(JSON.stringify(topologyPayload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const handle = mountTopologyWidget(container, {
+      siteName: 'TestSite',
+      refreshIntervalMs: 60_000,
+      theme: 'dark',
+      embed: true,
+      fetcher: mockFetch
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    container.querySelector<HTMLButtonElement>('#sb-tab-hist')?.click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const swSelect = container.querySelector<HTMLSelectElement>('#sb-hist-switch-select');
+    expect(swSelect).not.toBeNull();
+    const firstOpt = swSelect?.options[0] ?? null;
+
+    // Trigger tab switch back to hist -> hits cache + 304 Not Modified
+    container.querySelector<HTMLButtonElement>('#sb-tab-topo')?.click();
+    container.querySelector<HTMLButtonElement>('#sb-tab-hist')?.click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(histCalls).toBeGreaterThanOrEqual(2);
+    expect(swSelect?.options[0]).toBe(firstOpt);
+
+    handle.destroy();
+    container.remove();
+  });
 });
 
 describe('ui/index bootstrap', () => {

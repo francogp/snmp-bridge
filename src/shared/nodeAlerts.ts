@@ -574,34 +574,66 @@ function pushPrinterAlerts(node: TopologyNode, th: MetricThresholds, alerts: Nod
   pushPrinterAlertTableEntries(p, alerts);
 }
 
+const PORT_ALIAS_SUFFIX_RE = /\s*\([^)]*\)/g;
+
+interface PortQualityAlertEntry {
+  readonly displayName: string;
+  readonly canonicalPort: string;
+  readonly quality: PortQualityMetrics | undefined;
+}
+
+function stripLinkPortAlias(rawPort: string): string {
+  return rawPort.replace(PORT_ALIAS_SUFFIX_RE, '').trim() || rawPort;
+}
+
 function pushPortQualityAlert(
-  portName: string,
-  q: PortQualityMetrics | undefined,
-  alerts: NodeAlert[]
+  entry: PortQualityAlertEntry,
+  alerts: NodeAlert[],
+  seenIdx: Map<string, number>
 ): void {
+  const { displayName, canonicalPort, quality: q } = entry;
   if (!q || q.quality === 'ok') return;
   const summary = formatLinkQualitySummary(q);
-  alerts.push({
+  const signalKey = `link_quality:${canonicalPort}`;
+  const nextAlert: NodeAlert = {
     icon: 'linkQuality',
     level: q.quality,
     label: summary
-      ? `Calidad de enlace degradada en ${portName} (${summary})`
-      : `Calidad de enlace degradada en ${portName}`,
+      ? `Calidad de enlace degradada en ${displayName} (${summary})`
+      : `Calidad de enlace degradada en ${displayName}`,
     category: 'link_quality',
-    signalKey: `link_quality:${portName}`
-  });
+    signalKey
+  };
+  const prevIdx = seenIdx.get(signalKey);
+  if (prevIdx !== undefined) {
+    if (q.quality === 'crit' && alerts[prevIdx]?.level === 'warn') {
+      alerts[prevIdx] = nextAlert;
+    }
+    return;
+  }
+  seenIdx.set(signalKey, alerts.length);
+  alerts.push(nextAlert);
 }
 
 function pushLinkQualityAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
+  const seenIdx = new Map<string, number>();
   if (node.type === 'switch') {
     for (const p of node.details?.ports ?? []) {
-      pushPortQualityAlert(p.display || p.port, p.quality, alerts);
+      const displayName = p.display || p.port;
+      const rawPort = p.port || displayName;
+      const canonicalPort = stripLinkPortAlias(rawPort);
+      pushPortQualityAlert({ displayName, canonicalPort, quality: p.quality }, alerts, seenIdx);
     }
     return;
   }
   if (node.type === 'router') {
     for (const iface of node.details?.interfaces ?? []) {
-      pushPortQualityAlert(iface.name, iface.quality, alerts);
+      const canonicalPort = stripLinkPortAlias(iface.name);
+      pushPortQualityAlert(
+        { displayName: iface.name, canonicalPort, quality: iface.quality },
+        alerts,
+        seenIdx
+      );
     }
   }
 }

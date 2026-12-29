@@ -54,25 +54,41 @@ export interface ActiveAccessPort {
   readonly portInfo: ActivePortMeta | undefined;
 }
 
-function buildRouterAccessPortMeta(
-  r: ManagedDevice,
-  ifIdx: number,
-  macsOnPort: ReadonlySet<string>,
-  defaultWanIdx: ReadonlySet<number>,
-  ifacesByIf: ReadonlyMap<
+interface RouterPortLookup {
+  readonly router: ManagedDevice;
+  readonly defaultWanIdx: ReadonlySet<number>;
+  readonly ifacesByIf: ReadonlyMap<
     number,
     NonNullable<NonNullable<ManagedDevice['metrics']>['interfaces']>[number]
-  >,
+  >;
+  readonly byPort: ReadonlyMap<number, ReadonlySet<string>>;
+}
+
+function buildRouterPortLookup(router: ManagedDevice): RouterPortLookup {
+  return {
+    router,
+    defaultWanIdx: new Set(router.topo?.default_wan_if_indices ?? []),
+    ifacesByIf: new Map((router.metrics?.interfaces ?? []).map((it) => [it.if_index, it])),
+    byPort: groupFdbByPort(router)
+  };
+}
+
+function buildRouterAccessPortMeta(
+  lookup: RouterPortLookup,
+  ifIdx: number,
+  macsOnPort: ReadonlySet<string>,
   managedMacs: ReadonlySet<string>,
   managedNameToId: ReadonlyMap<string, string>,
   apMacs?: ReadonlySet<string>
 ): ActiveAccessPort | null {
-  if (defaultWanIdx.has(ifIdx)) return null;
-  const iface = ifacesByIf.get(ifIdx);
+  if (lookup.defaultWanIdx.has(ifIdx)) return null;
+  const iface = lookup.ifacesByIf.get(ifIdx);
   if (iface && iface.status !== 'up') return null;
   const ifName = firstNonEmpty(iface?.name);
-  if (isUplinkPort(r, macsOnPort, managedMacs, managedNameToId, ifName, apMacs)) return null;
-  if (ifName && (/^bridge/i.test(ifName) || WAN_NAME_RE.test(ifName))) return null;
+  if (isUplinkPort(lookup.router, macsOnPort, managedMacs, managedNameToId, ifName, apMacs)) {
+    return null;
+  }
+  if (ifName && (/\bbridge\b/i.test(ifName) || WAN_NAME_RE.test(ifName))) return null;
   const portInfo: ActivePortMeta | undefined = ifName
     ? {
         port: ifName,
@@ -82,7 +98,7 @@ function buildRouterAccessPortMeta(
         speed_mbps: iface?.speed_mbps && iface.speed_mbps > 0 ? iface.speed_mbps : null
       }
     : undefined;
-  return { sw: r, ifIdx, macsOnPort, portInfo };
+  return { sw: lookup.router, ifIdx, macsOnPort, portInfo };
 }
 
 function appendRouterAccessPorts(
@@ -95,16 +111,12 @@ function appendRouterAccessPorts(
   const sortedRouters = [...routers].sort((a, b) => a.id.localeCompare(b.id));
   for (const r of sortedRouters) {
     if (!r.topo?.fdb?.length) continue;
-    const defaultWanIdx = new Set(r.topo.default_wan_if_indices ?? []);
-    const ifacesByIf = new Map((r.metrics?.interfaces ?? []).map((it) => [it.if_index, it]));
-    const byPort = groupFdbByPort(r);
-    for (const [ifIdx, macsOnPort] of [...byPort.entries()].sort(([a], [b]) => a - b)) {
+    const lookup = buildRouterPortLookup(r);
+    for (const [ifIdx, macsOnPort] of [...lookup.byPort.entries()].sort(([a], [b]) => a - b)) {
       const entry = buildRouterAccessPortMeta(
-        r,
+        lookup,
         ifIdx,
         macsOnPort,
-        defaultWanIdx,
-        ifacesByIf,
         managedMacs,
         managedNameToId,
         apMacs
@@ -320,7 +332,8 @@ function resolveDevicePortLink(
     linkCtx.switches,
     linkCtx.depthMap,
     linkCtx.managedMacs,
-    linkCtx.managedNameToId
+    linkCtx.managedNameToId,
+    linkCtx.routers
   )) {
     if (!port.macsOnPort.has(normMac)) continue;
     const label = firstNonEmpty(port.portInfo?.display) ?? `if${String(port.ifIdx)}`;
@@ -329,24 +342,21 @@ function resolveDevicePortLink(
 
   const sortedRouters = [...linkCtx.routers].sort((a, b) => a.id.localeCompare(b.id));
   for (const router of sortedRouters) {
-    const ifaces = router.metrics?.interfaces ?? [];
-    for (const row of router.topo?.fdb ?? []) {
-      if (normalizeMac(row.mac) !== normMac) continue;
-      const iface = ifaces.find((it) => it.if_index === row.if_index);
-      if (iface && iface.status === 'down') continue;
-      const ifName = firstNonEmpty(iface?.name);
-      if (!ifName || /^bridge/i.test(ifName)) continue;
-      return { source: router.id, label: ifName };
+    let lookup: RouterPortLookup | null = null;
+    for (const hit of router.topo?.arp ?? []) {
+      if (normalizeMac(hit.mac) !== normMac) continue;
+      lookup ??= buildRouterPortLookup(router);
+      const entry = buildRouterAccessPortMeta(
+        lookup,
+        hit.if_index,
+        lookup.byPort.get(hit.if_index) ?? new Set(),
+        linkCtx.managedMacs,
+        linkCtx.managedNameToId
+      );
+      if (entry?.portInfo) {
+        return { source: router.id, label: entry.portInfo.port };
+      }
     }
-  }
-
-  for (const router of sortedRouters) {
-    const hit = (router.topo?.arp ?? []).find((row) => normalizeMac(row.mac) === normMac);
-    if (!hit) continue;
-    const ifaceName = firstNonEmpty(
-      router.metrics?.interfaces?.find((it) => it.if_index === hit.if_index)?.name
-    );
-    if (ifaceName) return { source: router.id, label: ifaceName };
   }
 
   return { source: linkCtx.defaultParentId, label: undefined };
@@ -1376,6 +1386,37 @@ function collectNatIsolatedApIds(
   return isolated;
 }
 
+function resolveApParentLink(
+  input: TopologyBuildInput,
+  linkCtx: PortLinkCtx,
+  apEntry: {
+    readonly ap: MeshAp;
+    readonly apMac: string | null;
+    readonly apWanMac: string | null;
+    readonly apId: string;
+  }
+): { source: string | undefined; label: string | undefined } {
+  const { ap, apMac, apWanMac, apId } = apEntry;
+  let apLink = resolveDevicePortLink(apMac, linkCtx);
+  if (
+    ap.role === 'main_router' &&
+    apWanMac &&
+    apWanMac !== apMac &&
+    (!apLink.label || apLink.source === linkCtx.defaultParentId)
+  ) {
+    const wanLink = resolveDevicePortLink(apWanMac, linkCtx);
+    if (wanLink.source && wanLink.label) apLink = wanLink;
+  }
+  if (apLink.label) return apLink;
+  const prevLink = input.lastKnownLinks?.get(apId);
+  if (!prevLink || prevLink.source.startsWith('ap:') || !prevLink.label) return apLink;
+  const prevDev = input.devices.get(prevLink.source);
+  if (prevDev && prevDev.last_ok_ts !== null && prevDev.miss_count < MAX_STALE_MISSES) {
+    return { source: prevLink.source, label: prevLink.label };
+  }
+  return apLink;
+}
+
 export function appendWifiNodes(
   input: TopologyBuildInput,
   ctx: HostBuildCtx,
@@ -1424,16 +1465,7 @@ export function appendWifiNodes(
       });
       continue;
     }
-    let apLink = resolveDevicePortLink(apMac, linkCtx);
-    if (
-      ap.role === 'main_router' &&
-      apWanMac &&
-      apWanMac !== apMac &&
-      (!apLink.label || apLink.source === linkCtx.defaultParentId)
-    ) {
-      const wanLink = resolveDevicePortLink(apWanMac, linkCtx);
-      if (wanLink.source && wanLink.label) apLink = wanLink;
-    }
+    const apLink = resolveApParentLink(input, linkCtx, { ap, apMac, apWanMac, apId });
     if (apLink.source) {
       links.push({
         source: apLink.source,

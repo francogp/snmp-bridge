@@ -356,4 +356,202 @@ describe('multi-host TPLINK_HOST support', () => {
     const ax23Link = payload.links.find((l) => l.target === 'ap:40:ED:00:EB:DB:E9');
     expect(ax23Link?.label).toBe('ether4-ax23');
   });
+
+  it('prevents APs from jumping to router trunk ports (FDB or ARP) and preserves active lastKnownLinks switch', () => {
+    const settings = buildMultiHostSettings();
+    const router: ManagedDevice = {
+      id: 'router',
+      ip: '192.168.0.1',
+      name: 'OFI-CEVT',
+      role: 'router',
+      version: '3',
+      sys_descr: 'RouterOS',
+      macs: new Set(['D0:EA:11:36:64:9E']),
+      metrics: {
+        interfaces: [
+          {
+            if_index: 2,
+            name: 'SFP-2-LAN',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0
+          },
+          {
+            if_index: 4,
+            name: 'ether4-direct-ap',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        arp: [
+          { if_index: 2, ip: '192.168.0.239', mac: '40:ED:00:EB:DB:E9' },
+          { if_index: 4, ip: '192.168.0.240', mac: '40:ED:00:EB:DB:F0' }
+        ],
+        fdb: [
+          { mac: 'AA:BB:CC:DD:EE:01', bridge_port: 2, if_index: 2, status: 3 },
+          { mac: '40:ED:00:EB:DB:E9', bridge_port: 2, if_index: 2, status: 3 },
+          { mac: '40:ED:00:EB:DB:F0', bridge_port: 4, if_index: 4, status: 3 }
+        ]
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+    const accessSwitch: ManagedDevice = {
+      id: 'switch:192.168.1.168',
+      ip: '192.168.1.168',
+      name: 'USUARIOS-001191',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'CSS610',
+      macs: new Set(['AA:BB:CC:DD:EE:01']),
+      metrics: {
+        ports: [
+          {
+            if_index: 1,
+            port: 'SFP1',
+            label: 'SFP1',
+            display: 'SFP1',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0
+          },
+          {
+            if_index: 4,
+            port: 'Port4',
+            label: 'Port4',
+            display: 'Port4 (WIFI-001032)',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        arp: [],
+        // AP MAC temporarily aged out of switch FDB
+        fdb: [{ mac: 'D0:EA:11:36:64:9E', bridge_port: 1, if_index: 1, status: 3 }]
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+    const aps: MeshAp[] = [
+      {
+        mac: '40:ED:00:EB:DB:E9',
+        ip: '192.168.0.239',
+        controller_ip: '192.168.0.239',
+        name: 'Archer AX23',
+        model: 'Archer AX23',
+        role: 'main_router',
+        cpu_pct: 3,
+        mem_used_pct: 48
+      },
+      {
+        mac: '40:ED:00:EB:DB:F0',
+        ip: '192.168.0.240',
+        controller_ip: '192.168.0.240',
+        name: 'Direct AP',
+        model: 'Archer AX23',
+        role: 'main_router',
+        cpu_pct: 3,
+        mem_used_pct: 48
+      }
+    ];
+    const lastKnownLinks = new Map([
+      [
+        'ap:40:ED:00:EB:DB:E9',
+        {
+          source: 'switch:192.168.1.168',
+          target: 'ap:40:ED:00:EB:DB:E9',
+          label: 'Port4 (WIFI-001032)',
+          status: 'up' as const
+        }
+      ]
+    ]);
+
+    const devices = new Map<string, ManagedDevice>([
+      [router.id, router],
+      [accessSwitch.id, accessSwitch]
+    ]);
+
+    const { payload } = buildTopologyPayload({
+      settings,
+      devices,
+      lldpById: new Map(),
+      lastParents: new Map(),
+      lastKnownLinks,
+      oui: new OuiResolver(null, ''),
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps, clients: [], stale: false },
+      dhcpLeases: new Map(),
+      nodeIdentities: new Map(),
+      hostSnmpStats: new Map(),
+      winHostData: new Map(),
+      printerData: new Map(),
+      nowTs: 1000
+    });
+
+    const ax23Link = payload.links.find((l) => l.target === 'ap:40:ED:00:EB:DB:E9');
+    expect(ax23Link?.source).toBe('switch:192.168.1.168');
+    expect(ax23Link?.label).toBe('Port4 (WIFI-001032)');
+
+    const directApLink = payload.links.find((l) => l.target === 'ap:40:ED:00:EB:DB:F0');
+    expect(directApLink?.source).toBe('router');
+    expect(directApLink?.label).toBe('ether4-direct-ap');
+
+    // Also test ARP-only trunk fallback (absent from router.topo.fdb) + LAN-Bridge exclusion
+    const arpOnlyRouter: ManagedDevice = {
+      ...router,
+      metrics: {
+        interfaces: [
+          ...(router.metrics?.interfaces ?? []),
+          {
+            if_index: 9,
+            name: 'LAN-Bridge',
+            status: 'up',
+            speed_mbps: 0,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        arp: [
+          { if_index: 9, ip: '192.168.0.239', mac: '40:ED:00:EB:DB:E9' },
+          ...(router.topo?.arp ?? [])
+        ],
+        fdb: [{ mac: 'AA:BB:CC:DD:EE:01', bridge_port: 2, if_index: 2, status: 3 }]
+      }
+    };
+    const { payload: arpPayload } = buildTopologyPayload({
+      settings,
+      devices: new Map<string, ManagedDevice>([
+        [arpOnlyRouter.id, arpOnlyRouter],
+        [accessSwitch.id, accessSwitch]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      lastKnownLinks,
+      oui: new OuiResolver(null, ''),
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [aps[0]!], clients: [], stale: false },
+      dhcpLeases: new Map(),
+      nodeIdentities: new Map(),
+      hostSnmpStats: new Map(),
+      winHostData: new Map(),
+      printerData: new Map(),
+      nowTs: 1001
+    });
+    const ax23ArpLink = arpPayload.links.find((l) => l.target === 'ap:40:ED:00:EB:DB:E9');
+    expect(ax23ArpLink?.source).toBe('switch:192.168.1.168');
+    expect(ax23ArpLink?.label).toBe('Port4 (WIFI-001032)');
+  });
 });

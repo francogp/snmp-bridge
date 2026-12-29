@@ -100,7 +100,7 @@ describe('shared/linkQuality', () => {
     ]);
   });
 
-  it('suppresses rx_loss, half_duplex, and speed_degraded when port is down', () => {
+  it('suppresses rx_loss, tx_fault, half_duplex, and speed_degraded when port is down', () => {
     const downPort = evaluatePortQuality(
       {
         status: 'down',
@@ -111,12 +111,29 @@ describe('shared/linkQuality', () => {
         in_err_per_min: 0,
         out_err_per_min: 0,
         flaps_1h: 10,
-        optical: { rx_dbm: -40, tx_dbm: -5, temp_c: 76, rx_loss: true, tx_fault: false }
+        optical: { rx_dbm: -40, tx_dbm: -5, temp_c: 76, rx_loss: true, tx_fault: true }
       },
       TH
     );
     expect(downPort.quality).toBe('crit');
     expect(downPort.quality_reasons).toEqual(['sfp_temp_crit', 'flaps_crit']);
+
+    const cleanDownTxFault = evaluatePortQuality(
+      {
+        status: 'down',
+        medium: 'fiber',
+        duplex: 'full',
+        speed_mbps: 0,
+        is_uplink: true,
+        in_err_per_min: 0,
+        out_err_per_min: 0,
+        flaps_1h: 0,
+        optical: { rx_dbm: null, tx_dbm: null, temp_c: 40, rx_loss: false, tx_fault: true }
+      },
+      TH
+    );
+    expect(cleanDownTxFault.quality).toBe('ok');
+    expect(cleanDownTxFault.quality_reasons).toEqual([]);
   });
 
   it('merges two port endpoints deterministically via mergeLinkQuality()', () => {
@@ -202,9 +219,72 @@ describe('shared/linkQuality', () => {
       category: 'link_quality',
       level: 'crit',
       icon: 'linkQuality',
-      signalKey: 'link_quality:SFP+1 Uplink'
+      signalKey: 'link_quality:sfp-sfpplus1'
     });
     expect(alerts[0]?.label).toContain('SFP+1 Uplink');
     expect(alerts[0]?.label).toContain('RX -25.1 dBm');
+  });
+
+  it('normalizes canonical link_quality signalKey stripping parenthetical aliases and keeping crit over warn', () => {
+    const qWarn = evaluatePortQuality(
+      {
+        status: 'up',
+        medium: 'fiber',
+        duplex: 'full',
+        speed_mbps: 10000,
+        is_uplink: true,
+        in_err_per_min: 0,
+        out_err_per_min: 0,
+        optical: { rx_dbm: -21.5, tx_dbm: -5, temp_c: 40 }
+      },
+      TH
+    );
+    const qCrit = evaluatePortQuality(
+      {
+        status: 'up',
+        medium: 'fiber',
+        duplex: 'full',
+        speed_mbps: 10000,
+        is_uplink: true,
+        in_err_per_min: 0,
+        out_err_per_min: 0,
+        optical: { rx_dbm: -25.5, tx_dbm: -5, temp_c: 40 }
+      },
+      TH
+    );
+    const sw: SwitchNode = {
+      id: 'switch:192.168.1.165',
+      name: 'NODO-LAB-000720',
+      type: 'switch',
+      status: 'up',
+      details: {
+        ports: [
+          {
+            port: 'SFP2',
+            display: 'SFP2',
+            status: 'up',
+            speed_mbps: 10000,
+            is_uplink: true,
+            quality: qWarn
+          },
+          {
+            port: 'SFP2',
+            display: 'SFP2 (DC-CORE-000973)',
+            status: 'up',
+            speed_mbps: 10000,
+            is_uplink: true,
+            quality: qCrit
+          }
+        ]
+      }
+    };
+    const alerts = getNodeAlerts(sw, DEFAULT_THRESHOLDS);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      category: 'link_quality',
+      level: 'crit',
+      signalKey: 'link_quality:SFP2'
+    });
+    expect(alerts[0]?.label).toContain('SFP2 (DC-CORE-000973)');
   });
 });

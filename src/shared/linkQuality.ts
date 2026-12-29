@@ -54,7 +54,7 @@ function evaluateOpticalAndTemp(
     reasons.push('rx_loss');
     level = 'crit';
   }
-  if (opt.tx_fault === true) {
+  if (input.status === 'up' && opt.tx_fault === true) {
     reasons.push('tx_fault');
     level = 'crit';
   }

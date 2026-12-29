@@ -46,6 +46,7 @@ import { detectMacSpoofAnomalies, type MacFlapTrackerState } from './securityAno
 import type { LldpNeighbor } from './snmpTypes.ts';
 import {
   collectLanArp,
+  collectManualLinkedMacsByNodeId,
   createNodePusher,
   enrichHypervisorAndUplinkPorts,
   resolveEndpointNodeId
@@ -115,23 +116,6 @@ export interface TopologyBuildInput {
   readonly discovery?: DiscoveryProgress;
   readonly macFlapState?: MacFlapTrackerState;
   readonly failingManagedDeviceIds?: ReadonlySet<string>;
-}
-
-function collectManualLinkedMacsByNodeId(
-  nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>
-): Map<string, string[]> {
-  const out = new Map<string, string[]>();
-  if (!nodeIdentities) return out;
-  for (const ident of nodeIdentities.values()) {
-    if (ident.id_type !== 'mac' || ident.source !== 'manual') continue;
-    const mac = normalizeMac(ident.id_value);
-    if (!mac) continue;
-    const list = out.get(ident.node_id);
-    if (list) list.push(mac);
-    else out.set(ident.node_id, [mac]);
-  }
-  for (const list of out.values()) list.sort();
-  return out;
 }
 
 function isAnchorPortHijacked(
@@ -492,6 +476,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
         .map((n) => normalizeMac(n.mac))
         .filter((m): m is string => m !== null)
     );
+    const nodeNamesById = new Map(finalNodes.map((n) => [n.id, n.name]));
     securityAnomalies.push(
       ...detectMacSpoofAnomalies(input.macFlapState, {
         nowTsMs: generatedAt * MS_PER_SECOND,
@@ -508,7 +493,9 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
         wifiClientMacs,
         failingManagedDeviceIds: input.failingManagedDeviceIds ?? new Set(),
         nodeIdentities: input.nodeIdentities ?? new Map(),
-        lanIpByMac
+        lanIpByMac,
+        nodeOverrides: input.nodeOverrides ?? new Map(),
+        nodeNamesById
       })
     );
   }

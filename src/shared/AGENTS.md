@@ -11,6 +11,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - Must remain environment-agnostic with zero Node.js built-in or DOM imports.
 - Declare strict compile-time domain types with zero `any` or untyped string dictionaries.
 - **Unified port label format**: Format `Port`, `ether`, and `eth` interface labels uniformly as `Ether X` via `shortPortLabel()`, and format `SFP`/`SFP+`/`QSFP`/`QSFP+`/`QSFP28`/`SFP28`/`gi`/`fa`/`te`/`wlan` labels with a single space before the port number (e.g., `SFP 9`, `SFP+ 1`). Accept optional whitespace or hyphen separators (`[\s-]*`) so RouterOS names like `ETHER-10-LAN` and `SFP-1-WAN` normalize to `Ether 10` and `SFP 1`.
+- **Link quality alert gating & canonical keys**: Gate `opt.tx_fault === true` on `input.status === 'up'` inside `evaluateOpticalAndTemp()` (matching `rx_loss` and `optical_rx_dbm`). In `pushLinkQualityAlerts()`, normalize `signalKey` via `stripLinkPortAlias()` (stripping `(...)` aliases while keeping `displayName` in the visible `label`) and deduplicate with `crit > warn` precedence. Keep `stripLinkPortAlias()` local to `nodeAlerts.ts` to avoid adding dependents to `format.ts`.
 
 ## Key Files
 

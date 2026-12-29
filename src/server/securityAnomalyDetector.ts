@@ -4,9 +4,9 @@
  */
 import { normalizeMac } from '../shared/mac.ts';
 import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
-import type { DbNodeIdentity } from './db.ts';
+import type { DbNodeIdentity, DbNodeOverride } from './db.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
-import { resolveEndpointNodeId } from './topologyAssembly.ts';
+import { collectManualLinkedMacsByNodeId, resolveEndpointNodeId } from './topologyAssembly.ts';
 import { MAX_STALE_MISSES, type ActiveAccessPort } from './topologyNodes.ts';
 
 const MAC_FLAP_WINDOW_MS = 300_000;
@@ -31,6 +31,47 @@ export interface MacSpoofCheckInput {
   readonly failingManagedDeviceIds: ReadonlySet<string>;
   readonly nodeIdentities: ReadonlyMap<string, DbNodeIdentity>;
   readonly lanIpByMac: ReadonlyMap<string, string>;
+  readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
+  readonly nodeNamesById?: ReadonlyMap<string, string>;
+}
+
+interface MultiNicSuppressionCtx {
+  readonly knownMacsByNodeId: Map<string, Set<string>>;
+  readonly observedMacsByNodeId: Map<string, Set<string>>;
+  readonly observedSwitchesByNodeId: Map<string, Set<string>>;
+}
+
+function buildMultiNicSuppressionCtx(
+  nodeIdentities: ReadonlyMap<string, DbNodeIdentity>,
+  sightingsByMac: ReadonlyMap<string, readonly PortSighting[]>
+): MultiNicSuppressionCtx {
+  const knownMacsByNodeId = new Map<string, Set<string>>();
+  for (const [nodeId, linkedMacs] of collectManualLinkedMacsByNodeId(nodeIdentities)) {
+    const macSet = new Set<string>(linkedMacs);
+    if (nodeId.startsWith('dev:')) {
+      const primary = normalizeMac(nodeId.slice('dev:'.length));
+      if (primary) macSet.add(primary);
+    }
+    knownMacsByNodeId.set(nodeId, macSet);
+  }
+  const observedMacsByNodeId = new Map<string, Set<string>>();
+  const observedSwitchesByNodeId = new Map<string, Set<string>>();
+  for (const [mac, sightings] of sightingsByMac) {
+    const nodeId = resolveEndpointNodeId(mac, nodeIdentities);
+    let macs = observedMacsByNodeId.get(nodeId);
+    if (!macs) {
+      macs = new Set<string>();
+      observedMacsByNodeId.set(nodeId, macs);
+    }
+    macs.add(mac);
+    let sws = observedSwitchesByNodeId.get(nodeId);
+    if (!sws) {
+      sws = new Set<string>();
+      observedSwitchesByNodeId.set(nodeId, sws);
+    }
+    for (const s of sightings) sws.add(s.swId);
+  }
+  return { knownMacsByNodeId, observedMacsByNodeId, observedSwitchesByNodeId };
 }
 
 interface PortSighting {
@@ -142,19 +183,34 @@ function evaluateMacSightings(
   state: MacFlapTrackerState,
   mac: string,
   sightings: readonly PortSighting[],
-  input: MacSpoofCheckInput
+  input: MacSpoofCheckInput,
+  multiNicCtx: MultiNicSuppressionCtx
 ): SecurityAnomalyEvent | null {
   const distinctSwitches = new Set(sightings.map((s) => s.swId));
   const nodeId = resolveEndpointNodeId(mac, input.nodeIdentities);
+  const override = input.nodeOverrides?.get(nodeId);
+  if (override?.alert_mode === 'ignored') return null;
+
+  const nodeName = input.nodeNamesById?.get(nodeId) ?? mac;
   const ip = input.lanIpByMac.get(mac) ?? null;
 
   if (distinctSwitches.size >= SIMULTANEOUS_MIN_SWITCHES) {
+    const knownCount = multiNicCtx.knownMacsByNodeId.get(nodeId)?.size ?? 0;
+    const obsMacCount = multiNicCtx.observedMacsByNodeId.get(nodeId)?.size ?? 0;
+    const obsSwCount = multiNicCtx.observedSwitchesByNodeId.get(nodeId)?.size ?? 0;
+    if (
+      override?.saved === true &&
+      knownCount >= SIMULTANEOUS_MIN_SWITCHES &&
+      obsSwCount <= obsMacCount
+    ) {
+      return null;
+    }
     const portsDesc = sightings.map((s) => s.label).join(' & ');
     return {
       kind: 'mac_spoof_simultaneous',
       severity: 'crit',
       node_id: nodeId,
-      node_name: mac,
+      node_name: nodeName,
       ip,
       mac,
       detail: `MAC ${mac} seen simultaneously on ${String(distinctSwitches.size)} access switches (${portsDesc})`,
@@ -175,7 +231,7 @@ function evaluateMacSightings(
     kind: 'mac_spoof_flapping',
     severity: 'crit',
     node_id: nodeId,
-    node_name: mac,
+    node_name: nodeName,
     ip,
     mac,
     detail: `MAC ${mac} flapped ${String(prev.length - 1)} times in 5m (latest: ${first.label})`,
@@ -189,9 +245,10 @@ export function detectMacSpoofAnomalies(
 ): SecurityAnomalyEvent[] {
   pruneExpiredMacHistory(state, input.nowTsMs - MAC_FLAP_WINDOW_MS);
   const sightingsByMac = collectAccessPortSightings(input);
+  const multiNicCtx = buildMultiNicSuppressionCtx(input.nodeIdentities, sightingsByMac);
   const events: SecurityAnomalyEvent[] = [];
   for (const [mac, sightings] of sightingsByMac) {
-    const ev = evaluateMacSightings(state, mac, sightings, input);
+    const ev = evaluateMacSightings(state, mac, sightings, input, multiNicCtx);
     if (ev) events.push(ev);
   }
   return events;

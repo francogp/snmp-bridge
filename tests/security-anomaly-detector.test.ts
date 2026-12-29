@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import type { DbNodeIdentity } from '../src/server/db.ts';
+import type { DbNodeIdentity, DbNodeOverride } from '../src/server/db.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import {
   createMacFlapTrackerState,
@@ -204,5 +204,126 @@ describe('server/securityAnomalyDetector', () => {
       accessPorts: []
     });
     expect(state.historyByMac.has(mac)).toBe(false);
+  });
+
+  it('suppresses spoof/flap for ignored nodes, suppresses saved multi-NIC nodes within linked count, and alerts on foreign 3rd switch with readable node_name', () => {
+    const primaryMac = 'C0:74:AD:DE:E8:B7';
+    const secondaryMac = 'C0:74:AD:DE:E8:B6';
+    const nodeId = `dev:${primaryMac}`;
+    const nodeIdentities = new Map<string, DbNodeIdentity>([
+      [
+        `mac:${secondaryMac}`,
+        {
+          id_type: 'mac',
+          id_value: secondaryMac,
+          node_id: nodeId,
+          source: 'manual',
+          updated_at: 100
+        }
+      ]
+    ]);
+    const nodeNamesById = new Map<string, string>([[nodeId, 'CENTRAL-ADMIN']]);
+    const makeOverride = (
+      saved: boolean,
+      alert_mode: DbNodeOverride['alert_mode']
+    ): DbNodeOverride => ({
+      node_id: nodeId,
+      display_name: 'CENTRAL-ADMIN',
+      node_kind: null,
+      icon_kind: 'voip',
+      hypervisor_name: null,
+      notes: null,
+      saved,
+      alert_mode,
+      detect_intruders: false,
+      wol_enabled: false,
+      updated_at: 100
+    });
+    const base = {
+      nowTsMs: 1_000_000,
+      managedMacs: new Set<string>(),
+      apMacs: new Set<string>(),
+      wifiClientMacs: new Set<string>(),
+      failingManagedDeviceIds: new Set<string>(),
+      nodeIdentities,
+      lanIpByMac: new Map<string, string>(),
+      nodeNamesById
+    };
+    const sw1 = makeAccessPort('switch:192.168.1.169', 'SUBS-AER-000743', 20, [secondaryMac]);
+    const sw2 = makeAccessPort('switch:192.168.88.6', 'SUB-TEL-001283', 2, [
+      secondaryMac,
+      primaryMac
+    ]);
+    const sw3 = makeAccessPort('switch:192.168.1.170', 'FOREIGN-SW', 5, [secondaryMac]);
+
+    // 1. saved: true + 2 linked MACs observed across 2 switches -> suppressed
+    expect(
+      detectMacSpoofAnomalies(createMacFlapTrackerState(), {
+        ...base,
+        accessPorts: [sw1, sw2],
+        nodeOverrides: new Map([[nodeId, makeOverride(true, 'normal')]])
+      })
+    ).toEqual([]);
+
+    // 2. saved: false -> still alerts with readable node_name
+    const unsavedEvs = detectMacSpoofAnomalies(createMacFlapTrackerState(), {
+      ...base,
+      accessPorts: [sw1, sw2],
+      nodeOverrides: new Map([[nodeId, makeOverride(false, 'normal')]])
+    });
+    expect(unsavedEvs).toHaveLength(1);
+    expect(unsavedEvs[0]).toMatchObject({
+      kind: 'mac_spoof_simultaneous',
+      severity: 'crit',
+      node_id: nodeId,
+      node_name: 'CENTRAL-ADMIN'
+    });
+
+    // 3. M2 absent (only secondaryMac observed on 2 switches: 2 > 1) -> still alerts
+    const singleObsEvs = detectMacSpoofAnomalies(createMacFlapTrackerState(), {
+      ...base,
+      accessPorts: [
+        sw1,
+        makeAccessPort('switch:192.168.88.6', 'SUB-TEL-001283', 2, [secondaryMac])
+      ],
+      nodeOverrides: new Map([[nodeId, makeOverride(true, 'normal')]])
+    });
+    expect(singleObsEvs).toHaveLength(1);
+    expect(singleObsEvs[0]?.node_name).toBe('CENTRAL-ADMIN');
+
+    // 4. Appears on a 3rd foreign switch (3 > 2) -> still alerts
+    const thirdSwEvs = detectMacSpoofAnomalies(createMacFlapTrackerState(), {
+      ...base,
+      accessPorts: [sw1, sw2, sw3],
+      nodeOverrides: new Map([[nodeId, makeOverride(true, 'normal')]])
+    });
+    expect(thirdSwEvs).toHaveLength(1);
+    expect(thirdSwEvs[0]).toMatchObject({
+      kind: 'mac_spoof_simultaneous',
+      severity: 'crit',
+      node_name: 'CENTRAL-ADMIN'
+    });
+
+    // 5. alert_mode: 'ignored' suppresses both simultaneous spoof and flapping
+    const ignoredState = createMacFlapTrackerState();
+    const ignoredOverrides = new Map([[nodeId, makeOverride(true, 'ignored')]]);
+    expect(
+      detectMacSpoofAnomalies(ignoredState, {
+        ...base,
+        accessPorts: [sw1, sw2, sw3],
+        nodeOverrides: ignoredOverrides
+      })
+    ).toEqual([]);
+    for (let i = 0; i < 6; i++) {
+      expect(
+        detectMacSpoofAnomalies(ignoredState, {
+          ...base,
+          nowTsMs: 1_000_000 + i * 10_000,
+          accessPorts: [i % 2 === 0 ? sw1 : sw3],
+          nodeOverrides: ignoredOverrides
+        })
+      ).toEqual([]);
+    }
+    expect(ignoredState.historyByMac.has(secondaryMac)).toBe(false);
   });
 });

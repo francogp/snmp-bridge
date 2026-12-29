@@ -26,6 +26,23 @@ export function resolveEndpointNodeId(
   return ident ? ident.node_id : canonicalEndpointId(norm);
 }
 
+export function collectManualLinkedMacsByNodeId(
+  nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>
+): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  if (!nodeIdentities) return out;
+  for (const ident of nodeIdentities.values()) {
+    if (ident.id_type !== 'mac' || ident.source !== 'manual') continue;
+    const mac = normalizeMac(ident.id_value);
+    if (!mac) continue;
+    const list = out.get(ident.node_id);
+    if (list) list.push(mac);
+    else out.set(ident.node_id, [mac]);
+  }
+  for (const list of out.values()) list.sort();
+  return out;
+}
+
 export interface LanArpIndex {
   readonly lanArpByMac: Map<string, string>;
   readonly lanArpByIp: Map<string, string>;

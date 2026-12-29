@@ -1381,10 +1381,10 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
     );
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0]).toMatchObject({
-      alertKey: 'link_quality:SFP+ 1',
+      alertKey: 'link_quality:sfp-sfpplus1',
       iconKey: 'link_quality',
       kind: 'alert',
-      location: 'SFP+ 1'
+      location: 'sfp-sfpplus1'
     });
   });
 });

@@ -72,6 +72,9 @@ import {
   OID_HR_STORAGE_SIZE,
   OID_HR_STORAGE_TYPE,
   OID_HR_STORAGE_USED,
+  IF_TYPE_ETHERNET,
+  IF_TYPE_IEEE80211,
+  IF_TYPE_ISO_CSMACD,
   OID_DOT3_STATS_DUPLEX_STATUS,
   OID_IF_DESCR,
   OID_IF_HC_IN_OCTETS,
@@ -266,9 +269,6 @@ export function parseHpeIloTempC(
 const MAX_HDD_TEMP = 100;
 const ARP_TYPE_INVALID = 2;
 const IF_OPER_STATUS_NOT_PRESENT = 6;
-const IF_TYPE_ETHERNET = 6;
-const IF_TYPE_ISO_CSMACD = 7;
-const IF_TYPE_IEEE80211 = 71;
 const IF_TYPE_IEEE8023AD_LAG = 161;
 const PHYSICAL_IF_TYPES = new Set([
   IF_TYPE_ETHERNET,
@@ -1098,21 +1098,24 @@ export class SnmpClient {
       false
     );
 
-    const [names, statuses, speeds, { inM, outM }, qMaps] = await Promise.all([
+    const [names, statuses, speeds, { inM, outM }, qMaps, ifTypeRows] = await Promise.all([
       this.walk(v, d, h, OID_IF_NAME),
       this.walk(v, d, h, OID_IF_OPER_STATUS),
       this.walk(v, d, h, OID_IF_HIGH_SPEED),
       this.walkOctetMaps(v, d, h, false),
-      this.collectInterfaceQualityMaps(v, d, h, sysDescr)
+      this.collectInterfaceQualityMaps(v, d, h, sysDescr),
+      this.safeWalkRows(v, d, h, OID_IF_TYPE)
     ]);
 
     const statusM = rowsToMap(statuses, parseIntVal);
     const speedM = rowsToMap(speeds, parseIntVal);
+    const ifTypeM = rowsToMap(ifTypeRows, parseIntVal);
     const interfaces: SnmpInterfaceMetric[] = names.map(([k, rawName]) => {
       const idx = oidTail(k);
       return {
         if_index: Number.parseInt(idx, 10),
         name: unquote(rawName),
+        if_type: ifTypeM.get(idx) ?? null,
         ...readInterfaceRowFields(idx, statusM, speedM, inM, outM),
         ...buildPortQualityFields(idx, qMaps)
       };

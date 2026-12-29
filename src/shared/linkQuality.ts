@@ -41,6 +41,11 @@ export interface PortQualityInput {
 }
 
 const UPLINK_DEGRADED_SPEED_MBPS = 100;
+const WIRELESS_IF_NAME_RE = /^(?:wifi|wlan|wireless)(?:$|[\d\-_.\s])/i;
+
+export function isWirelessInterfaceName(name: string): boolean {
+  return WIRELESS_IF_NAME_RE.test(name.trim());
+}
 
 function evaluateOpticalAndTemp(
   input: PortQualityInput,
@@ -84,6 +89,9 @@ function evaluateCopperAndFlaps(
   thresholds: MetricThresholds,
   reasons: LinkQualityReasonCode[]
 ): LinkQualityLevel {
+  // Wireless IF-MIB interfaces report radio retransmissions and client-driven up/down transitions
+  // as errors/flaps; real Wi-Fi signal health is monitored via RSSI (dBm) alerts on clients/APs.
+  if (input.medium === 'wireless') return 'ok';
   let level: LinkQualityLevel = 'ok';
   if (input.status === 'up') {
     const hasErr = input.in_err_per_min !== null || input.out_err_per_min !== null;

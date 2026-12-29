@@ -23,6 +23,9 @@ export const OID_HR_STORAGE_FIXED_DISK = '.1.3.6.1.2.1.25.2.1.4';
 
 export const OID_IF_DESCR = '.1.3.6.1.2.1.2.2.1.2';
 export const OID_IF_TYPE = '.1.3.6.1.2.1.2.2.1.3';
+export const IF_TYPE_ETHERNET = 6;
+export const IF_TYPE_ISO_CSMACD = 7;
+export const IF_TYPE_IEEE80211 = 71;
 export const OID_IF_PHYS_ADDR = '.1.3.6.1.2.1.2.2.1.6';
 export const OID_IF_OPER_STATUS = '.1.3.6.1.2.1.2.2.1.8';
 export const OID_IF_IN_OCTETS_LEGACY = '.1.3.6.1.2.1.2.2.1.10';

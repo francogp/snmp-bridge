@@ -14,7 +14,7 @@ import {
   type DhcpConflictEntry,
   type IpMacObservation
 } from '../shared/ipConflicts.ts';
-import { evaluatePortQuality } from '../shared/linkQuality.ts';
+import { evaluatePortQuality, isWirelessInterfaceName } from '../shared/linkQuality.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
 import {
@@ -72,6 +72,7 @@ import {
   detectManagedIdentityMismatch,
   detectSysnameDrift
 } from './securityAnomalyDetector.ts';
+import { IF_TYPE_IEEE80211 } from './snmpOids.ts';
 import { SFP_PORT_NUM_RE } from './snmpPortFormat.ts';
 import type { TelegramClient } from './telegramClient.ts';
 import { deleteTelegramNodeData, pruneTelegramDeliveryState } from './telegramDb.ts';
@@ -900,9 +901,11 @@ export class BridgeState {
   private inferLinkMedium(
     portName: string,
     optical: OpticalDdmMetrics | null | undefined,
-    duplex: LinkDuplexMode
+    duplex: LinkDuplexMode,
+    ifType?: number | null
   ): LinkMedium {
     if (optical || /sfp|combo/i.test(portName)) return 'fiber';
+    if (ifType === IF_TYPE_IEEE80211 || isWirelessInterfaceName(portName)) return 'wireless';
     if (duplex !== 'unknown' || /ether|port\d+/i.test(portName)) return 'copper';
     return 'unknown';
   }
@@ -929,6 +932,7 @@ export class BridgeState {
   private evaluateDevicePortQuality<
     T extends {
       readonly if_index: number;
+      readonly if_type?: number | null;
       readonly status: 'up' | 'down';
       readonly speed_mbps: number;
       readonly in_errors?: number | null;
@@ -963,7 +967,7 @@ export class BridgeState {
       this.prevErrRates.set(key, [monoNow, uptimeSec, inErr, outErr]);
       const flaps = this.recordPortFlap(key, item.status, nowTs);
       const duplex = item.duplex ?? 'unknown';
-      const medium = this.inferLinkMedium(portName, item.optical, duplex);
+      const medium = this.inferLinkMedium(portName, item.optical, duplex, item.if_type);
       const quality = evaluatePortQuality(
         {
           status: item.status,

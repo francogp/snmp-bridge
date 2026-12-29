@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { evaluatePortQuality, mergeLinkQuality } from '../src/shared/linkQuality.ts';
+import {
+  evaluatePortQuality,
+  isWirelessInterfaceName,
+  mergeLinkQuality
+} from '../src/shared/linkQuality.ts';
 import { getNodeAlerts } from '../src/shared/nodeAlerts.ts';
 import { DEFAULT_THRESHOLDS } from '../src/shared/thresholds.ts';
-import type { SwitchNode } from '../src/shared/types.ts';
+import type { RouterNode, SwitchNode } from '../src/shared/types.ts';
 
 const TH = DEFAULT_THRESHOLDS.global;
 
@@ -286,5 +290,126 @@ describe('shared/linkQuality', () => {
       signalKey: 'link_quality:SFP2'
     });
     expect(alerts[0]?.label).toContain('SFP2 (DC-CORE-000973)');
+  });
+
+  it('classifies wireless interface names strictly without matching wired labels', () => {
+    const wirelessNames = [
+      'WIFI-2Ghtz',
+      'WIFI-5Ghtz',
+      'wifi1',
+      'wifi2',
+      'wlan0',
+      'WLAN-2.4G',
+      'wireless',
+      ' wireless-ap'
+    ];
+    const wiredNames = [
+      'ether1-ISP1-franco',
+      'ether2-WIFI-AP',
+      'ether3-to-wlan',
+      'bridge-wifi',
+      'vlan10-wlan',
+      'sfp-sfpplus1',
+      'Port 6'
+    ];
+    expect(wirelessNames.filter((name) => !isWirelessInterfaceName(name))).toEqual([]);
+    expect(wiredNames.filter((name) => isWirelessInterfaceName(name))).toEqual([]);
+  });
+
+  it('returns ok with empty reasons for wireless medium even with high errors, flaps, and 50M uplink speed', () => {
+    const wifi = evaluatePortQuality(
+      {
+        status: 'up',
+        medium: 'wireless',
+        duplex: 'half',
+        speed_mbps: 50,
+        is_uplink: true,
+        in_err_per_min: 1618,
+        out_err_per_min: 1964,
+        flaps_1h: 20
+      },
+      TH
+    );
+    expect(wifi.medium).toBe('wireless');
+    expect(wifi.quality).toBe('ok');
+    expect(wifi.quality_reasons).toEqual([]);
+
+    const copper = evaluatePortQuality(
+      {
+        status: 'up',
+        medium: 'copper',
+        duplex: 'full',
+        speed_mbps: 1000,
+        is_uplink: false,
+        in_err_per_min: 0,
+        out_err_per_min: 0
+      },
+      TH
+    );
+    const unknown = evaluatePortQuality(
+      {
+        status: 'up',
+        medium: 'unknown',
+        duplex: 'unknown',
+        speed_mbps: 1000,
+        is_uplink: false,
+        in_err_per_min: 0,
+        out_err_per_min: 0
+      },
+      TH
+    );
+    expect(mergeLinkQuality(wifi, unknown).medium).toBe('wireless');
+    expect(mergeLinkQuality(wifi, copper).medium).toBe('copper');
+  });
+
+  it('suppresses link_quality alerts on wireless router interfaces even for legacy non-wireless medium', () => {
+    const qCrit = evaluatePortQuality(
+      {
+        status: 'up',
+        medium: 'copper',
+        duplex: 'full',
+        speed_mbps: 50,
+        is_uplink: false,
+        in_err_per_min: 1618,
+        out_err_per_min: 1964
+      },
+      TH
+    );
+    const qWireless = { ...qCrit, medium: 'wireless' as const };
+    const router: RouterNode = {
+      id: 'router',
+      name: 'MikroTik-Franco',
+      type: 'router',
+      status: 'up',
+      details: {
+        interfaces: [
+          {
+            name: 'WIFI-2Ghtz',
+            status: 'up',
+            speed_mbps: 50,
+            quality: qCrit
+          },
+          {
+            name: 'radio-casa',
+            status: 'up',
+            speed_mbps: 50,
+            quality: qWireless
+          },
+          {
+            name: 'ether4-LAN',
+            status: 'up',
+            speed_mbps: 1000,
+            quality: qCrit
+          }
+        ]
+      }
+    };
+    const alerts = getNodeAlerts(router, DEFAULT_THRESHOLDS);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      category: 'link_quality',
+      level: 'crit',
+      signalKey: 'link_quality:ether4-LAN'
+    });
   });
 });

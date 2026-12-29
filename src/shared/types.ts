@@ -102,7 +102,7 @@ export interface HddSummary {
 
 export type LinkQualityLevel = 'ok' | 'warn' | 'crit';
 export type LinkDuplexMode = 'full' | 'half' | 'unknown';
-export type LinkMedium = 'fiber' | 'copper' | 'unknown';
+export type LinkMedium = 'fiber' | 'copper' | 'wireless' | 'unknown';
 export type LinkQualityReasonCode =
   | 'rx_loss'
   | 'tx_fault'

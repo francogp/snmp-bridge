@@ -12,7 +12,7 @@ import {
 import { type AlertCategory, type AlertLevel, hasValidRssi } from './alertRegistry.ts';
 import { type AlertIconKey, resolveDeviceKind } from './deviceKindResolver.ts';
 import { fullestDisk } from './diskFormat.ts';
-import { formatLinkQualitySummary } from './linkQuality.ts';
+import { formatLinkQualitySummary, isWirelessInterfaceName } from './linkQuality.ts';
 import {
   DEFAULT_THRESHOLDS,
   evalFanStatus,
@@ -593,6 +593,7 @@ function pushPortQualityAlert(
 ): void {
   const { displayName, canonicalPort, quality: q } = entry;
   if (!q || q.quality === 'ok') return;
+  if (q.medium === 'wireless' || isWirelessInterfaceName(canonicalPort)) return;
   const summary = formatLinkQualitySummary(q);
   const signalKey = `link_quality:${canonicalPort}`;
   const nextAlert: NodeAlert = {

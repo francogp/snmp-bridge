@@ -20,6 +20,7 @@ import type {
   PrinterSupplyState,
   PrinterTray
 } from '../shared/types.ts';
+import { IF_TYPE_ETHERNET, IF_TYPE_IEEE80211, IF_TYPE_ISO_CSMACD } from './snmpOids.ts';
 import { parseIntVal, unquote } from './snmpScalarParsers.ts';
 import { sortNumericIds } from './snmpTableParsers.ts';
 import type { KvRow } from './snmpTypes.ts';
@@ -60,9 +61,6 @@ const COL_ALERT_CODE = 7;
 const COL_ALERT_DESCR = 8;
 const COL_LANG_FAMILY = 2;
 const COL_LANG_DESCR = 5;
-const IF_TYPE_ETHERNET = 6;
-const IF_TYPE_ISO_CSMACD = 7;
-const IF_TYPE_WIFI = 71;
 const HEX_RADIX = 16;
 const BYTE_SHIFT = 8;
 const BROTHER_TLV_HEADER_LEN = 3;
@@ -536,7 +534,9 @@ export function sumPrinterNetOctets(
 ): { rx: number | null; tx: number | null } {
   const physIfs = sortNumericIds(
     [...ifTypeMap.entries()]
-      .filter(([, t]) => t === IF_TYPE_ETHERNET || t === IF_TYPE_ISO_CSMACD || t === IF_TYPE_WIFI)
+      .filter(
+        ([, t]) => t === IF_TYPE_ETHERNET || t === IF_TYPE_ISO_CSMACD || t === IF_TYPE_IEEE80211
+      )
       .map(([idx]) => idx)
   );
   if (physIfs.length === 0) return { rx: null, tx: null };

@@ -37,8 +37,9 @@ const QUALITY_RANK: Readonly<Record<LinkQualityLevel, number>> = {
 
 export const MEDIUM_RANK: Readonly<Record<LinkMedium, number>> = {
   unknown: 0,
-  copper: 1,
-  fiber: 2
+  wireless: 1,
+  copper: 2,
+  fiber: 3
 };
 
 export const DUPLEX_RANK: Readonly<Record<LinkDuplexMode, number>> = {

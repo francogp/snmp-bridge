@@ -313,4 +313,117 @@ describe('server/pollerUtils counter rate calculations', () => {
       getTextSpy.mockRestore();
     }
   });
+
+  it('classifies router wireless interfaces (by name or if_type=71) as wireless ok while keeping copper errors active', async () => {
+    const settings = loadPollerLqSettings({
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.88.1',
+      ROUTER_SNMP_USER: 'monitor',
+      ROUTER_SNMP_AUTH_PASS: 'AuthPass123!',
+      ROUTER_SNMP_PRIV_PASS: 'PrivPass123!',
+      SWITCH_ENABLED: 'false'
+    });
+    const db = new MetricsDB(settings.dbPath, settings.retentionDays);
+    db.open();
+    dbs.push(db);
+
+    let pollIdx = 0;
+    const perfNowSpy = vi.spyOn(performance, 'now');
+    const mockSnmp = {
+      probeDevice: vi.fn(async () => ({
+        ip: '192.168.88.1',
+        version: '3' as const,
+        macs: ['08:55:31:34:13:46'],
+        engine_id: null,
+        sys_name: 'MikroTik-Franco',
+        sys_descr: 'RouterOS RB5009',
+        role: 'router',
+        default_route_known: true,
+        has_default_route: true
+      })),
+      collectRouterMetrics: vi.fn(async () => ({
+        uptime_sec: 1000 + pollIdx * 60,
+        sys_name: 'MikroTik-Franco',
+        cpu_pct: 5,
+        mem_used_pct: 30,
+        temp_c: 50,
+        fan_rpm: null,
+        queues: [],
+        interfaces: [
+          {
+            if_index: 10,
+            name: 'WIFI-2Ghtz',
+            if_type: 6,
+            status: 'up' as const,
+            speed_mbps: 50,
+            in_octets: 1000,
+            out_octets: 2000,
+            in_errors: pollIdx * 1000,
+            out_errors: pollIdx * 1200,
+            duplex: 'unknown' as const
+          },
+          {
+            if_index: 11,
+            name: 'radio-casa',
+            if_type: 71,
+            status: 'up' as const,
+            speed_mbps: 50,
+            in_octets: 1000,
+            out_octets: 2000,
+            in_errors: pollIdx * 800,
+            out_errors: pollIdx * 900,
+            duplex: 'unknown' as const
+          },
+          {
+            if_index: 4,
+            name: 'ether4-LAN',
+            if_type: 6,
+            status: 'up' as const,
+            speed_mbps: 1000,
+            in_octets: 1000,
+            out_octets: 2000,
+            in_errors: pollIdx * 50,
+            out_errors: 0,
+            duplex: 'full' as const
+          }
+        ]
+      })),
+      collectRouterTopo: vi.fn(async () => ({
+        router_macs: ['08:55:31:34:13:46'],
+        arp: [],
+        fdb: [],
+        default_wan_if_indices: []
+      })),
+      collectLldpNeighbors: vi.fn(async () => []),
+      probeHostSnmpv3: vi.fn(async () => null)
+    } as unknown as SnmpClient;
+
+    try {
+      const state = new BridgeState(settings, db, mockSnmp, new TplinkClient(settings));
+      state.setLocalArpReader(() => []);
+      await state.refreshDeviceIdentities();
+
+      for (pollIdx = 0; pollIdx < 2; pollIdx++) {
+        perfNowSpy.mockReturnValue(10_000 + pollIdx * 60_000);
+        await state.pollAllOnce();
+      }
+
+      const ifaces = state.devices.get('router')?.metrics?.interfaces ?? [];
+      const wifi = ifaces.find((i) => i.name === 'WIFI-2Ghtz');
+      const radio = ifaces.find((i) => i.name === 'radio-casa');
+      const eth = ifaces.find((i) => i.name === 'ether4-LAN');
+
+      expect(wifi?.quality?.medium).toBe('wireless');
+      expect(wifi?.quality?.quality).toBe('ok');
+      expect(wifi?.quality?.quality_reasons).toEqual([]);
+      expect(radio?.quality?.medium).toBe('wireless');
+      expect(radio?.quality?.quality).toBe('ok');
+      expect(radio?.quality?.quality_reasons).toEqual([]);
+      expect(eth?.quality?.medium).toBe('copper');
+      expect(eth?.quality?.quality).toBe('crit');
+      expect(eth?.quality?.quality_reasons).toEqual(['err_rate_crit']);
+    } finally {
+      perfNowSpy.mockRestore();
+    }
+  });
 });

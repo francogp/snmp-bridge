@@ -115,6 +115,60 @@ describe('server/httpClient', () => {
       await freshSession.close();
     }
   });
+
+  it('sends Title-Case Authorization header and enforces protocol, timeout, and response size guards', async () => {
+    const realm = 'CSS610-8G-2S+';
+    const nonce = 'fd38ac48';
+    const { url } = await startTestServer((req, res) => {
+      if (req.url === '/slow') {
+        return; // intentionally stall to trigger timeoutMs
+      }
+      if (req.url === '/huge') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end(Buffer.alloc(2_100_000, 0x61));
+        return;
+      }
+      let rawAuthName: string | null = null;
+      let rawAuthValue: string | null = null;
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i] ?? '';
+        if (name.toLowerCase() === 'authorization') {
+          rawAuthName = name;
+          rawAuthValue = req.rawHeaders[i + 1] ?? '';
+          break;
+        }
+      }
+      // Mimic MikroTik SwOS case-sensitive Authorization header check
+      if (rawAuthName !== 'Authorization' || !rawAuthValue?.startsWith('Digest ')) {
+        res.writeHead(401, {
+          'www-authenticate': `Digest realm="${realm}", qop="auth", nonce="${nonce}", stale=FALSE`
+        });
+        res.end('<h1>401 Unauthorized</h1>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('{ok:1}');
+    });
+
+    const session = new DigestHttpSession('admin', 'secret', false, 2000);
+    try {
+      await expect(session.getText(`${url}/swos`)).resolves.toBe('{ok:1}');
+      await expect(session.getText(`${url}/swos`)).resolves.toBe('{ok:1}');
+      await expect(session.getText('ftp://127.0.0.1/file')).rejects.toThrow(
+        /Unsupported protocol for DigestHttpSession/
+      );
+      await expect(session.getText(`${url}/huge`)).rejects.toThrow(/MAX_RESPONSE_BYTES/);
+    } finally {
+      await session.close();
+    }
+
+    const slowSession = new DigestHttpSession('admin', 'secret', false, 60);
+    try {
+      await expect(slowSession.getText(`${url}/slow`)).rejects.toThrow(/timed out|abort/i);
+    } finally {
+      await slowSession.close();
+    }
+  });
 });
 
 describe('server/healthcheck', () => {

@@ -1,8 +1,12 @@
 /**
- * Per-client undici HTTP helpers with isolated TLS configuration.
+ * Per-client HTTP helpers with isolated TLS configuration.
+ * DigestHttpSession uses native node:http/node:https to preserve exact Authorization
+ * header casing for embedded HTTP/1.0 servers (e.g., MikroTik SwOS).
  * Never sets NODE_TLS_REJECT_UNAUTHORIZED=0 globally.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 
 import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from 'undici';
 
@@ -175,7 +179,8 @@ function buildDigestAuthHeader(
 }
 
 export class DigestHttpSession {
-  private readonly dispatcher: Agent | undefined;
+  private readonly httpAgent = new HttpAgent({ keepAlive: true });
+  private readonly httpsAgent: HttpsAgent;
   private cachedChallenge: string | null = null;
   private readonly username: string;
   private readonly password: string;
@@ -185,7 +190,7 @@ export class DigestHttpSession {
     this.username = username;
     this.password = password;
     this.timeoutMs = timeoutMs;
-    this.dispatcher = createClientDispatcher(verifyTls, timeoutMs);
+    this.httpsAgent = new HttpsAgent({ rejectUnauthorized: verifyTls, keepAlive: true });
   }
 
   public async getText(url: string): Promise<string> {
@@ -195,9 +200,9 @@ export class DigestHttpSession {
     const HTTP_OK_MIN = 200;
     const HTTP_OK_MAX = 300;
 
-    const firstHeaders: HeadersInit = this.cachedChallenge
+    const firstHeaders: { readonly Authorization?: string } = this.cachedChallenge
       ? {
-          authorization: buildDigestAuthHeader(
+          Authorization: buildDigestAuthHeader(
             this.cachedChallenge,
             this.username,
             this.password,
@@ -213,13 +218,13 @@ export class DigestHttpSession {
       }
       return first.text;
     }
-    const wwwAuth = first.headers.get('www-authenticate');
+    const wwwAuth = first.wwwAuthenticate;
     if (!wwwAuth || !wwwAuth.toLowerCase().startsWith('digest')) {
       throw new Error(`HTTP 401 without Digest challenge for ${parsed.pathname}`);
     }
     this.cachedChallenge = wwwAuth;
     const authHeader = buildDigestAuthHeader(wwwAuth, this.username, this.password, 'GET', uri);
-    const second = await this.rawGet(url, { authorization: authHeader });
+    const second = await this.rawGet(url, { Authorization: authHeader });
     if (second.status < HTTP_OK_MIN || second.status >= HTTP_OK_MAX) {
       throw new Error(`HTTP ${String(second.status)} for ${parsed.pathname}`);
     }
@@ -227,29 +232,69 @@ export class DigestHttpSession {
   }
 
   public async close(): Promise<void> {
-    if (this.dispatcher) {
-      await this.dispatcher.close();
-    }
+    this.httpAgent.destroy();
+    this.httpsAgent.destroy();
   }
 
-  private async rawGet(
+  private rawGet(
     url: string,
-    headers: HeadersInit
-  ): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    try {
-      const resp = await undiciFetch(url, {
-        method: 'GET',
-        redirect: 'manual',
-        headers,
-        signal: controller.signal,
-        ...(this.dispatcher ? { dispatcher: this.dispatcher } : {})
-      });
-      const text = await readBoundedText(resp, DEFAULT_MAX_BYTES);
-      return { status: resp.status, text, headers: resp.headers };
-    } finally {
-      clearTimeout(timer);
+    headers: { readonly Authorization?: string }
+  ): Promise<{ status: number; text: string; wwwAuthenticate: string | null }> {
+    const parsed = new URL(url);
+    const isHttps = parsed.protocol === 'https:';
+    if (!isHttps && parsed.protocol !== 'http:') {
+      return Promise.reject(
+        new Error(`Unsupported protocol for DigestHttpSession: ${parsed.protocol}`)
+      );
     }
+    const reqFn = isHttps ? httpsRequest : httpRequest;
+    const agent = isHttps ? this.httpsAgent : this.httpAgent;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err: Error): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+      const req = reqFn(url, { method: 'GET', agent, headers }, (res) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('error', fail);
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          total += chunk.byteLength;
+          if (total > DEFAULT_MAX_BYTES) {
+            fail(new Error(`Response exceeds MAX_RESPONSE_BYTES (${String(DEFAULT_MAX_BYTES)})`));
+            res.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const rawWww = res.headers['www-authenticate'];
+          const wwwAuthenticate = Array.isArray(rawWww) ? (rawWww[0] ?? null) : (rawWww ?? null);
+          resolve({
+            status: res.statusCode ?? 0,
+            text: Buffer.concat(chunks).toString('utf8'),
+            wwwAuthenticate
+          });
+        });
+        res.on('close', () => {
+          if (!settled && !res.complete) {
+            fail(new Error('Response closed prematurely'));
+          }
+        });
+      });
+      const timer = setTimeout(() => {
+        fail(new Error('Request timed out'));
+        req.destroy();
+      }, this.timeoutMs);
+      req.on('error', fail);
+      req.end();
+    });
   }
 }

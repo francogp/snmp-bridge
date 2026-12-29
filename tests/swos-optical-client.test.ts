@@ -30,6 +30,13 @@ describe('server/swosOpticalClient & config validation', () => {
     expect(lite[0]?.tx_dbm).toBeCloseTo(-6.02, 1);
     expect(lite[0]?.rx_dbm).toBe(-10);
     expect(lite[0]?.temp_c).toBeNull();
+
+    const liteTemp = parseSwosSfpBody(
+      '{i08:[0x002b,0xff80],i0b:[0x2710,0x0000],i0c:[0x1388,0x0000]}'
+    );
+    expect(liteTemp).toHaveLength(2);
+    expect(liteTemp[0]).toEqual({ tx_dbm: 0, rx_dbm: -3.01, temp_c: 43 });
+    expect(liteTemp[1]).toEqual({ tx_dbm: null, rx_dbm: null, temp_c: null });
   });
 
   it('returns empty array on malformed or non-SFP bodies', () => {

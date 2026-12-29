@@ -39,16 +39,18 @@ export function parseSwosSfpBody(body: string): OpticalDdmMetrics[] {
   const tpw = parseNumberArray(body, 'tpw');
   const rpw = parseNumberArray(body, 'rpw');
   const tmp = parseNumberArray(body, 'tmp');
+  const i08 = parseNumberArray(body, 'i08');
   const i0b = parseNumberArray(body, 'i0b');
   const i0c = parseNumberArray(body, 'i0c');
   const txArr = tpw.length > 0 ? tpw : i0b;
   const rxArr = rpw.length > 0 ? rpw : i0c;
-  const len = Math.max(txArr.length, rxArr.length, tmp.length);
+  const tempArr = tmp.length > 0 ? tmp : i08;
+  const len = Math.max(txArr.length, rxArr.length, tempArr.length);
   const out: OpticalDdmMetrics[] = [];
   for (let i = 0; i < len; i++) {
     const tx_dbm = uwTenthToDbm(txArr[i] ?? 0);
     const rx_dbm = uwTenthToDbm(rxArr[i] ?? 0);
-    const rawTemp = tmp[i] ?? 0;
+    const rawTemp = tempArr[i] ?? 0;
     const temp_c = rawTemp > 0 && rawTemp < SENTINEL_TEMP_MIN ? rawTemp : null;
     out.push({ rx_dbm, tx_dbm, temp_c });
   }

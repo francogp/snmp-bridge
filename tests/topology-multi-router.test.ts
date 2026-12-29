@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import { loadSettings } from '../src/server/config.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../src/server/portClassifier.ts';
+import { createMacFlapTrackerState } from '../src/server/securityAnomalyDetector.ts';
 import { buildTopologyPayload, type TopologyBuildInput } from '../src/server/topologyBuilder.ts';
 import { inferMultiDeviceTree, type TreeDeviceInput } from '../src/server/topologyTree.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
@@ -832,5 +833,189 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
     expect(nodeA?.mac).toBe('F4:1E:57:E8:7C:54');
     expect(nodeB?.status).toBe('stale');
     expect(nodeB?.mac).toBe('AA:BB:CC:DD:EE:FF');
+  });
+
+  it('excludes is_uplink ports (switch and router) from detectMacSpoofAnomalies() while keeping dual access-port spoof alerts', () => {
+    const hostMac = 'D8:5E:D3:D5:E5:D4';
+    const spoofedMac = 'AA:BB:CC:11:22:33';
+    const router: ManagedDevice = {
+      id: 'router',
+      ip: '192.168.1.1',
+      name: 'RTR-CORE',
+      role: 'router',
+      version: '3',
+      sys_descr: 'RouterOS',
+      macs: new Set(['D0:EA:11:36:64:9E']),
+      metrics: {
+        interfaces: [
+          {
+            if_index: 1,
+            name: 'ether1-wan',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          },
+          {
+            if_index: 2,
+            name: 'sfp1-downlink',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        default_wan_if_indices: [1],
+        arp: [],
+        // Managed child switch MAC omitted so iterActiveAccessPorts does NOT skip sfp1-downlink
+        fdb: [{ mac: hostMac, bridge_port: 2, if_index: 2, status: 3 }]
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+    const parentSw: ManagedDevice = {
+      id: 'switch:192.168.1.10',
+      ip: '192.168.1.10',
+      name: 'LAB-TEL-001217',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'CSS610',
+      macs: new Set(['11:22:33:44:55:01']),
+      metrics: {
+        ports: [
+          {
+            if_index: 10,
+            port: 'SFP+2',
+            label: 'SFP+2',
+            display: 'SFP+2',
+            status: 'up',
+            speed_mbps: 10000,
+            in_octets: 0,
+            out_octets: 0
+          },
+          {
+            if_index: 5,
+            port: 'Port5',
+            label: 'Port5',
+            display: 'Port5',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        arp: [],
+        // hostMac appears on uplink SFP+2 without child switch MAC; spoofedMac appears on access Port5
+        fdb: [
+          { mac: hostMac, bridge_port: 10, if_index: 10, status: 3 },
+          { mac: spoofedMac, bridge_port: 5, if_index: 5, status: 3 }
+        ]
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+    const childSw: ManagedDevice = {
+      id: 'switch:192.168.1.11',
+      ip: '192.168.1.11',
+      name: 'DC-02-000546',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'CSS610',
+      macs: new Set(['11:22:33:44:55:02']),
+      metrics: {
+        ports: [
+          {
+            if_index: 5,
+            port: 'Port5',
+            label: 'Port5',
+            display: 'Port5',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          },
+          {
+            if_index: 6,
+            port: 'Port6',
+            label: 'Port6',
+            display: 'Port6',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        arp: [],
+        fdb: [
+          { mac: hostMac, bridge_port: 5, if_index: 5, status: 3 },
+          { mac: spoofedMac, bridge_port: 6, if_index: 6, status: 3 }
+        ]
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      ...TEST_AUTH_ENV,
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: ':memory:',
+      LAN_CIDR: '192.168.1.0/24',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.1.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      OUI_LOOKUP_ENABLED: 'false'
+    });
+    const lastParents = new Map<string, readonly [string, string | null, string | null]>([
+      [parentSw.id, [router.id, 'sfp1-downlink', null]],
+      [childSw.id, [parentSw.id, 'SFP+2', null]]
+    ]);
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map<string, ManagedDevice>([
+        [router.id, router],
+        [parentSw.id, parentSw],
+        [childSw.id, childSw]
+      ]),
+      lldpById: new Map(),
+      lastParents,
+      macFlapState: createMacFlapTrackerState(),
+      oui: { lookup: () => null } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      dhcpLeases: new Map(),
+      nodeIdentities: new Map(),
+      hostSnmpStats: new Map(),
+      nowTs: 1000
+    });
+
+    const routerNode = res.payload.nodes.find((n) => n.id === router.id);
+    const parentSwNode = res.payload.nodes.find((n) => n.id === parentSw.id);
+    expect(
+      routerNode?.type === 'router'
+        ? routerNode.details?.interfaces?.find((it) => it.name === 'sfp1-downlink')?.is_uplink
+        : undefined
+    ).toBe(true);
+    expect(
+      parentSwNode?.type === 'switch'
+        ? parentSwNode.details?.ports?.find((p) => p.port === 'SFP+2')?.is_uplink
+        : undefined
+    ).toBe(true);
+
+    const hostAnoms = res.securityAnomalies.filter((a) => a.mac === hostMac);
+    expect(hostAnoms).toEqual([]);
+    const spoofAnoms = res.securityAnomalies.filter((a) => a.mac === spoofedMac);
+    expect(spoofAnoms).toHaveLength(1);
+    expect(spoofAnoms[0]?.kind).toBe('mac_spoof_simultaneous');
   });
 });

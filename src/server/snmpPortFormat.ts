@@ -5,6 +5,14 @@ import type { DeviceCapabilities } from './snmpTypes.ts';
 
 const PHYS_PORT_RE = /^(?:gi|fa|te|eth|ether|wlan|sfp\+?|port)\d+|^1\/\d+/i;
 const MODEL_COPPER_SFP_RE = /(\d+)(?:G|P|C)-(\d+)S/i;
+export const SFP_PORT_NUM_RE = /^sfp\+?[\s-]*(\d+)$/i;
+const PORT_NUM_RE = /^port[\s-]*(\d+)$/i;
+
+export interface SwosPortEntry {
+  readonly ifIndex: number;
+  readonly descr: string;
+  readonly name: string;
+}
 
 function inferSwosPortLayout(sysDescr: string): readonly [number, number, boolean] | null {
   const m = MODEL_COPPER_SFP_RE.exec(sysDescr.toUpperCase());
@@ -14,11 +22,47 @@ function inferSwosPortLayout(sysDescr: string): readonly [number, number, boolea
   return [copper, sfp, sfp > copper];
 }
 
+export function resolveSwosSfpFirst(
+  sysDescr: string,
+  portEntries: readonly SwosPortEntry[]
+): boolean | undefined {
+  const layout = inferSwosPortLayout(sysDescr);
+  if (!layout || portEntries.length === 0) return undefined;
+  const [copperCount, sfpCount] = layout;
+  let sfpFirstVotes = 0;
+  let copperFirstVotes = 0;
+  for (const entry of portEntries) {
+    // Prefer ifDescr for SwOS layout voting (authoritative slot label when populated).
+    const candidate = entry.descr.trim() || entry.name.trim();
+    const sfpMatch = SFP_PORT_NUM_RE.exec(candidate);
+    if (sfpMatch?.[1]) {
+      const sfpIndex = Number.parseInt(sfpMatch[1], 10);
+      if (sfpIndex >= 1 && sfpIndex <= sfpCount) {
+        if (entry.ifIndex === sfpIndex) sfpFirstVotes++;
+        else if (entry.ifIndex === sfpIndex + copperCount) copperFirstVotes++;
+      }
+      continue;
+    }
+    const portMatch = PORT_NUM_RE.exec(candidate);
+    if (portMatch?.[1]) {
+      const portNum = Number.parseInt(portMatch[1], 10);
+      if (portNum >= 1 && portNum <= copperCount) {
+        if (entry.ifIndex === portNum) copperFirstVotes++;
+        else if (entry.ifIndex === portNum + sfpCount) sfpFirstVotes++;
+      }
+    }
+  }
+  if (copperFirstVotes > sfpFirstVotes) return false;
+  if (sfpFirstVotes > copperFirstVotes) return true;
+  return undefined;
+}
+
 export function formatSwitchPortName(
   ifIndex: number,
   descr: string,
   name: string,
-  sysDescr = ''
+  sysDescr = '',
+  sfpFirstOverride?: boolean
 ): readonly [string, string, string] {
   const rawLabel = (descr || name || `Port${String(ifIndex)}`).trim();
   const candidate = (name || descr || '').trim();
@@ -37,7 +81,8 @@ export function formatSwitchPortName(
   const layout = inferSwosPortLayout(sysDescr);
   let phys = `Port${String(ifIndex)}`;
   if (layout) {
-    const [copperCount, sfpCount, sfpFirst] = layout;
+    const [copperCount, sfpCount, defaultSfpFirst] = layout;
+    const sfpFirst = sfpFirstOverride ?? defaultSfpFirst;
     if (sfpFirst) {
       phys = ifIndex <= sfpCount ? `SFP${String(ifIndex)}` : `Port${String(ifIndex - sfpCount)}`;
     } else {

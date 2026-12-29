@@ -72,6 +72,7 @@ import {
   detectManagedIdentityMismatch,
   detectSysnameDrift
 } from './securityAnomalyDetector.ts';
+import { SFP_PORT_NUM_RE } from './snmpPortFormat.ts';
 import type { TelegramClient } from './telegramClient.ts';
 import { deleteTelegramNodeData, pruneTelegramDeliveryState } from './telegramDb.ts';
 import type { TelegramEvaluator } from './telegramEvaluator.ts';
@@ -949,7 +950,7 @@ export class BridgeState {
     );
     return items.map((item) => {
       const portName = nameOf(item);
-      const key = `${dev.id}:${portName}`;
+      const key = `${dev.id}:${String(item.if_index)}`;
       const inErr = item.in_errors ?? null;
       const outErr = item.out_errors ?? null;
       const [inErrRate, outErrRate] = computeErrorRatePerMin(
@@ -989,7 +990,7 @@ export class BridgeState {
     const m = await this.snmp.collectRouterMetrics(dev.ip, dev.sys_descr);
     const ratedIfaces = this.mapWithComputedRates(
       m.interfaces,
-      (it) => `${dev.id}:${it.name}`,
+      (it) => `${dev.id}:${String(it.if_index)}`,
       monoNow,
       m.uptime_sec,
       (it) => it.in_octets,
@@ -1066,16 +1067,16 @@ export class BridgeState {
       this.swosOpticalCache.set(dev.id, { ts: nowTs, entries });
     }
     if (!entries.length) return ports;
-    const sfpPorts = ports
-      .filter((p) => /sfp/i.test(p.port) || /sfp/i.test(p.display))
-      .sort((a, b) => a.if_index - b.if_index);
     const byIfIndex = new Map<number, OpticalDdmMetrics>();
-    for (let i = 0; i < sfpPorts.length && i < entries.length; i++) {
-      const targetPort = sfpPorts[i]!;
-      if (targetPort.optical) continue;
-      const opt = entries[i];
+    for (const p of ports) {
+      if (p.optical) continue;
+      const sfpMatch = SFP_PORT_NUM_RE.exec(p.port.trim());
+      if (!sfpMatch?.[1]) continue;
+      const sfpIndex = Number.parseInt(sfpMatch[1], 10);
+      if (sfpIndex < 1 || sfpIndex > entries.length) continue;
+      const opt = entries[sfpIndex - 1];
       if (opt && (opt.rx_dbm !== null || opt.tx_dbm !== null || opt.temp_c !== null)) {
-        byIfIndex.set(targetPort.if_index, opt);
+        byIfIndex.set(p.if_index, opt);
       }
     }
     if (!byIfIndex.size) return ports;
@@ -1094,7 +1095,7 @@ export class BridgeState {
     const mergedPorts = await this.mergeSwosOpticalIfConfigured(dev, m.ports, nowTs);
     const ratedPorts = this.mapWithComputedRates(
       mergedPorts,
-      (p) => `${dev.id}:${p.port}`,
+      (p) => `${dev.id}:${String(p.if_index)}`,
       monoNow,
       m.uptime_sec,
       (p) => p.in_octets,

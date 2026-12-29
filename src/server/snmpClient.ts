@@ -137,7 +137,12 @@ import {
   OID_SYS_UPTIME
 } from './snmpOids.ts';
 import { parseDot3DuplexMap, parseMikrotikOpticalTable } from './snmpOpticalParsers.ts';
-import { classifyDeviceCapabilities, formatSwitchPortName } from './snmpPortFormat.ts';
+import {
+  classifyDeviceCapabilities,
+  formatSwitchPortName,
+  resolveSwosSfpFirst,
+  type SwosPortEntry
+} from './snmpPortFormat.ts';
 import { parseIntVal, parseSizeKb, parseTimeticksSec, unquote } from './snmpScalarParsers.ts';
 import { parseHrStorage } from './snmpStorageParsers.ts';
 import {
@@ -1317,16 +1322,26 @@ export class SnmpClient {
           return ARUBA_1960_PHYS_PORT_RE.test(ifName) && ifTypeOk && operPresent;
         })
       : rawIndices;
-    const ports: SnmpSwitchPortMetric[] = indices.map((i) => {
+    const portEntries: SwosPortEntry[] = indices.map((i) => {
       const idx = String(i);
+      return {
+        ifIndex: i,
+        descr: descrM.get(idx) ?? '',
+        name: nameM.get(idx) ?? ''
+      };
+    });
+    const sfpFirstOverride = resolveSwosSfpFirst(sysDescr, portEntries);
+    const ports: SnmpSwitchPortMetric[] = portEntries.map((entry) => {
+      const idx = String(entry.ifIndex);
       const [phys, label, display] = formatSwitchPortName(
-        i,
-        descrM.get(idx) ?? '',
-        nameM.get(idx) ?? '',
-        sysDescr
+        entry.ifIndex,
+        entry.descr,
+        entry.name,
+        sysDescr,
+        sfpFirstOverride
       );
       return {
-        if_index: i,
+        if_index: entry.ifIndex,
         port: phys,
         label,
         display,

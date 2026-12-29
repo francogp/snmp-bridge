@@ -17,7 +17,11 @@ import { isPublicIp } from '../src/server/ipUtils.ts';
 import { computeRate, msUntilNextCleanupHour, negBackoffSec } from '../src/server/pollerUtils.ts';
 import { parseLldpRemRows, parseSimpleQueues } from '../src/server/snmpNeighborParsers.ts';
 import { OID_HR_STORAGE_FIXED_DISK, OID_HR_STORAGE_RAM } from '../src/server/snmpOids.ts';
-import { classifyDeviceCapabilities, formatSwitchPortName } from '../src/server/snmpPortFormat.ts';
+import {
+  classifyDeviceCapabilities,
+  formatSwitchPortName,
+  resolveSwosSfpFirst
+} from '../src/server/snmpPortFormat.ts';
 import { parseSizeKb, parseTimeticksSec } from '../src/server/snmpScalarParsers.ts';
 import { parseHrStorage } from '../src/server/snmpStorageParsers.ts';
 import { splitKv } from '../src/server/snmpTableParsers.ts';
@@ -190,6 +194,58 @@ describe('server/snmpClient helpers', () => {
       'Uplink',
       'SFP1 (Uplink)'
     ]);
+
+    const crs305Entries = [
+      { ifIndex: 1, descr: 'MGMT', name: 'MGMT' },
+      { ifIndex: 2, descr: 'DC-CORE-000973', name: 'DC-CORE-000973' },
+      { ifIndex: 3, descr: 'SFP2', name: 'SFP2' },
+      { ifIndex: 4, descr: 'LAB-001313', name: 'LAB-001313' },
+      { ifIndex: 5, descr: 'MEDICION-000723', name: 'MEDICION-000723' }
+    ];
+    const crs305SfpFirst = resolveSwosSfpFirst('CRS305-1G-4S+ SwOS v2.20', crs305Entries);
+    expect(crs305SfpFirst).toBe(false);
+    expect(
+      crs305Entries.map((e) =>
+        formatSwitchPortName(e.ifIndex, e.descr, e.name, 'CRS305-1G-4S+ SwOS v2.20', crs305SfpFirst)
+      )
+    ).toEqual([
+      ['Port1', 'MGMT', 'Port1 (MGMT)'],
+      ['SFP1', 'DC-CORE-000973', 'SFP1 (DC-CORE-000973)'],
+      ['SFP2', 'SFP2', 'SFP2'],
+      ['SFP3', 'LAB-001313', 'SFP3 (LAB-001313)'],
+      ['SFP4', 'MEDICION-000723', 'SFP4 (MEDICION-000723)']
+    ]);
+
+    const crs317SfpFirst = resolveSwosSfpFirst('CRS317-1G-16S+ SwOS v2.20', [
+      { ifIndex: 1, descr: 'OFI-CEVT-001361', name: 'OFI-CEVT-001361' },
+      { ifIndex: 4, descr: 'SFP4', name: 'SFP4' }
+    ]);
+    expect(crs317SfpFirst).toBe(true);
+    expect(
+      formatSwitchPortName(1, 'OFI-CEVT-001361', '', 'CRS317-1G-16S+', crs317SfpFirst)
+    ).toEqual(['SFP1', 'OFI-CEVT-001361', 'SFP1 (OFI-CEVT-001361)']);
+    expect(
+      resolveSwosSfpFirst('CRS305-1G-4S+ SwOS v2.20', [{ ifIndex: 1, descr: 'Port1', name: '' }])
+    ).toBe(false);
+    expect(
+      resolveSwosSfpFirst('CRS305-1G-4S+ SwOS v2.20', [{ ifIndex: 3, descr: 'SFP99', name: '' }])
+    ).toBeUndefined();
+    expect(
+      resolveSwosSfpFirst('CRS305-1G-4S+ SwOS v2.20', [{ ifIndex: 3, descr: 'SFP2', name: 'SFP3' }])
+    ).toBe(false);
+    expect(
+      resolveSwosSfpFirst('CRS305-1G-4S+ SwOS v2.20', [
+        { ifIndex: 1, descr: 'SFP1', name: '' },
+        { ifIndex: 3, descr: 'SFP2', name: '' }
+      ])
+    ).toBeUndefined();
+    expect(
+      resolveSwosSfpFirst('CRS305-1G-4S+ SwOS v2.20', [{ ifIndex: 3, descr: 'SFP 2', name: '' }])
+    ).toBe(false);
+    expect(
+      resolveSwosSfpFirst('Aruba 1960 12XGT 4SFP+', [{ ifIndex: 1, descr: 'SFP1', name: '' }])
+    ).toBeUndefined();
+    expect(resolveSwosSfpFirst('CRS305-1G-4S+ SwOS v2.20', [])).toBeUndefined();
     expect(classifyDeviceCapabilities('MT', 'MikroTik RouterOS 7', 1, 0, true).role).toBe('router');
     expect(classifyDeviceCapabilities('Linux', 'Linux 6.8', 1, 0, true).role).toBe('host');
     expect(classifyDeviceCapabilities('SW', 'Aruba 1960', 2, 24, false).role).toBe('switch');

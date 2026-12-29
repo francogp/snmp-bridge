@@ -137,6 +137,7 @@ export interface PortQualityMetrics {
 }
 
 export interface InterfaceDetail {
+  readonly if_index?: number;
   readonly name: string;
   readonly status: string;
   readonly rx_mbps?: number | null;
@@ -147,6 +148,7 @@ export interface InterfaceDetail {
 }
 
 export interface SwitchPortDetail {
+  readonly if_index?: number;
   readonly port: string;
   readonly display?: string;
   readonly status: string;

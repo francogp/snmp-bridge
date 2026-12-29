@@ -613,6 +613,7 @@ function appendSingleRouterNode(
       WAN_NAME_RE.test(it.name) ||
       isUplinkPort(r, macsOnPort, managedMacs, managedNameToId, it.name, apMacs);
     const base = {
+      if_index: it.if_index,
       name: it.name,
       status: it.status,
       rx_mbps: it.rx_mbps ?? null,

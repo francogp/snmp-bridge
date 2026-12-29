@@ -453,6 +453,12 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     (s) => s.last_ok_ts !== null && s.miss_count < MAX_STALE_MISSES
   ).length;
 
+  const { nodes: updatedNodes, links: enrichedLinks } = enrichManagedLinkQuality(
+    finalNodes,
+    enrichedWithPrinters.links,
+    input.thresholdsConfig ?? DEFAULT_THRESHOLDS
+  );
+
   const generatedAt =
     input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
   const securityAnomalies: SecurityAnomalyEvent[] = [];
@@ -460,9 +466,10 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     const wifiClientMacs = new Set<string>();
     const lanIpByMac = new Map<string, string>();
     const apParentIds = new Set(
-      enrichedWithPrinters.links.filter((l) => l.source.startsWith('ap:')).map((l) => l.target)
+      enrichedLinks.filter((l) => l.source.startsWith('ap:')).map((l) => l.target)
     );
-    for (const node of finalNodes) {
+    const uplinkPortKeys = collectUplinkPortKeys(updatedNodes);
+    for (const node of updatedNodes) {
       const mac = normalizeMac(node.mac);
       if (!mac) continue;
       if (node.ip && !lanIpByMac.has(mac)) lanIpByMac.set(mac, node.ip);
@@ -471,23 +478,24 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
       }
     }
     const apMacs = new Set<string>(
-      finalNodes
+      updatedNodes
         .filter((n) => n.type === 'ap')
         .map((n) => normalizeMac(n.mac))
         .filter((m): m is string => m !== null)
     );
-    const nodeNamesById = new Map(finalNodes.map((n) => [n.id, n.name]));
+    const nodeNamesById = new Map(updatedNodes.map((n) => [n.id, n.name]));
+    const accessPorts = iterActiveAccessPorts(
+      switches,
+      depthMap,
+      managedMacs,
+      managedNameToId,
+      routers,
+      apMacs
+    ).filter((p) => !uplinkPortKeys.has(`${p.sw.id}:${String(p.ifIdx)}`));
     securityAnomalies.push(
       ...detectMacSpoofAnomalies(input.macFlapState, {
         nowTsMs: generatedAt * MS_PER_SECOND,
-        accessPorts: iterActiveAccessPorts(
-          switches,
-          depthMap,
-          managedMacs,
-          managedNameToId,
-          routers,
-          apMacs
-        ),
+        accessPorts,
         managedMacs,
         apMacs,
         wifiClientMacs,
@@ -499,12 +507,6 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
       })
     );
   }
-
-  const { nodes: updatedNodes, links: enrichedLinks } = enrichManagedLinkQuality(
-    finalNodes,
-    enrichedWithPrinters.links,
-    input.thresholdsConfig ?? DEFAULT_THRESHOLDS
-  );
 
   const payload: TopologyPayload = {
     nodes: updatedNodes,
@@ -529,6 +531,24 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
       deletes: [...anchorDeletes]
     }
   };
+}
+
+function collectUplinkPortKeys(nodes: readonly TopologyNode[]): Set<string> {
+  const keys = new Set<string>();
+  for (const node of nodes) {
+    const items =
+      node.type === 'switch'
+        ? (node.details?.ports ?? [])
+        : node.type === 'router'
+          ? (node.details?.interfaces ?? [])
+          : [];
+    for (const item of items) {
+      if (item.is_uplink === true && item.if_index !== undefined) {
+        keys.add(`${node.id}:${String(item.if_index)}`);
+      }
+    }
+  }
+  return keys;
 }
 
 function updateNodeEndpointForLink(

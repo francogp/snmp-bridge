@@ -1487,6 +1487,7 @@ export class BridgeState {
     this.reloadNodeIdentities();
     this.nodeOverrides = this.db.getNodeOverrides();
     this.offlineNodes = this.db.getOfflineNodes();
+    this.rebuildPortAnchorsFromDb();
     this.evictLastKnownNode(secondaryId);
     this.rebuildTopology();
     this.flushSnapshot();

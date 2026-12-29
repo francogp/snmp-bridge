@@ -880,6 +880,11 @@
     animation: none;
     will-change: auto;
   }
+
+  .sb-intruder-hazard-scroll {
+    animation: none;
+    will-change: auto;
+  }
 }
 
 .sb-alert-item {
@@ -890,6 +895,13 @@
   border-radius: var(--sb-radius-md);
   background: transparent;
   cursor: pointer;
+  flex-shrink: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 5.5rem;
+
+  @supports not (content-visibility: auto) {
+    contain: layout style paint;
+  }
 
   @media (hover: hover) {
     &:hover {

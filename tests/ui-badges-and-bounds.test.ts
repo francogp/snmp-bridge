@@ -329,4 +329,32 @@ describe('alert halo Option A & modular animations', () => {
     expect(warnDurMatch?.[1]).toBe('2');
     expect(critDurMatch?.[1]).toBe('1');
   });
+
+  it('configures content-visibility fallback on .sb-alert-item and .sb-motion-reduced rules', () => {
+    const animScss = readFileSync(resolve('src/ui/styles/_animations.scss'), 'utf8');
+    const topoScss = readFileSync(resolve('src/ui/styles/topology.scss'), 'utf8');
+
+    expect(topoScss).toContain('content-visibility: auto;');
+    expect(topoScss).toContain('contain-intrinsic-size: auto none auto 5.5rem;');
+    expect(topoScss).toMatch(/\.sb-alert-item\s*\{[\s\S]*?flex-shrink:\s*0;/);
+    const alertItemBlock =
+      /\.sb-alert-item\s*\{[\s\S]*?@supports not \(content-visibility: auto\)\s*\{\s*contain:\s*layout style paint;/.exec(
+        topoScss
+      );
+    expect(alertItemBlock).not.toBeNull();
+
+    const alertsListHazard =
+      /\.sb-alerts-list\s*\{[\s\S]*?\.sb-intruder-hazard-scroll\s*\{\s*animation:\s*none;\s*will-change:\s*auto;/.exec(
+        topoScss
+      );
+    expect(alertsListHazard).not.toBeNull();
+
+    expect(animScss).toContain('.sb-svg.sb-motion-reduced');
+    expect(animScss).toMatch(
+      /\.sb-svg\.sb-motion-reduced\s*\{[\s\S]*?:where\(\.sb-warn-halo,\s*\.sb-crit-halo\)\s*\{[^}]*animation:\s*none;[^}]*will-change:\s*auto;/
+    );
+    expect(animScss).toMatch(
+      /\.sb-svg\.sb-motion-reduced\s*\{[\s\S]*?\.sb-intruder-hazard-scroll\s*\{[^}]*animation:\s*none;[^}]*will-change:\s*auto;/
+    );
+  });
 });

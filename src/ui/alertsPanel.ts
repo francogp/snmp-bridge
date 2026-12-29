@@ -400,7 +400,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
       btn.type = 'button';
       btn.title = `${title} — ${summary}`;
       btn.addEventListener('click', () => options.onSelectNode(entry.node));
-      btn.appendChild(renderStandaloneNodeCardSvg(entry.node, lastThresholdsConfig));
+      btn.appendChild(renderStandaloneNodeCardSvg(entry.node, lastThresholdsConfig, entry.alerts));
       listEl.appendChild(btn);
     }
 

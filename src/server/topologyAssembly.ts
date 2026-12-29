@@ -29,6 +29,7 @@ export function resolveEndpointNodeId(
 export interface LanArpIndex {
   readonly lanArpByMac: Map<string, string>;
   readonly lanArpByIp: Map<string, string>;
+  readonly lanArpMacsByIp: Map<string, Set<string>>;
   readonly allIpsByMac: Map<string, string[]>;
   readonly macsByScopeIp: Map<string, Set<string>>;
 }
@@ -42,6 +43,7 @@ export function collectLanArp(
   const lanArpByMac = new Map<string, string>();
   const allIpsSetByMac = new Map<string, Set<string>>();
   const lanArpByIp = new Map<string, string>();
+  const lanArpMacsByIp = new Map<string, Set<string>>();
   const macsByScopeIp = new Map<string, Set<string>>();
   const singleRouter = routers.length <= 1;
 
@@ -63,6 +65,12 @@ export function collectLanArp(
     if (!lanCidrs.some((c) => isIpInCidr(ipStr, c))) return;
     lanArpByMac.set(mac, ipStr);
     lanArpByIp.set(ipStr, mac);
+    let ipMacSet = lanArpMacsByIp.get(ipStr);
+    if (!ipMacSet) {
+      ipMacSet = new Set<string>();
+      lanArpMacsByIp.set(ipStr, ipMacSet);
+    }
+    ipMacSet.add(mac);
     let set = allIpsSetByMac.get(mac);
     if (!set) {
       set = new Set<string>();
@@ -89,7 +97,7 @@ export function collectLanArp(
   for (const [mac, set] of allIpsSetByMac) {
     allIpsByMac.set(mac, [...set]);
   }
-  return { lanArpByMac, lanArpByIp, allIpsByMac, macsByScopeIp };
+  return { lanArpByMac, lanArpByIp, lanArpMacsByIp, allIpsByMac, macsByScopeIp };
 }
 
 export function setParentLink(links: TopologyLink[], link: TopologyLink): void {

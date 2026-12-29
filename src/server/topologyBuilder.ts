@@ -237,6 +237,35 @@ function enrichAndPersistParentMap(
   return { managedMacs, parentMap, depthMap };
 }
 
+function buildIpOwnershipIndices(
+  devices: Iterable<ManagedDevice>,
+  dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>,
+  nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>
+): {
+  readonly managedIpToId: Map<string, string>;
+  readonly dhcpOwnerNodesByIp: Map<string, Set<string>>;
+} {
+  const managedIpToId = new Map<string, string>();
+  for (const dev of devices) {
+    if (dev.ip) managedIpToId.set(dev.ip, dev.id);
+    for (const altIp of dev.alt_ips ?? []) {
+      if (altIp) managedIpToId.set(altIp, dev.id);
+    }
+  }
+  const dhcpOwnerNodesByIp = new Map<string, Set<string>>();
+  for (const [mac, lease] of dhcpLeases) {
+    if (!lease.ip || lease.disabled || lease.invalid) continue;
+    const ownerId = resolveEndpointNodeId(mac, nodeIdentities);
+    let set = dhcpOwnerNodesByIp.get(lease.ip);
+    if (!set) {
+      set = new Set<string>();
+      dhcpOwnerNodesByIp.set(lease.ip, set);
+    }
+    set.add(ownerId);
+  }
+  return { managedIpToId, dhcpOwnerNodesByIp };
+}
+
 export function buildTopologyPayload(input: TopologyBuildInput): {
   payload: TopologyPayload;
   json: Buffer;
@@ -245,7 +274,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
 } {
   const routers = [...input.devices.values()].filter((d) => d.role === 'router');
   const switches = [...input.devices.values()].filter((d) => d.role === 'switch');
-  const { lanArpByMac, lanArpByIp, allIpsByMac, macsByScopeIp } = collectLanArp(
+  const { lanArpByMac, lanArpByIp, lanArpMacsByIp, allIpsByMac, macsByScopeIp } = collectLanArp(
     routers,
     input.localArpRows,
     input.settings.lanCidrs,
@@ -265,7 +294,19 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   const anchorDeletes = new Set<string>();
   const pushNode = createNodePusher(seen, nodes, input.nodeOverrides, input.oui);
 
-  const ctx: HostBuildCtx = { input, allIpsByMac, lanArpByMac };
+  const { managedIpToId, dhcpOwnerNodesByIp } = buildIpOwnershipIndices(
+    input.devices.values(),
+    input.dhcpLeases,
+    input.nodeIdentities
+  );
+  const ctx: HostBuildCtx = {
+    input,
+    allIpsByMac,
+    lanArpByMac,
+    lanArpMacsByIp,
+    managedIpToId,
+    dhcpOwnerNodesByIp
+  };
   const managedNameToId = buildUniqueNameToId(input.devices.values());
   const nvrLinkCtx: PortLinkCtx = {
     switches,
@@ -290,7 +331,16 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     input.nodeIdentities
   );
   appendRouterNodes(routers, parentMap, ctx, pushNode, links);
-  appendWifiNodes(input, ctx, wifiLinkCtx, lanArpByIp, placedMacs, nodes, pushNode, links);
+  const natIsolatedNodeIds = appendWifiNodes(
+    input,
+    ctx,
+    wifiLinkCtx,
+    lanArpByIp,
+    placedMacs,
+    nodes,
+    pushNode,
+    links
+  );
   appendSwitchNodes(
     switches,
     routers,
@@ -383,7 +433,8 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     enrichedNodes,
     cleanLinks,
     input.printerData,
-    input.nowTs ?? null
+    input.nowTs ?? null,
+    natIsolatedNodeIds
   );
   const nodesById = new Map<string, TopologyNode>(enrichedWithPrinters.nodes.map((n) => [n.id, n]));
   const conflictsByNode = detectIpConflicts({

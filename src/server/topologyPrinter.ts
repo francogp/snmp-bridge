@@ -29,7 +29,8 @@ function isRetainedOrWol(source: string | undefined): boolean {
 function selectBestPrinterEntry(
   node: TopologyNode,
   printerData: ReadonlyMap<string, PrinterDataEntry>,
-  liveCountByIp: ReadonlyMap<string, number>
+  liveCountByIp: ReadonlyMap<string, number>,
+  natIsolatedNodeIds?: ReadonlySet<string>
 ): PrinterDataEntry | null {
   const candidateIps: string[] = [];
   if (node.ip) candidateIps.push(node.ip);
@@ -37,13 +38,14 @@ function selectBestPrinterEntry(
     if (ip !== node.ip) candidateIps.push(ip);
   }
   const nodeMac = normalizeMac(node.mac);
+  const isNatIsolated = Boolean(natIsolatedNodeIds?.has(node.id));
   let best: PrinterDataEntry | null = null;
   for (const ip of candidateIps) {
     const entry = printerData.get(ip);
     if (!entry) continue;
     if (entry.mac) {
       if (!nodeMac || nodeMac !== entry.mac) continue;
-    } else if ((liveCountByIp.get(ip) ?? 0) > 1) {
+    } else if (isNatIsolated || (liveCountByIp.get(ip) ?? 0) > 1) {
       continue;
     }
     const replacesBest =
@@ -61,7 +63,8 @@ export function applyPrinterEnrichment(
   nodes: readonly TopologyNode[],
   links: readonly TopologyLink[],
   printerData: ReadonlyMap<string, PrinterDataEntry> | undefined,
-  nowTs: number | null
+  nowTs: number | null,
+  natIsolatedNodeIds?: ReadonlySet<string>
 ): { nodes: TopologyNode[]; links: TopologyLink[] } {
   if (!printerData || printerData.size === 0) {
     return { nodes: [...nodes], links: [...links] };
@@ -75,7 +78,7 @@ export function applyPrinterEnrichment(
   const outNodes = nodes.map((node) => {
     if (node.type !== 'host' && node.type !== 'wifi_client') return node;
     if (isRetainedOrWol(node.source)) return node;
-    const best = selectBestPrinterEntry(node, printerData, liveCountByIp);
+    const best = selectBestPrinterEntry(node, printerData, liveCountByIp, natIsolatedNodeIds);
     if (!best) return node;
     const ver = best.telemetry.snmp_version;
     const isArpFallback = node.source === 'arp_fallback';

@@ -1892,4 +1892,37 @@ describe('ui/plugin', () => {
     expect(borderRect?.getAttribute('stroke-dasharray')).toBeNull();
     expect(svg.querySelector('.sb-crit-halo')).not.toBeNull();
   });
+
+  it('toggles .sb-motion-reduced and hazard pattern animation based on HIGH_ALERT_MOTION_THRESHOLD', () => {
+    const buildIntruderNodes = (count: number): TopologyNode[] =>
+      Array.from({ length: count }, (_, idx) => ({
+        id: `h:int-${String(idx)}`,
+        name: `Intruder ${String(idx)}`,
+        type: 'host',
+        status: 'up',
+        saved: false,
+        is_intruder: true
+      }));
+    const cb = {
+      expandedParents: new Set<string>(),
+      expandAllHosts: true,
+      isDragging: () => false,
+      shouldSelect: () => false,
+      onSelectNode: () => {},
+      onToggleExpand: () => {},
+      onHoverNode: () => {},
+      onLeaveNode: () => {},
+      onFitBounds: () => {}
+    };
+
+    const lowSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    renderTopologySvg(lowSvg, { nodes: buildIntruderNodes(20), links: [] }, cb);
+    expect(lowSvg.classList.contains('sb-motion-reduced')).toBe(false);
+    expect(lowSvg.querySelector('defs pattern .sb-intruder-hazard-scroll')).not.toBeNull();
+
+    const highSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    renderTopologySvg(highSvg, { nodes: buildIntruderNodes(21), links: [] }, cb);
+    expect(highSvg.classList.contains('sb-motion-reduced')).toBe(true);
+    expect(highSvg.querySelector('defs pattern .sb-intruder-hazard-scroll')).toBeNull();
+  });
 });

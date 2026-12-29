@@ -106,6 +106,46 @@ const EXPAND_PAD_W = 12;
 const EXPAND_H = 16;
 const EXPAND_RX = 8;
 
+export const HIGH_ALERT_MOTION_THRESHOLD = 20;
+const HAZARD_TILE_SIZE = 16;
+const HAZARD_STROKE_W = 6;
+const HAZARD_COLOR = '#7f1d1d';
+const HAZARD_LINE_MARGIN = 4;
+const HAZARD_OFFSETS: readonly number[] = [-32, -16, 0, 16];
+let hazardPatternSeq = 0;
+
+export function nextHazardPatternId(): string {
+  hazardPatternSeq += 1;
+  return `sb-hazard-pat-${String(hazardPatternSeq)}`;
+}
+
+export function createIntruderHazardPattern(
+  patternId: string,
+  animated: boolean
+): SVGPatternElement {
+  const pat = svgEl('pattern', {
+    id: patternId,
+    patternUnits: 'userSpaceOnUse',
+    width: HAZARD_TILE_SIZE,
+    height: HAZARD_TILE_SIZE
+  });
+  const inner = animated ? svgEl('g', { class: 'sb-intruder-hazard-scroll' }) : svgEl('g');
+  for (const offset of HAZARD_OFFSETS) {
+    inner.appendChild(
+      svgEl('line', {
+        x1: -HAZARD_LINE_MARGIN,
+        y1: offset - HAZARD_LINE_MARGIN,
+        x2: HAZARD_TILE_SIZE + HAZARD_LINE_MARGIN,
+        y2: offset + HAZARD_TILE_SIZE + HAZARD_LINE_MARGIN,
+        stroke: HAZARD_COLOR,
+        'stroke-width': HAZARD_STROKE_W
+      })
+    );
+  }
+  pat.appendChild(inner);
+  return pat;
+}
+
 export interface NodeCardCallbacks {
   readonly expandedParents: Set<string>;
   readonly expandAllHosts: boolean;
@@ -113,6 +153,7 @@ export interface NodeCardCallbacks {
   readonly selectedNodeId?: string | null;
   readonly sizeById?: ReadonlyMap<string, { readonly w: number; readonly h: number }>;
   readonly alertsById?: ReadonlyMap<string, readonly NodeAlert[]>;
+  readonly hazardPatternId?: string;
   readonly thresholdsConfig?: ThresholdsConfig;
   readonly wolStates?: ReadonlyMap<string, WolUiState>;
   readonly onWakeNode?: (node: TopologyNode) => void;
@@ -1460,7 +1501,8 @@ function appendDeviceStripe(
   w: number,
   h: number,
   stripeW: number,
-  borderStroke: string
+  borderStroke: string,
+  hazardPatternId?: string
 ): void {
   const x0 = -w / DOUBLE;
   const y0 = -h / DOUBLE;
@@ -1475,34 +1517,14 @@ function appendDeviceStripe(
     })
   );
 
-  if (node.is_intruder) {
-    const clipId = `sb-hazard-clip-${node.id.replaceAll(/[^a-zA-Z0-9_-]/g, '_')}`;
-    const defs = svgEl('defs');
-    const clip = svgEl('clipPath', { id: clipId });
-    clip.appendChild(svgEl('path', { d: stripePath }));
-    defs.appendChild(clip);
-    g.appendChild(defs);
-
-    const hazardWrap = svgEl('g', { 'clip-path': `url(#${clipId})`, class: 'sb-intruder-hazard' });
-    const hazardInner = svgEl('g', { class: 'sb-intruder-hazard-scroll' });
-    const STRIPE_STEP = 16;
-    const STRIPE_PAD = 24;
-    const STRIPE_SLANT = 18;
-    const STRIPE_X_PAD = 6;
-    for (let yy = y0 - STRIPE_PAD; yy < y1 + STRIPE_PAD; yy += STRIPE_STEP) {
-      hazardInner.appendChild(
-        svgEl('line', {
-          x1: x0 - STRIPE_X_PAD,
-          y1: yy,
-          x2: x0 + stripeW + STRIPE_X_PAD,
-          y2: yy + STRIPE_SLANT,
-          stroke: '#7f1d1d',
-          'stroke-width': '6'
-        })
-      );
-    }
-    hazardWrap.appendChild(hazardInner);
-    g.appendChild(hazardWrap);
+  if (node.is_intruder && hazardPatternId) {
+    g.appendChild(
+      svgEl('path', {
+        class: 'sb-intruder-hazard',
+        d: stripePath,
+        fill: `url(#${hazardPatternId})`
+      })
+    );
   }
 
   const isCam = node.type === 'camera';
@@ -1794,7 +1816,7 @@ function renderNodeCardGraphic(
   // Layer 1: unified card background fill spanning body + optional Rack Ear
   g.appendChild(svgEl('rect', { ...rectAttrs, width: outerW, stroke: 'none', 'stroke-width': 0 }));
   // Layer 2: full-bleed left stripe + icon clipped to outer rect
-  appendDeviceStripe(g, n, w, h, stripeW, stripeColor);
+  appendDeviceStripe(g, n, w, h, stripeW, stripeColor, cb?.hazardPatternId);
   // Layer 2b: integrated Rack Ear strip fill, seam divider, and status icons
   renderTrustPillBadge(g, n, w, h, borderStroke, earSegments);
   // Layer 3: single rounded outer stroke border spanning body + Rack Ear (zero seam/notch)
@@ -1819,24 +1841,25 @@ function renderNodeCardGraphic(
 
 export function renderStandaloneNodeCardSvg(
   n: TopologyNode,
-  thresholdsConfig?: ThresholdsConfig
+  thresholdsConfig?: ThresholdsConfig,
+  alerts?: readonly NodeAlert[]
 ): SVGSVGElement {
-  const { group, width, height } = renderNodeCardGraphic(
-    n,
-    thresholdsConfig
-      ? {
-          expandedParents: new Set<string>(),
-          expandAllHosts: true,
-          thresholdsConfig,
-          isDragging: () => false,
-          shouldSelect: () => false,
-          onSelectNode: () => {},
-          onToggleExpand: () => {},
-          onHoverNode: () => {},
-          onLeaveNode: () => {}
-        }
-      : undefined
-  );
+  const patternId = n.is_intruder ? nextHazardPatternId() : undefined;
+  const alertsById = alerts ? new Map([[n.id, alerts]]) : undefined;
+  const cb: NodeCardCallbacks = {
+    expandedParents: new Set<string>(),
+    expandAllHosts: true,
+    thresholdsConfig,
+    alertsById,
+    hazardPatternId: patternId,
+    isDragging: () => false,
+    shouldSelect: () => false,
+    onSelectNode: () => {},
+    onToggleExpand: () => {},
+    onHoverNode: () => {},
+    onLeaveNode: () => {}
+  };
+  const { group, width, height } = renderNodeCardGraphic(n, cb);
   const anchorSpec = resolveAnchorTabSpec(n, undefined);
   const hasTab = hasBottomAnchorTab(n) && anchorSpec !== null && !anchorSpec.interactive;
   if (hasTab) {
@@ -1850,6 +1873,12 @@ export function renderStandaloneNodeCardSvg(
     viewBox: `${-width / DOUBLE - CARD_PAD_X} ${-height / DOUBLE - CARD_PAD_TOP} ${vbW} ${vbH}`
   });
   svg.setAttribute('aria-hidden', 'true');
+  svg.style.aspectRatio = `${String(vbW)} / ${String(vbH)}`;
+  if (patternId) {
+    const defs = svgEl('defs');
+    defs.appendChild(createIntruderHazardPattern(patternId, false));
+    svg.appendChild(defs);
+  }
   svg.appendChild(group);
   return svg;
 }

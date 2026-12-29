@@ -9,6 +9,7 @@ import type {
   AnchoredPortInfo,
   BackhaulInfo,
   HubKind,
+  MeshAp,
   TopologyLink,
   TopologyNode,
   WifiBand
@@ -149,6 +150,38 @@ export interface HostBuildCtx {
   readonly input: TopologyBuildInput;
   readonly allIpsByMac: ReadonlyMap<string, string[]>;
   readonly lanArpByMac: ReadonlyMap<string, string>;
+  readonly lanArpMacsByIp: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly managedIpToId: ReadonlyMap<string, string>;
+  readonly dhcpOwnerNodesByIp: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+function isIpOwnedByOtherCanonicalNode(
+  ip: string,
+  candidateMac: string | null | undefined,
+  ctx: HostBuildCtx
+): boolean {
+  const candNodeId = candidateMac
+    ? resolveEndpointNodeId(candidateMac, ctx.input.nodeIdentities)
+    : null;
+  const managedId = ctx.managedIpToId.get(ip);
+  if (managedId && managedId !== candNodeId) return true;
+
+  const arpMacs = ctx.lanArpMacsByIp.get(ip);
+  if (arpMacs && arpMacs.size > 0) {
+    if (!candNodeId) return true;
+    for (const arpMac of arpMacs) {
+      if (resolveEndpointNodeId(arpMac, ctx.input.nodeIdentities) === candNodeId) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const dhcpOwners = ctx.dhcpOwnerNodesByIp.get(ip);
+  if (dhcpOwners && dhcpOwners.size > 0) {
+    return !candNodeId || !dhcpOwners.has(candNodeId);
+  }
+  return false;
 }
 
 type HostStatsSource = 'snmpv3' | 'win_exporter' | null;
@@ -193,7 +226,8 @@ function pickHostIpAndStats(
 } {
   const ips = ctx.allIpsByMac.get(mac) ?? [];
   const leaseIp = ctx.input.dhcpLeases.get(mac)?.ip ?? null;
-  const candidates = leaseIp ? [...ips, leaseIp] : ips;
+  const rawCandidates = leaseIp ? [...ips, leaseIp] : ips;
+  const candidates = rawCandidates.filter((ip) => !isIpOwnedByOtherCanonicalNode(ip, mac, ctx));
   const found = lookupHostStatsByIps(ctx, candidates);
   if (found) {
     return {
@@ -416,19 +450,23 @@ function extractHostTelemetry(stats: Record<string, unknown>): HostTelemetryFiel
 function resolveWifiClientStats(
   ctx: HostBuildCtx,
   mac: string | null,
-  resolvedIp: string | null
+  resolvedIp: string | null,
+  isNatIsolated: boolean
 ): {
   stats: Record<string, unknown>;
   statsSource: HostStatsSource;
   allIps: string[];
 } {
+  if (isNatIsolated) {
+    return { stats: {}, statsSource: null, allIps: [] };
+  }
   if (mac) {
     const picked = pickHostIpAndStats(ctx, mac);
     if (picked.statsSource !== null) {
       return { stats: picked.stats, statsSource: picked.statsSource, allIps: picked.allIps };
     }
   }
-  if (resolvedIp) {
+  if (resolvedIp && !isIpOwnedByOtherCanonicalNode(resolvedIp, mac, ctx)) {
     const found = lookupHostStatsByIps(ctx, [resolvedIp]);
     if (found) {
       return { stats: found.stats, statsSource: found.statsSource, allIps: [] };
@@ -1243,6 +1281,43 @@ function buildApTopologyNode(
   };
 }
 
+function collectNatIsolatedApIds(
+  resolvedAps: ReadonlyArray<{
+    readonly ap: MeshAp;
+    readonly apMac: string | null;
+    readonly apId: string;
+  }>,
+  apIdByMac: ReadonlyMap<string, string>,
+  tplinkCtrlIp: string | null
+): Set<string> {
+  const isolated = new Set<string>();
+  if (!tplinkCtrlIp) return isolated;
+  const parentApIdByApId = new Map<string, string>();
+  for (const { ap, apId } of resolvedAps) {
+    if (ap.role === 'main_router' && ap.ip && ap.ip !== tplinkCtrlIp) {
+      isolated.add(apId);
+    }
+    const parentMac = normalizeMac(ap.parent_mac);
+    const parentApId = parentMac ? apIdByMac.get(parentMac) : undefined;
+    if (parentApId && parentApId !== apId) {
+      parentApIdByApId.set(apId, parentApId);
+    }
+  }
+  for (const { apId } of resolvedAps) {
+    const visited = new Set<string>();
+    let cur: string | undefined = apId;
+    while (cur && !visited.has(cur)) {
+      if (isolated.has(cur)) {
+        isolated.add(apId);
+        break;
+      }
+      visited.add(cur);
+      cur = parentApIdByApId.get(cur);
+    }
+  }
+  return isolated;
+}
+
 export function appendWifiNodes(
   input: TopologyBuildInput,
   ctx: HostBuildCtx,
@@ -1252,7 +1327,7 @@ export function appendWifiNodes(
   nodes: readonly TopologyNode[],
   pushNode: (node: TopologyNode) => boolean,
   links: TopologyLink[]
-): void {
+): Set<string> {
   const tplinkCtrlIp = extractUrlHostname(input.settings.tplinkHost);
   const tplinkWanMac = tplinkCtrlIp ? (lanArpByIp.get(tplinkCtrlIp) ?? null) : null;
   const apIdByMac = new Map<string, string>();
@@ -1307,6 +1382,8 @@ export function appendWifiNodes(
   }
 
   const firstApId = apIdByMac.values().next().value ?? nodes.find((n) => n.type === 'ap')?.id;
+  const natIsolatedApIds = collectNatIsolatedApIds(resolvedAps, apIdByMac, tplinkCtrlIp);
+  const natIsolatedNodeIds = new Set<string>();
   input.wifiData.clients.forEach((cl, idx) => {
     const mac = normalizeMac(cl.mac);
     if (mac && placedMacs.has(mac)) return;
@@ -1319,7 +1396,17 @@ export function appendWifiNodes(
     const resolvedIp = cl.ip ?? lease?.ip ?? null;
     const clCustomName = firstNonEmpty(clOv?.display_name);
     const clRealName = firstNonEmpty(cl.hostname, lease?.hostname);
-    const { stats, statsSource, allIps } = resolveWifiClientStats(ctx, mac, resolvedIp);
+    const clientApMac = normalizeMac(cl.ap_mac);
+    const apId =
+      (clientApMac ? (apIdByMac.get(clientApMac) ?? `ap:${clientApMac}`) : undefined) ?? firstApId;
+    const isNatIsolated = Boolean(apId && natIsolatedApIds.has(apId));
+    if (isNatIsolated) natIsolatedNodeIds.add(clId);
+    const { stats, statsSource, allIps } = resolveWifiClientStats(
+      ctx,
+      mac,
+      resolvedIp,
+      isNatIsolated
+    );
     const shouldLink = pushNode({
       id: clId,
       name: resolveCanonicalNodeName({
@@ -1346,9 +1433,6 @@ export function appendWifiNodes(
       rx_rate_mbps: cl.rx_rate_mbps ?? null,
       is_wired: cl.is_wired
     });
-    const clientApMac = normalizeMac(cl.ap_mac);
-    const apId =
-      (clientApMac ? (apIdByMac.get(clientApMac) ?? `ap:${clientApMac}`) : undefined) ?? firstApId;
     if (shouldLink && apId) {
       const label = formatWifiClientLinkLabel(cl.band, cl.rssi);
       setParentLink(links, {
@@ -1361,4 +1445,5 @@ export function appendWifiNodes(
       });
     }
   });
+  return natIsolatedNodeIds;
 }

@@ -24,6 +24,7 @@ import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
 import { renderDetailPanel } from '../src/ui/detailPanel.ts';
 import { computeLayout } from '../src/ui/layout.ts';
 import { isInactiveOrArpHost } from '../src/ui/layoutHostState.ts';
+import { renderTopologySvg } from '../src/ui/renderer.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
 import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
@@ -467,6 +468,10 @@ describe('UI intruder alerts, badges, animation layers, and router un-save dialo
     expect(svg.querySelector('.sb-trust-pill .sb-crit-halo')).toBeNull();
     expect(svg.querySelector('.sb-alert-badge .sb-crit-halo')).not.toBeNull();
     expect(svg.querySelector('.sb-rack-ear line')?.getAttribute('stroke')).toBe('#ef4444');
+    expect(svg.querySelectorAll('defs')).toHaveLength(1);
+    expect(svg.querySelectorAll('defs pattern')).toHaveLength(1);
+    expect(svg.querySelectorAll('clipPath')).toHaveLength(0);
+    expect(svg.querySelectorAll('.sb-intruder-hazard line')).toHaveLength(0);
     expect(svg.querySelector('.sb-intruder-hazard')).not.toBeNull();
 
     const savedIgnoredSvg = renderStandaloneNodeCardSvg({
@@ -616,5 +621,81 @@ describe('UI intruder alerts, badges, animation layers, and router un-save dialo
       'rect[stroke="#ef4444"][stroke-dasharray="2,3"]'
     );
     expect(dashedRed).not.toBeNull();
+  });
+
+  it('reuses a single shared <pattern> across multiple intruders with zero <clipPath> or duplicate IDs', () => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const nodes: TopologyNode[] = [
+      { id: 'r:1', name: 'Core', type: 'router', status: 'up', saved: true },
+      {
+        id: 'h:i1',
+        name: 'Intruder 1',
+        type: 'host',
+        status: 'up',
+        saved: false,
+        is_intruder: true
+      },
+      {
+        id: 'h:i2',
+        name: 'Intruder 2',
+        type: 'host',
+        status: 'up',
+        saved: false,
+        is_intruder: true
+      },
+      {
+        id: 'h:i3',
+        name: 'Intruder 3',
+        type: 'host',
+        status: 'up',
+        saved: false,
+        is_intruder: true
+      }
+    ];
+    const links: TopologyLink[] = [
+      { source: 'r:1', target: 'h:i1', label: 'ether1' },
+      { source: 'r:1', target: 'h:i2', label: 'ether2' },
+      { source: 'r:1', target: 'h:i3', label: 'ether3' }
+    ];
+    renderTopologySvg(
+      svg,
+      { nodes, links },
+      {
+        expandedParents: new Set<string>(),
+        expandAllHosts: true,
+        isDragging: () => false,
+        shouldSelect: () => false,
+        onSelectNode: () => {},
+        onToggleExpand: () => {},
+        onHoverNode: () => {},
+        onLeaveNode: () => {},
+        onFitBounds: () => {}
+      }
+    );
+
+    expect(svg.querySelectorAll('defs pattern')).toHaveLength(1);
+    expect(svg.querySelectorAll('clipPath')).toHaveLength(0);
+    expect(svg.querySelectorAll('.sb-intruder-hazard line')).toHaveLength(0);
+    const patId = svg.querySelector('defs pattern')?.getAttribute('id');
+    expect(patId).toBeTruthy();
+    const hazards = [...svg.querySelectorAll('.sb-intruder-hazard')];
+    expect(hazards).toHaveLength(3);
+    for (const h of hazards) {
+      expect(h.getAttribute('fill')).toBe(`url(#${String(patId)})`);
+    }
+
+    const intruderNode = nodes[1]!;
+    const cardA = renderStandaloneNodeCardSvg(intruderNode);
+    const cardB = renderStandaloneNodeCardSvg(intruderNode);
+    const idA = cardA.querySelector('defs pattern')?.getAttribute('id');
+    const idB = cardB.querySelector('defs pattern')?.getAttribute('id');
+    expect(idA).toBeTruthy();
+    expect(idB).toBeTruthy();
+    expect(idA).not.toBe(idB);
+    expect(cardA.querySelector('.sb-intruder-hazard-scroll')).toBeNull();
+    expect(cardB.querySelector('.sb-intruder-hazard-scroll')).toBeNull();
+
+    const vbParts = (cardA.getAttribute('viewBox') ?? '').split(/\s+/);
+    expect(cardA.style.aspectRatio).toBe(`${vbParts[2]} / ${vbParts[3]}`);
   });
 });

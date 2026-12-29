@@ -22,7 +22,13 @@ import {
 } from './layout.ts';
 import { isInactiveOrArpHost } from './layoutHostState.ts';
 import { nodeSize } from './nodeGeometry.ts';
-import { renderTopologyNode, type NodeCardCallbacks } from './rendererCards.ts';
+import {
+  createIntruderHazardPattern,
+  HIGH_ALERT_MOTION_THRESHOLD,
+  nextHazardPatternId,
+  renderTopologyNode,
+  type NodeCardCallbacks
+} from './rendererCards.ts';
 import { renderTopologyLink } from './rendererLinks.ts';
 import { hEl, svgEl } from './svgDom.ts';
 
@@ -396,11 +402,23 @@ export function renderTopologySvg(
   const links = data.links ?? [];
   const sizeById = new Map<string, { w: number; h: number }>();
   const alertsById = new Map<string, NodeAlert[]>();
+  let alertedCount = 0;
+  let hasIntruder = false;
   for (const n of nodes) {
     sizeById.set(n.id, nodeSize(n));
-    alertsById.set(n.id, getNodeAlerts(n, cb.thresholdsConfig));
+    const nodeAlerts = getNodeAlerts(n, cb.thresholdsConfig);
+    alertsById.set(n.id, nodeAlerts);
+    if (nodeAlerts.length > 0) alertedCount += 1;
+    if (n.is_intruder) hasIntruder = true;
   }
-  const enrichedCb: RenderCallbacks = { ...cb, sizeById, alertsById };
+  const motionReduced = alertedCount > HIGH_ALERT_MOTION_THRESHOLD;
+  const hazardPatternId = hasIntruder ? nextHazardPatternId() : undefined;
+  let defs: SVGDefsElement | undefined;
+  if (hazardPatternId) {
+    defs = svgEl('defs');
+    defs.appendChild(createIntruderHazardPattern(hazardPatternId, !motionReduced));
+  }
+  const enrichedCb: RenderCallbacks = { ...cb, sizeById, alertsById, hazardPatternId };
   const { positions, hiddenHostCounts, collapsibleHostCounts, arpSections, bounds } = computeLayout(
     nodes,
     links,
@@ -463,6 +481,7 @@ export function renderTopologySvg(
       );
     }
   }
-  svg.replaceChildren(linkLayer, labelLayer, nodeLayer);
+  svg.classList.toggle('sb-motion-reduced', motionReduced);
+  svg.replaceChildren(...(defs ? [defs] : []), linkLayer, labelLayer, nodeLayer);
   return { nodeById, incomingLink, positions: positionsMap, alertsById };
 }

@@ -380,6 +380,168 @@ describe('ui/plugin interactions', () => {
     handle.destroy();
     container.remove();
   });
+
+  it('keeps merged MAC-link topology when an older in-flight GET /topology/data resolves later', async () => {
+    const primaryId = 'dev:08:B3:39:19:27:89';
+    const secondaryId = 'dev:08:B3:39:9C:27:89';
+    const apNode: TopologyPayload['nodes'][number] = {
+      id: 'ap1',
+      name: 'AP1',
+      type: 'ap',
+      status: 'up',
+      ip: '192.168.0.1',
+      mac: '40:3F:8C:A1:08:94'
+    };
+    const primaryNode: TopologyPayload['nodes'][number] = {
+      id: primaryId,
+      name: 'POCO-F8-Ultra Franco',
+      type: 'wifi_client',
+      status: 'up',
+      ip: '192.168.0.127',
+      mac: '08:B3:39:19:27:89',
+      band: '5G',
+      saved: true
+    };
+    const secondaryNode: TopologyPayload['nodes'][number] = {
+      id: secondaryId,
+      name: 'POCO-F8-Ultra',
+      type: 'wifi_client',
+      status: 'up',
+      ip: '192.168.0.232',
+      mac: '08:B3:39:9C:27:89',
+      band: '2.4G',
+      saved: false,
+      is_intruder: true
+    };
+    const primaryLink: TopologyPayload['links'][number] = {
+      source: 'ap1',
+      target: primaryId,
+      status: 'up',
+      label: '5G'
+    };
+    const secondaryLink: TopologyPayload['links'][number] = {
+      source: 'ap1',
+      target: secondaryId,
+      status: 'up',
+      label: '2.4G'
+    };
+    const stalePayload: TopologyPayload = {
+      generated_at: 1000,
+      collectors: {
+        router: { online: true },
+        switch: { online: false },
+        wifi: { online: true },
+        nvr: { online: false }
+      },
+      nodes: [apNode, primaryNode, secondaryNode],
+      links: [primaryLink, secondaryLink]
+    };
+    const mergedPayload: TopologyPayload = {
+      ...stalePayload,
+      generated_at: 1005,
+      nodes: [
+        apNode,
+        {
+          ...primaryNode,
+          linked_macs: ['08:B3:39:9C:27:89'],
+          manual_linked_macs: ['08:B3:39:9C:27:89']
+        }
+      ],
+      links: [primaryLink]
+    };
+
+    let dataCallCount = 0;
+    let releaseSlowGet: () => void = () => {};
+    let hasSlowGet = false;
+    const seenIfNoneMatch: Array<string | null> = [];
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/topology/auth/session')) return adminSessionResponse();
+      if (url.includes('/topology/history')) return new Response('{}', { status: 200 });
+      if (url.includes('/topology/settings')) return new Response('{}', { status: 404 });
+      if (url.includes('/topology/node-identity')) {
+        return new Response(JSON.stringify({ topology: mergedPayload, etag: '"merged-v2"' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', ETag: '"merged-v2"' }
+        });
+      }
+      dataCallCount += 1;
+      const headers = new Headers(init?.headers);
+      seenIfNoneMatch.push(headers.get('If-None-Match'));
+      if (dataCallCount === 2) {
+        await new Promise<void>((resolve) => {
+          hasSlowGet = true;
+          releaseSlowGet = resolve;
+        });
+        return new Response(JSON.stringify(stalePayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json', ETag: '"stale-v1"' }
+        });
+      }
+      if (dataCallCount === 3) {
+        return new Response(null, { status: 304 });
+      }
+      return new Response(JSON.stringify(stalePayload), {
+        status: 200,
+        headers: { 'content-type': 'application/json', ETag: '"stale-v1"' }
+      });
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const handle = mountTopologyWidget(container, {
+      siteName: 'TestSite',
+      refreshIntervalMs: 60_000,
+      theme: 'dark',
+      embed: true,
+      fetcher: mockFetch
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const nodeEl = container.querySelector<SVGGElement>(`g[data-node-id="${primaryId}"]`);
+    expect(nodeEl).not.toBeNull();
+    nodeEl?.dispatchEvent(
+      new MouseEvent('pointerdown', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+    nodeEl?.dispatchEvent(
+      new MouseEvent('pointerup', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+    nodeEl?.dispatchEvent(
+      new MouseEvent('click', { clientX: 10, clientY: 10, button: 0, bubbles: true })
+    );
+
+    const slowGetPromise = handle.refresh();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(hasSlowGet).toBe(true);
+
+    const macInput = container.querySelector<HTMLInputElement>('.sb-dp-maclink-input');
+    const macBtn = container.querySelector<HTMLButtonElement>('.sb-dp-maclink-btn');
+    expect(macInput).not.toBeNull();
+    expect(macBtn).not.toBeNull();
+    if (macInput) {
+      macInput.value = '08:B3:39:9C:27:89';
+      macInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    macBtn?.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(container.querySelector(`g[data-node-id="${secondaryId}"]`)).toBeNull();
+
+    releaseSlowGet();
+    await slowGetPromise;
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(container.querySelector(`g[data-node-id="${secondaryId}"]`)).toBeNull();
+    expect(container.querySelector('.sb-dp-maclink-val')?.textContent).toBe('08:B3:39:9C:27:89');
+
+    await handle.refresh();
+    expect(seenIfNoneMatch[2]).toBe('"merged-v2"');
+
+    handle.destroy();
+    container.remove();
+  });
 });
 
 describe('ui/index bootstrap', () => {

@@ -1099,17 +1099,26 @@ export function mountTopologyWidget(
         return false;
       }
       const etag = res.headers.get('ETag');
-      if (etag) lastEtag = etag;
       const body = (await res.json()) as { topology?: TopologyPayload; etag?: string };
-      if (body.etag && !etag) lastEtag = body.etag;
       if (body.topology && !destroyed) {
+        topologyApplySeq += 1;
+        if (etag) lastEtag = etag;
+        else if (body.etag) lastEtag = body.etag;
         // Clear before renderGraph so the detail panel refreshes with confirmed server state
         detailMutationInFlight = false;
         const stillExists = body.topology.nodes.some((n) => n.id === nodeId);
-        if (removeIfMissing && !stillExists && selectedNodeId === nodeId) {
+        const selectedStillExists =
+          selectedNodeId !== null && body.topology.nodes.some((n) => n.id === selectedNodeId);
+        if (
+          (removeIfMissing && !stillExists && selectedNodeId === nodeId) ||
+          (selectedNodeId !== null && !selectedStillExists)
+        ) {
           closeDetailPanel();
         }
         renderGraph(body.topology, selectedNodeId === nodeId);
+      } else {
+        if (etag) lastEtag = etag;
+        else if (body.etag) lastEtag = body.etag;
       }
       return true;
     } catch (err) {
@@ -1797,6 +1806,7 @@ export function mountTopologyWidget(
   expandChk.checked = expandAllHosts;
   earChk.checked = showStatusEar;
   let lastEtag: string | null = null;
+  let topologyApplySeq = 0;
   const historyEtags = new Map<HistoryRangeHours, string>();
   const historyByHours = new Map<HistoryRangeHours, HistoryPayload>();
   let historyFetchSeq = 0;
@@ -2024,6 +2034,7 @@ export function mountTopologyWidget(
 
   const fetchTopologyData = async (): Promise<TopologyPayload | null> => {
     if (destroyed || activeLoginView !== null) return null;
+    const reqSeq = topologyApplySeq;
     try {
       const headers: HeadersInit = lastEtag ? { 'If-None-Match': lastEtag } : {};
       const res = await fetchFn(`${baseUrl}/topology/data`, { headers });
@@ -2036,8 +2047,11 @@ export function mountTopologyWidget(
         reportError(new Error(`HTTP ${res.status} fetching topology`), res.status);
         return null;
       }
-      lastEtag = res.headers.get('ETag');
-      return (await res.json()) as TopologyPayload;
+      const nextEtag = res.headers.get('ETag');
+      const payload = (await res.json()) as TopologyPayload;
+      if (reqSeq !== topologyApplySeq) return null;
+      lastEtag = nextEtag;
+      return payload;
     } catch (err) {
       reportError(err);
       return null;

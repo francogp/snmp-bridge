@@ -12,14 +12,18 @@ import {
 } from '../shared/auth.ts';
 import { ERROR_LOG_MAX_CLIENT, ERROR_LOG_MAX_SERVER } from '../shared/errorLog.ts';
 import { hasControlChar } from '../shared/normalize.ts';
+import { SECURITY_LOG_MAX_ROWS } from '../shared/securityAnomalies.ts';
 import { TELEGRAM_LIMITS } from '../shared/telegram.ts';
 import { RUNTIME_SETTING_BOUNDS, type RuntimeSettingKey } from '../shared/thresholds.ts';
 import { TOPOLOGY_MOVE_LOG_MAX_ROWS } from '../shared/topologyMoveLog.ts';
 import {
   assertSafeSnmpConfValue,
+  normalizePrinterIp,
   parseOptionalStrictBool,
   parsePrinterCredentials,
   parsePrinterHosts,
+  parseSnmpCredentialMap,
+  type PrinterSnmpCredential,
   type PrinterSnmpTarget
 } from './printerConfig.ts';
 import { parseRouterRestTargets, type RouterRestTarget } from './routerRestConfig.ts';
@@ -62,6 +66,10 @@ const DEFAULT_TPLINK_BACKOFF = 120;
 const DEFAULT_TPLINK_STALE_TTL = 300;
 const DEFAULT_NVR_INTERVAL = 300;
 const DEFAULT_NVR_TIMEOUT = 5;
+const DEFAULT_PRINTER_POLL_INTERVAL = 300;
+const MIN_PRINTER_POLL_INTERVAL_SEC = 60;
+const DEFAULT_PRINTER_TIMEOUT = 5;
+const MAX_PRINTER_TIMEOUT_SEC = 30;
 const DEFAULT_REST_TIMEOUT = 5;
 const DEFAULT_WIN_EXP_PORT = 9182;
 const DEFAULT_DISCOVERY_INTERVAL = 300;
@@ -121,6 +129,7 @@ export interface Settings {
   readonly switchUseGetbulk: boolean;
   readonly snmpDefaultPort: number;
   readonly snmpPortOverrides: ReadonlyMap<string, number>;
+  readonly snmpCredentialOverrides: ReadonlyMap<string, PrinterSnmpCredential>;
 
   readonly dbPath: string;
   readonly retentionDays: number;
@@ -141,9 +150,11 @@ export interface Settings {
   readonly switchName: string;
   readonly switchHost: string;
   readonly switchSnmpCommunity: string;
+  readonly swosHttpUser: string | null;
+  readonly swosHttpPass: string | null;
 
   readonly tplinkEnabled: boolean;
-  readonly tplinkHost: string;
+  readonly tplinkHosts: readonly string[];
   readonly tplinkPassword: string;
   readonly tplinkTlsInsecure: boolean;
   readonly tplinkTimeout: number;
@@ -173,6 +184,7 @@ export interface Settings {
   readonly errorLogMaxServer: number;
   readonly errorLogMaxClient: number;
   readonly topologyMoveLogMaxRows: number;
+  readonly securityLogMaxRows: number;
 
   readonly snmpDiscoveryEnabled: boolean;
   readonly snmpDiscoveryInterval: number;
@@ -368,6 +380,17 @@ export function snmpPortFor(settings: Settings, host: string): number {
   return settings.snmpPortOverrides.get(key) ?? settings.snmpDefaultPort;
 }
 
+export function snmpCredentialFor(
+  settings: Settings,
+  host: string
+): PrinterSnmpCredential | undefined {
+  if (settings.snmpCredentialOverrides.size === 0) return undefined;
+  const trimmed = host.trim();
+  const bare = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  if (!bare || isIP(bare) === 0) return undefined;
+  return settings.snmpCredentialOverrides.get(normalizePrinterIp(trimmed, 'SNMP host'));
+}
+
 export function parseSnmpPortOverrides(raw: string): Map<string, number> {
   const out = new Map<string, number>();
   for (const part of raw.split(',')) {
@@ -523,6 +546,96 @@ function resolveAuthSettings(
   };
 }
 
+function parseTplinkHosts(env: NodeJS.ProcessEnv): readonly string[] {
+  return Array.from(
+    new Set(
+      readStr(env, 'TPLINK_HOST')
+        .split(',')
+        .map((s) => s.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    )
+  );
+}
+
+type TplinkSettingsSlice = Pick<
+  Settings,
+  | 'tplinkEnabled'
+  | 'tplinkHosts'
+  | 'tplinkPassword'
+  | 'tplinkTlsInsecure'
+  | 'tplinkTimeout'
+  | 'tplinkBackoff'
+  | 'tplinkStaleTtl'
+>;
+
+type PrinterSettingsSlice = Pick<
+  Settings,
+  | 'printerEnabled'
+  | 'printerPollInterval'
+  | 'printerHosts'
+  | 'printerSnmpCommunity'
+  | 'printerTargets'
+  | 'printerTimeout'
+>;
+
+function resolveTplinkSettings(env: NodeJS.ProcessEnv): TplinkSettingsSlice {
+  const tplinkEnabled = readBool(env, 'TPLINK_ENABLED', false);
+  const tplinkHosts = parseTplinkHosts(env);
+  const tplinkPassword = readStr(env, 'TPLINK_PASSWORD');
+  if (tplinkEnabled && (tplinkHosts.length === 0 || !tplinkPassword)) {
+    throw new Error('TPLINK_ENABLED=true requires TPLINK_HOST, TPLINK_PASSWORD');
+  }
+  return {
+    tplinkEnabled,
+    tplinkHosts,
+    tplinkPassword,
+    tplinkTlsInsecure: readBool(env, 'TPLINK_TLS_INSECURE', false),
+    tplinkTimeout: readInt(env, 'TPLINK_TIMEOUT_SECONDS', DEFAULT_TPLINK_TIMEOUT, 2),
+    tplinkBackoff: readInt(env, 'TPLINK_BACKOFF_SECONDS', DEFAULT_TPLINK_BACKOFF, 10),
+    tplinkStaleTtl: readInt(
+      env,
+      'TPLINK_STALE_TTL_SECONDS',
+      DEFAULT_TPLINK_STALE_TTL,
+      MIN_TPLINK_STALE_TTL_SEC
+    )
+  };
+}
+
+function resolvePrinterSettings(env: NodeJS.ProcessEnv): PrinterSettingsSlice {
+  const printerRawEnabled = parseOptionalStrictBool(env.PRINTER_ENABLED, 'PRINTER_ENABLED');
+  const printerSnmpCommunityRaw = readStr(env, 'PRINTER_SNMP_COMMUNITY', '');
+  const printerSnmpCommunity = printerSnmpCommunityRaw
+    ? assertSafeSnmpConfValue(printerSnmpCommunityRaw, 'PRINTER_SNMP_COMMUNITY')
+    : '';
+  const printerTargets = parsePrinterCredentials(readStr(env, 'PRINTER_SNMP_CREDENTIALS', ''));
+  const printerHosts = parsePrinterHosts(readStr(env, 'PRINTER_HOSTS', ''));
+  const hasPrinterCreds = Boolean(printerSnmpCommunity) || printerTargets.length > 0;
+  if (printerRawEnabled === true && !hasPrinterCreds) {
+    throw new Error(
+      'PRINTER_ENABLED=true requires PRINTER_SNMP_COMMUNITY or PRINTER_SNMP_CREDENTIALS'
+    );
+  }
+  return {
+    printerEnabled: printerRawEnabled ?? hasPrinterCreds,
+    printerPollInterval: Math.min(
+      SECONDS_PER_DAY,
+      readInt(
+        env,
+        'PRINTER_POLL_INTERVAL_SECONDS',
+        DEFAULT_PRINTER_POLL_INTERVAL,
+        MIN_PRINTER_POLL_INTERVAL_SEC
+      )
+    ),
+    printerHosts,
+    printerSnmpCommunity,
+    printerTargets,
+    printerTimeout: Math.min(
+      MAX_PRINTER_TIMEOUT_SEC,
+      readInt(env, 'PRINTER_TIMEOUT_SECONDS', DEFAULT_PRINTER_TIMEOUT, 1)
+    )
+  };
+}
+
 export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   const apiKey = readStr(env, 'BRIDGE_API_KEY');
   if (PLACEHOLDER_KEYS.has(apiKey.toLowerCase())) {
@@ -565,13 +678,13 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   if (switchEnabled && !switchSnmpCommunity) {
     throw new Error('SWITCH_ENABLED=true requires SWITCH_SNMP_COMMUNITY');
   }
-
-  const tplinkEnabled = readBool(env, 'TPLINK_ENABLED', false);
-  const tplinkHost = readStr(env, 'TPLINK_HOST');
-  const tplinkPassword = readStr(env, 'TPLINK_PASSWORD');
-  if (tplinkEnabled && (!tplinkHost || !tplinkPassword)) {
-    throw new Error('TPLINK_ENABLED=true requires TPLINK_HOST, TPLINK_PASSWORD');
+  const swosHttpUser = readStr(env, 'SWOS_HTTP_USER') || null;
+  const swosHttpPass = readStr(env, 'SWOS_HTTP_PASS') || null;
+  if (Boolean(swosHttpUser) !== Boolean(swosHttpPass)) {
+    throw new Error('SWOS_HTTP_USER and SWOS_HTTP_PASS must both be set together');
   }
+
+  const tplinkSettings = resolveTplinkSettings(env);
 
   const nvrEnabled = readBool(env, 'NVR_ENABLED', false);
   const nvrHost = readStr(env, 'NVR_HOST');
@@ -597,25 +710,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     rawCredentials: readStr(env, 'ROUTER_REST_CREDENTIALS', '')
   });
 
-  const printerRawEnabled = parseOptionalStrictBool(env.PRINTER_ENABLED, 'PRINTER_ENABLED');
-  const printerSnmpCommunityRaw = readStr(env, 'PRINTER_SNMP_COMMUNITY', '');
-  const printerSnmpCommunity = printerSnmpCommunityRaw
-    ? assertSafeSnmpConfValue(printerSnmpCommunityRaw, 'PRINTER_SNMP_COMMUNITY')
-    : '';
-  const printerTargets = parsePrinterCredentials(readStr(env, 'PRINTER_SNMP_CREDENTIALS', ''));
-  const printerHosts = parsePrinterHosts(readStr(env, 'PRINTER_HOSTS', ''));
-  const hasPrinterCreds = Boolean(printerSnmpCommunity) || printerTargets.length > 0;
-  if (printerRawEnabled === true && !hasPrinterCreds) {
-    throw new Error(
-      'PRINTER_ENABLED=true requires PRINTER_SNMP_COMMUNITY or PRINTER_SNMP_CREDENTIALS'
-    );
-  }
-  const printerEnabled = printerRawEnabled ?? hasPrinterCreds;
-  const printerPollInterval = Math.min(
-    86_400,
-    readInt(env, 'PRINTER_POLL_INTERVAL_SECONDS', 300, 60)
-  );
-  const printerTimeout = Math.min(30, readInt(env, 'PRINTER_TIMEOUT_SECONDS', 5, 1));
+  const printerSettings = resolvePrinterSettings(env);
 
   const hasEnvValue = (name: string): 'default' | 'env' => {
     const raw = env[name];
@@ -692,6 +787,11 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     switchUseGetbulk: readBool(env, 'SWITCH_USE_GETBULK', true),
     snmpDefaultPort: readInt(env, 'SNMP_DEFAULT_PORT', DEFAULT_SNMP_PORT, 1),
     snmpPortOverrides: parseSnmpPortOverrides(readStr(env, 'SNMP_PORT_OVERRIDES', '')),
+    snmpCredentialOverrides: parseSnmpCredentialMap(
+      readStr(env, 'SNMP_CREDENTIAL_OVERRIDES', ''),
+      'SNMP_CREDENTIAL_OVERRIDES',
+      false
+    ),
 
     dbPath: readStr(env, 'DB_PATH', '/app/data/metrics.db'),
     retentionDays,
@@ -720,19 +820,10 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     switchName: readStr(env, 'SWITCH_NAME', 'Switch'),
     switchHost: readStr(env, 'SWITCH_HOST', ''),
     switchSnmpCommunity,
+    swosHttpUser,
+    swosHttpPass,
 
-    tplinkEnabled,
-    tplinkHost,
-    tplinkPassword,
-    tplinkTlsInsecure: readBool(env, 'TPLINK_TLS_INSECURE', false),
-    tplinkTimeout: readInt(env, 'TPLINK_TIMEOUT_SECONDS', DEFAULT_TPLINK_TIMEOUT, 2),
-    tplinkBackoff: readInt(env, 'TPLINK_BACKOFF_SECONDS', DEFAULT_TPLINK_BACKOFF, 10),
-    tplinkStaleTtl: readInt(
-      env,
-      'TPLINK_STALE_TTL_SECONDS',
-      DEFAULT_TPLINK_STALE_TTL,
-      MIN_TPLINK_STALE_TTL_SEC
-    ),
+    ...tplinkSettings,
 
     nvrEnabled,
     nvrHost,
@@ -750,12 +841,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     routerRestEnabled,
     routerRestTargets,
 
-    printerEnabled,
-    printerPollInterval,
-    printerHosts,
-    printerSnmpCommunity,
-    printerTargets,
-    printerTimeout,
+    ...printerSettings,
 
     winExporterEnabled: readBool(env, 'WIN_EXPORTER_ENABLED', true),
     winExporterPort: readInt(env, 'WIN_EXPORTER_PORT', DEFAULT_WIN_EXP_PORT, 1),
@@ -767,6 +853,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
       TOPOLOGY_MOVE_LOG_MAX_ROWS,
       1
     ),
+    securityLogMaxRows: readInt(env, 'SECURITY_LOG_MAX_ROWS', SECURITY_LOG_MAX_ROWS, 1),
 
     snmpDiscoveryEnabled: readBool(env, 'SNMP_DISCOVERY_ENABLED', true),
     snmpDiscoveryInterval: readInt(

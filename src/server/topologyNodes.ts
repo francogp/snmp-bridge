@@ -3,8 +3,10 @@
  */
 import { hasValidRssi } from '../shared/alertRegistry.ts';
 import { numOrNull } from '../shared/format.ts';
+import { recalcUplinkEndpointQuality } from '../shared/linkQuality.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import { formatRouterFallbackLinkLabel } from '../shared/routerFallbackLabels.ts';
+import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
 import type {
   AnchoredPortInfo,
   BackhaulInfo,
@@ -37,7 +39,7 @@ function linuxHostname(hstats: Record<string, unknown> | undefined): string | nu
   return null;
 }
 
-interface ActivePortMeta {
+export interface ActivePortMeta {
   readonly port: string;
   readonly label: string;
   readonly display: string;
@@ -45,7 +47,7 @@ interface ActivePortMeta {
   readonly speed_mbps: number | null;
 }
 
-interface ActiveAccessPort {
+export interface ActiveAccessPort {
   readonly sw: ManagedDevice;
   readonly ifIdx: number;
   readonly macsOnPort: ReadonlySet<string>;
@@ -112,7 +114,7 @@ function appendRouterAccessPorts(
   }
 }
 
-function iterActiveAccessPorts(
+export function iterActiveAccessPorts(
   switches: readonly ManagedDevice[],
   depthMap: ReadonlyMap<string, number>,
   managedMacs: ReadonlySet<string>,
@@ -571,7 +573,10 @@ function appendSingleRouterNode(
   parent: ParentTuple | undefined,
   ctx: HostBuildCtx,
   pushNode: (node: TopologyNode) => void,
-  links: TopologyLink[]
+  links: TopologyLink[],
+  managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
+  apMacs?: ReadonlySet<string>
 ): void {
   const m = r.metrics;
   const routerMac = r.macs.values().next().value ?? null;
@@ -587,6 +592,26 @@ function appendSingleRouterNode(
     deviceName: r.name,
     ip: r.ip,
     mac: routerMac
+  });
+  const byPort = groupFdbByPort(r);
+  const wanIndices = new Set(r.topo?.default_wan_if_indices ?? []);
+  const thCfg = ctx.input.thresholdsConfig ?? DEFAULT_THRESHOLDS;
+  const interfaces = (m?.interfaces ?? []).map((it) => {
+    const macsOnPort = byPort.get(it.if_index) ?? new Set<string>();
+    const isUplink =
+      wanIndices.has(it.if_index) ||
+      WAN_NAME_RE.test(it.name) ||
+      isUplinkPort(r, macsOnPort, managedMacs, managedNameToId, it.name, apMacs);
+    const base = {
+      name: it.name,
+      status: it.status,
+      rx_mbps: it.rx_mbps ?? null,
+      tx_mbps: it.tx_mbps ?? null,
+      speed_mbps: it.speed_mbps,
+      is_uplink: isUplink,
+      ...(it.quality ? { quality: it.quality } : {})
+    };
+    return isUplink ? recalcUplinkEndpointQuality(base, 'router', thCfg) : base;
   });
   const isStale = r.miss_count >= MAX_STALE_MISSES;
   pushNode({
@@ -608,7 +633,8 @@ function appendSingleRouterNode(
     uptime_sec: m?.uptime_sec ?? null,
     storage_used_pct: m?.storage_used_pct ?? null,
     storage: m?.storage as TopologyNode['storage'],
-    ...(m?.queues?.length ? { queues: m.queues } : {})
+    ...(m?.queues?.length ? { queues: m.queues } : {}),
+    ...(interfaces.length ? { details: { interfaces } } : {})
   });
   if (parent) appendRouterParentLink(r, parent, isStale, links);
   appendRouterWanNodes(r, pushNode, links);
@@ -619,10 +645,22 @@ export function appendRouterNodes(
   parentMap: ReadonlyMap<string, ParentTuple>,
   ctx: HostBuildCtx,
   pushNode: (node: TopologyNode) => void,
-  links: TopologyLink[]
+  links: TopologyLink[],
+  managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
+  apMacs?: ReadonlySet<string>
 ): void {
   for (const r of routers) {
-    appendSingleRouterNode(r, parentMap.get(r.id), ctx, pushNode, links);
+    appendSingleRouterNode(
+      r,
+      parentMap.get(r.id),
+      ctx,
+      pushNode,
+      links,
+      managedMacs,
+      managedNameToId,
+      apMacs
+    );
   }
 }
 
@@ -858,14 +896,34 @@ export function appendSwitchNodes(
   anchorUpserts?: Map<string, DbPortAnchor>,
   nowTs?: number
 ): void {
+  const thCfg = ctx.input.thresholdsConfig ?? DEFAULT_THRESHOLDS;
   for (const sw of switches) {
-    const ports = sw.metrics?.ports ?? [];
+    const byPort = groupFdbByPort(sw);
+    const ports = (sw.metrics?.ports ?? []).map((p) => {
+      const macsOnPort = byPort.get(p.if_index) ?? new Set<string>();
+      const portLabel = p.label || p.display || p.port;
+      const isUplink = isUplinkPort(
+        sw,
+        macsOnPort,
+        managedMacs,
+        managedNameToId,
+        portLabel,
+        apMacs
+      );
+      const base = { ...p, is_uplink: isUplink };
+      return isUplink ? recalcUplinkEndpointQuality(base, 'switch', thCfg) : base;
+    });
     const swOv = ctx.input.nodeOverrides?.get(sw.id);
     const swMacs = sw.topo?.bridge_mac ? [sw.topo.bridge_mac, ...sw.macs] : sw.macs;
     const lease = findLeaseForDevice(ctx.input.dhcpLeases, swMacs);
     const parent = parentMap.get(sw.id);
     const parentTag = parent ? firstNonEmpty(parent[2]) : null;
     const customNm = firstNonEmpty(swOv?.display_name);
+    const swMac =
+      sw.topo?.bridge_mac ??
+      sw.macs.values().next().value ??
+      ctx.lanArpMacsByIp?.get(sw.ip)?.values().next().value ??
+      null;
     const primaryName = resolveCanonicalNodeName({
       id: sw.id,
       customName: customNm,
@@ -873,7 +931,7 @@ export function appendSwitchNodes(
       parentTag,
       deviceName: sw.name,
       ip: sw.ip,
-      mac: sw.topo?.bridge_mac ?? null
+      mac: swMac
     });
     pushNode({
       id: sw.id,
@@ -884,7 +942,7 @@ export function appendSwitchNodes(
       ...(lease?.disabled ? { arp_disabled: true } : {}),
       type: 'switch',
       ip: sw.ip,
-      mac: sw.topo?.bridge_mac ?? null,
+      mac: swMac,
       ...(sw.topo?.serial_number ? { serial_number: sw.topo.serial_number } : {}),
       sys_descr: sw.sys_descr || null,
       status: sw.miss_count >= MAX_STALE_MISSES ? 'stale' : 'up',
@@ -1288,13 +1346,13 @@ function collectNatIsolatedApIds(
     readonly apId: string;
   }>,
   apIdByMac: ReadonlyMap<string, string>,
-  tplinkCtrlIp: string | null
+  tplinkCtrlIps: ReadonlySet<string>
 ): Set<string> {
   const isolated = new Set<string>();
-  if (!tplinkCtrlIp) return isolated;
+  if (tplinkCtrlIps.size === 0) return isolated;
   const parentApIdByApId = new Map<string, string>();
   for (const { ap, apId } of resolvedAps) {
-    if (ap.role === 'main_router' && ap.ip && ap.ip !== tplinkCtrlIp) {
+    if (ap.role === 'main_router' && ap.ip && !tplinkCtrlIps.has(ap.ip)) {
       isolated.add(apId);
     }
     const parentMac = normalizeMac(ap.parent_mac);
@@ -1328,8 +1386,11 @@ export function appendWifiNodes(
   pushNode: (node: TopologyNode) => boolean,
   links: TopologyLink[]
 ): Set<string> {
-  const tplinkCtrlIp = extractUrlHostname(input.settings.tplinkHost);
-  const tplinkWanMac = tplinkCtrlIp ? (lanArpByIp.get(tplinkCtrlIp) ?? null) : null;
+  const tplinkCtrlIps = new Set(
+    input.settings.tplinkHosts
+      .map((h) => extractUrlHostname(h))
+      .filter((ip): ip is string => Boolean(ip))
+  );
   const apIdByMac = new Map<string, string>();
   const resolvedAps = input.wifiData.aps.map((ap, idx) => {
     const apMac = normalizeMac(ap.mac) ?? (ap.ip ? (lanArpByIp.get(ap.ip) ?? null) : null);
@@ -1338,14 +1399,16 @@ export function appendWifiNodes(
       apIdByMac.set(apMac, apId);
       placedMacs.add(apMac);
     }
-    if (ap.role === 'main_router' && tplinkWanMac) {
-      placedMacs.add(tplinkWanMac);
+    const wanIp = ap.role === 'main_router' ? (ap.controller_ip ?? ap.ip ?? null) : null;
+    const apWanMac = wanIp ? (lanArpByIp.get(wanIp) ?? null) : null;
+    if (apWanMac) {
+      placedMacs.add(apWanMac);
     }
-    return { ap, apMac, apId };
+    return { ap, apMac, apWanMac, apId };
   });
 
   const apStatus = input.wifiData.stale ? 'stale' : 'up';
-  for (const { ap, apMac, apId } of resolvedAps) {
+  for (const { ap, apMac, apWanMac, apId } of resolvedAps) {
     pushNode(buildApTopologyNode(input, ap, apMac, apId, apStatus));
     const parentMac = normalizeMac(ap.parent_mac);
     const parentApId = parentMac && parentMac !== apMac ? apIdByMac.get(parentMac) : undefined;
@@ -1364,11 +1427,11 @@ export function appendWifiNodes(
     let apLink = resolveDevicePortLink(apMac, linkCtx);
     if (
       ap.role === 'main_router' &&
-      tplinkWanMac &&
-      tplinkWanMac !== apMac &&
+      apWanMac &&
+      apWanMac !== apMac &&
       (!apLink.label || apLink.source === linkCtx.defaultParentId)
     ) {
-      const wanLink = resolveDevicePortLink(tplinkWanMac, linkCtx);
+      const wanLink = resolveDevicePortLink(apWanMac, linkCtx);
       if (wanLink.source && wanLink.label) apLink = wanLink;
     }
     if (apLink.source) {
@@ -1382,7 +1445,7 @@ export function appendWifiNodes(
   }
 
   const firstApId = apIdByMac.values().next().value ?? nodes.find((n) => n.type === 'ap')?.id;
-  const natIsolatedApIds = collectNatIsolatedApIds(resolvedAps, apIdByMac, tplinkCtrlIp);
+  const natIsolatedApIds = collectNatIsolatedApIds(resolvedAps, apIdByMac, tplinkCtrlIps);
   const natIsolatedNodeIds = new Set<string>();
   input.wifiData.clients.forEach((cl, idx) => {
     const mac = normalizeMac(cl.mac);

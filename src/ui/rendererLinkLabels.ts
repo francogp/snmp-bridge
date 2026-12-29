@@ -138,7 +138,8 @@ function drawPortRatePill(
   offsetY: number,
   link: TopologyLink,
   stroke: string,
-  fontSize: number
+  fontSize: number,
+  tooltipText?: string
 ): void {
   const txt = [
     link.label ? formatSyntheticLinkLabel(shortPortLabel(link.label)) : '',
@@ -146,8 +147,12 @@ function drawPortRatePill(
   ]
     .filter(Boolean)
     .join(' · ');
-  if (txt)
-    drawPill(labelLayer, b.x, b.y - tgtH / DOUBLE - offsetY, txt, stroke, '#e4e4e7', fontSize);
+  if (txt) {
+    drawPill(labelLayer, b.x, b.y - tgtH / DOUBLE - offsetY, txt, stroke, '#e4e4e7', fontSize, {
+      ...(link.quality?.quality ? { quality: link.quality.quality } : {}),
+      ...(tooltipText ? { tooltipText } : {})
+    });
+  }
 }
 
 function resolveSwitchChildPill(
@@ -174,7 +179,8 @@ function drawWanRatePill(
   link: TopologyLink,
   srcNode: TopologyNode | undefined,
   tgtNode: TopologyNode | undefined,
-  stroke: string
+  stroke: string,
+  tooltipText?: string
 ): void {
   const hasRate =
     (link.rx_mbps !== null && link.rx_mbps !== undefined) ||
@@ -183,7 +189,10 @@ function drawWanRatePill(
   const srcW = srcNode ? nodeSize(srcNode).w : DEFAULT_NODE_W;
   const tgtW = tgtNode ? nodeSize(tgtNode).w : DEFAULT_NODE_W;
   const pos = computeWanLabelPosition(a, b, srcW, srcH, tgtW, a.lateralWan === true);
-  drawPill(labelLayer, pos.x, pos.y, [link.label ?? '', rate], stroke, '#e4e4e7', FONT_LG);
+  drawPill(labelLayer, pos.x, pos.y, [link.label ?? '', rate], stroke, '#e4e4e7', FONT_LG, {
+    ...(link.quality?.quality ? { quality: link.quality.quality } : {}),
+    ...(tooltipText ? { tooltipText } : {})
+  });
 }
 
 function isWifiClientTarget(
@@ -205,7 +214,8 @@ export function drawLinkLabel(
   srcNode: TopologyNode | undefined,
   tgtNode: TopologyNode | undefined,
   stroke: string,
-  isPublicLink: boolean
+  isPublicLink: boolean,
+  tooltipText?: string
 ): void {
   const srcType = srcNode?.type;
   const tgtType = tgtNode?.type;
@@ -226,11 +236,11 @@ export function drawLinkLabel(
     return;
   }
   if (srcType === 'wan') {
-    drawWanRatePill(labelLayer, a, b, srcH, link, srcNode, tgtNode, stroke);
+    drawWanRatePill(labelLayer, a, b, srcH, link, srcNode, tgtNode, stroke, tooltipText);
     return;
   }
   if (tgtType === 'switch' || tgtType === 'router') {
-    drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_MD, link, stroke, FONT_LG);
+    drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_MD, link, stroke, FONT_LG, tooltipText);
     return;
   }
   if (srcType === 'router' && (tgtType === 'ap' || tgtType === 'nvr') && link.label) {

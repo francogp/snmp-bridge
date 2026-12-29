@@ -1,0 +1,9 @@
+# Linux-only dev Docker override: uses host networking (matching compose.yaml)
+# so /proc/net/arp inside the container reads the real host LAN ARP table
+# without NAT, while keeping compose.dev.yaml bridge-compatible for Windows Docker Desktop.
+services:
+  snmp-bridge:
+    network_mode: host
+    ports: !reset []
+    environment:
+      BRIDGE_BIND_HOST: '127.0.0.1'

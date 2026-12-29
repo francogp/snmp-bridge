@@ -27,6 +27,7 @@ function makePayload(overrides: Partial<TelegramMePayload> = {}): TelegramMePayl
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 300
     },
     subscriptions: {},
@@ -174,7 +175,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     expect(
       firstRow.querySelector('button.sb-tg-row-pill[aria-label="CPU crítica — Solo alerta"]')
     ).not.toBeNull();
-    expect(firstRow.textContent).toContain('2/6');
+    expect(firstRow.textContent).toContain('3/7');
 
     // Select r1 only
     const r1Chk = firstRow.querySelector('input[type="checkbox"]') as HTMLInputElement;
@@ -266,6 +267,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
           notify_new_intruder: false,
           notify_ip_conflict: false,
           notify_topology_move: false,
+          notify_security_anomaly: false,
           cooldown_sec: 300
         }
       }),
@@ -353,7 +355,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     alertsBtn.click();
     expect(alertsBtn.closest('th')?.getAttribute('aria-sort')).toBe('descending');
     expect(nameBtn.closest('th')?.getAttribute('aria-sort')).toBe('none');
-    expect(rowNames()).toEqual(['Zeta Server', 'Beta AP', 'Alfa Router']);
+    expect(rowNames()).toEqual(['Zeta Server', 'Alfa Router', 'Beta AP']);
     alertsBtn.click();
     expect(alertsBtn.closest('th')?.getAttribute('aria-sort')).toBe('ascending');
     expect(rowNames()).toEqual(['Alfa Router', 'Beta AP', 'Zeta Server']);

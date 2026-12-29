@@ -25,6 +25,10 @@ export interface MetricThresholds {
   readonly fan: FanThresholds;
   readonly wifi_rssi: ThresholdPair;
   readonly printer_supply: ThresholdPair;
+  readonly optical_rx_dbm: ThresholdPair;
+  readonly sfp_temp_c: ThresholdPair;
+  readonly port_err_rate: ThresholdPair;
+  readonly port_flaps_1h: ThresholdPair;
 }
 
 export type MetricKey = keyof MetricThresholds;
@@ -89,7 +93,11 @@ export const DEFAULT_THRESHOLDS: ThresholdsConfig = {
     disk: { warn: 80, crit: 90 },
     fan: { low_warn: 800, high_warn: 6000, high_crit: 7200 },
     wifi_rssi: { warn: -80, crit: -85 },
-    printer_supply: { warn: 15, crit: 5 }
+    printer_supply: { warn: 15, crit: 5 },
+    optical_rx_dbm: { warn: -20, crit: -24 },
+    sfp_temp_c: { warn: 65, crit: 75 },
+    port_err_rate: { warn: 1, crit: 10 },
+    port_flaps_1h: { warn: 3, crit: 10 }
   },
   by_kind: {
     server: { temp: { warn: 78, crit: 90 } },
@@ -114,7 +122,11 @@ const METRIC_BOUNDS = {
   disk: { min: 0, max: 100 },
   fan: { min: 1, max: 30000 },
   wifi_rssi: { min: -120, max: 0 },
-  printer_supply: { min: 0, max: 100 }
+  printer_supply: { min: 0, max: 100 },
+  optical_rx_dbm: { min: -50, max: 10 },
+  sfp_temp_c: { min: -20, max: 120 },
+  port_err_rate: { min: 0, max: 10_000 },
+  port_flaps_1h: { min: 1, max: 1_000 }
 } as const;
 
 const ALL_METRICS: readonly MetricKey[] = [
@@ -125,7 +137,11 @@ const ALL_METRICS: readonly MetricKey[] = [
   'disk',
   'fan',
   'wifi_rssi',
-  'printer_supply'
+  'printer_supply',
+  'optical_rx_dbm',
+  'sfp_temp_c',
+  'port_err_rate',
+  'port_flaps_1h'
 ];
 
 const RUNTIME_KEYS: readonly RuntimeSettingKey[] = [
@@ -142,15 +158,23 @@ const SERVER_NO_WIFI: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'hdd_temp', 
 const CLIENT_WIFI_METRICS: readonly MetricKey[] = ['cpu', 'mem', 'temp', 'disk', 'wifi_rssi'];
 const IOT_WIFI_METRICS: readonly MetricKey[] = ['wifi_rssi'];
 
+const LINK_QUALITY_METRICS: readonly MetricKey[] = [
+  'optical_rx_dbm',
+  'sfp_temp_c',
+  'port_err_rate',
+  'port_flaps_1h'
+];
+
 export const METRIC_APPLICABILITY_BY_KIND: Readonly<Record<DeviceKind, readonly MetricKey[]>> = {
-  router: ['cpu', 'mem', 'temp', 'disk', 'fan'],
-  switch: ['cpu', 'mem', 'temp', 'fan'],
+  router: ['cpu', 'mem', 'temp', 'disk', 'fan', ...LINK_QUALITY_METRICS],
+  switch: ['cpu', 'mem', 'temp', 'fan', ...LINK_QUALITY_METRICS],
   server: SERVER_NO_WIFI,
   nas: SERVER_NO_WIFI,
   vm: ['cpu', 'mem', 'temp', 'disk'],
   pc: ['cpu', 'mem', 'temp', 'hdd_temp', 'disk', 'fan', 'wifi_rssi'],
   laptop: CLIENT_WIFI_METRICS,
   phone: IOT_WIFI_METRICS,
+  voip: ['cpu', 'mem', 'temp', 'disk'],
   tablet: IOT_WIFI_METRICS,
   tv: IOT_WIFI_METRICS,
   ac: IOT_WIFI_METRICS,
@@ -183,7 +207,11 @@ export function resolveThresholdsForKind(
     disk: ov.disk ?? config.global.disk,
     fan: ov.fan ?? config.global.fan,
     wifi_rssi: ov.wifi_rssi ?? config.global.wifi_rssi,
-    printer_supply: ov.printer_supply ?? config.global.printer_supply
+    printer_supply: ov.printer_supply ?? config.global.printer_supply,
+    optical_rx_dbm: ov.optical_rx_dbm ?? config.global.optical_rx_dbm,
+    sfp_temp_c: ov.sfp_temp_c ?? config.global.sfp_temp_c,
+    port_err_rate: ov.port_err_rate ?? config.global.port_err_rate,
+    port_flaps_1h: ov.port_flaps_1h ?? config.global.port_flaps_1h
   };
 }
 
@@ -298,6 +326,9 @@ function validateMetricValue<K extends MetricKey>(
   if (key === 'printer_supply') {
     return validateDescendingPair(raw, METRIC_BOUNDS.printer_supply, label) as MetricThresholds[K];
   }
+  if (key === 'optical_rx_dbm') {
+    return validateDescendingPair(raw, METRIC_BOUNDS.optical_rx_dbm, label) as MetricThresholds[K];
+  }
   return validatePair(raw, METRIC_BOUNDS[key], label) as MetricThresholds[K];
 }
 
@@ -360,6 +391,26 @@ export function validateThresholdsConfig(raw: unknown): ThresholdsConfig {
       raw.global.printer_supply,
       METRIC_BOUNDS.printer_supply,
       'thresholds.global.printer_supply'
+    ),
+    optical_rx_dbm: validateDescendingPair(
+      raw.global.optical_rx_dbm,
+      METRIC_BOUNDS.optical_rx_dbm,
+      'thresholds.global.optical_rx_dbm'
+    ),
+    sfp_temp_c: validatePair(
+      raw.global.sfp_temp_c,
+      METRIC_BOUNDS.sfp_temp_c,
+      'thresholds.global.sfp_temp_c'
+    ),
+    port_err_rate: validatePair(
+      raw.global.port_err_rate,
+      METRIC_BOUNDS.port_err_rate,
+      'thresholds.global.port_err_rate'
+    ),
+    port_flaps_1h: validatePair(
+      raw.global.port_flaps_1h,
+      METRIC_BOUNDS.port_flaps_1h,
+      'thresholds.global.port_flaps_1h'
     )
   };
   const byKind: Partial<Record<DeviceKind, Partial<MetricThresholds>>> = {};

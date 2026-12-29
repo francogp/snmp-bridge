@@ -140,6 +140,7 @@ interface MetricRowMeta {
   readonly hint: string;
   readonly helpSummary: string;
   readonly helpExample: string;
+  readonly step?: number;
 }
 
 const METRIC_ROWS: readonly MetricRowMeta[] = [
@@ -232,6 +233,55 @@ const METRIC_ROWS: readonly MetricRowMeta[] = [
     helpSummary:
       'Umbral descendente para tinta, tóner o tambor reportados por SNMP. Al bajar del valor configurado se marca la barra de la impresora en la tarjeta y en el panel de alertas.',
     helpExample: '15% alerta, 5% crítico (o agotado si el sensor es binario).'
+  },
+  {
+    key: 'optical_rx_dbm',
+    label: 'Potencia óptica RX',
+    unit: 'dBm',
+    icon: 'linkQuality',
+    iconColor: '#38bdf8',
+    step: 0.1,
+    hint: 'Alerta cuando RX < valor (-50 a 10 dBm; ej. -20 alerta, -24 crítico)',
+    helpSummary:
+      'Umbral descendente para módulos SFP/SFP+. Cuanto más negativo es el nivel óptico RX en dBm, peor es la señal recibida.',
+    helpExample: '-20 dBm alerta, -24 dBm crítico en fibra monomodo/multimodo.'
+  },
+  {
+    key: 'sfp_temp_c',
+    label: 'Temp. módulo SFP',
+    unit: '°C',
+    icon: 'temp',
+    critIcon: 'heat',
+    iconColor: '#f59e0b',
+    step: 1,
+    hint: 'Temperatura interna del transceptor SFP (-20 a 120 °C)',
+    helpSummary:
+      'Temperatura reportada por DDM del módulo óptico. Valores elevados indican ventilación insuficiente o fallo inminente del láser.',
+    helpExample: '65 °C alerta, 75 °C crítico.'
+  },
+  {
+    key: 'port_err_rate',
+    label: 'Errores de puerto',
+    unit: 'err/min',
+    icon: 'linkQuality',
+    iconColor: '#fb7185',
+    step: 0.1,
+    hint: 'Errores CRC/FCS de entrada o salida por minuto',
+    helpSummary:
+      'Tasa máxima de errores por minuto en interfaces de router o puertos de switch. Valores sostenidos indican cable dañado, falso contacto o ruido eléctrico.',
+    helpExample: '1 err/min alerta, 10 err/min crítico.'
+  },
+  {
+    key: 'port_flaps_1h',
+    label: 'Flaps de puerto (1h)',
+    unit: 'flaps',
+    icon: 'linkQuality',
+    iconColor: '#f97316',
+    step: 1,
+    hint: 'Caídas y recuperaciones consecutivas en la última hora',
+    helpSummary:
+      'Cantidad de transiciones de estado up/down registradas en una ventana móvil de 1 hora por puerto físico.',
+    helpExample: '3 flaps alerta, 10 flaps crítico.'
   }
 ];
 
@@ -332,12 +382,13 @@ function makeNumberInput(
   value: number,
   ariaLabel: string,
   name: string,
-  cls = 'sb-settings-input'
+  cls = 'sb-settings-input',
+  step?: number
 ): HTMLInputElement {
   const input = globalThis.document.createElement('input');
   input.type = 'number';
   input.name = name;
-  input.step = 'any';
+  input.step = step !== undefined ? String(step) : 'any';
   input.className = cls;
   input.value = String(value);
   input.setAttribute('aria-label', ariaLabel);
@@ -978,18 +1029,23 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     const warnIn = makeNumberInput(
       pair.warn,
       `${labelPrefix} ${meta.label} alerta`,
-      `${namePrefix}-${meta.key}-warn`
+      `${namePrefix}-${meta.key}-warn`,
+      'sb-settings-input',
+      meta.step
     );
     const critIn = makeNumberInput(
       pair.crit,
       `${labelPrefix} ${meta.label} crítico`,
-      `${namePrefix}-${meta.key}-crit`
+      `${namePrefix}-${meta.key}-crit`,
+      'sb-settings-input',
+      meta.step
     );
     warnIn.disabled = disabled;
     critIn.disabled = disabled;
-    const isDescending = meta.key === 'printer_supply' || meta.key === 'wifi_rssi';
+    const isDescending =
+      meta.key === 'printer_supply' || meta.key === 'wifi_rssi' || meta.key === 'optical_rx_dbm';
     const isPct = meta.unit === '%';
-    const isDbm = meta.unit === 'dBm';
+    const isDbm = meta.key === 'wifi_rssi' || meta.key === 'optical_rx_dbm';
     const emit = (): void => {
       const w = parseFinite(warnIn);
       const c = parseFinite(critIn);

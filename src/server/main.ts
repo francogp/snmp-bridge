@@ -31,6 +31,7 @@ import {
   WorkerHistoryExecutor
 } from './historyExecutor.ts';
 import { BridgeState, NodeMutationError, WolMutationError } from './poller.ts';
+import { handleSecurityAnomalyLogRoute } from './securityAnomalyLogRoutes.ts';
 import { SnmpClient } from './snmpClient.ts';
 import { handleTelegramRoute } from './telegramRoutes.ts';
 import { handleTopologyMoveLogRoute } from './topologyMoveLogRoutes.ts';
@@ -640,6 +641,36 @@ async function handleAuthRoute(
   return false;
 }
 
+async function dispatchAdminAndAccountRoutes(opts: {
+  readonly req: IncomingMessage;
+  readonly res: ServerResponse;
+  readonly url: URL;
+  readonly method: string;
+  readonly state: BridgeState;
+  readonly auth: AuthService;
+  readonly resolvedUser: { readonly username: string; readonly role: 'admin' | 'viewer' } | null;
+  readonly jsonRouteCtx: Parameters<typeof handleErrorLogRoute>[6];
+}): Promise<boolean> {
+  const { req, res, url, method, state, auth, resolvedUser, jsonRouteCtx } = opts;
+  if (await handleErrorLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
+    return true;
+  }
+  if (await handleTopologyMoveLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
+    return true;
+  }
+  if (
+    await handleSecurityAnomalyLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)
+  ) {
+    return true;
+  }
+  if (
+    await handleTelegramRoute(req, res, url.pathname, method, state, resolvedUser, jsonRouteCtx)
+  ) {
+    return true;
+  }
+  return handleUserRoute(req, res, url.pathname, method, state, auth, resolvedUser, jsonRouteCtx);
+}
+
 async function handleTopologyRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -689,16 +720,18 @@ async function handleTopologyRequest(
   const resolvedUser = resolved
     ? { username: resolved.session.username, role: resolved.session.role }
     : null;
-  if (await handleErrorLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
-    return;
-  }
-  if (await handleTopologyMoveLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
-    return;
-  }
-  if (await handleTelegramRoute(req, res, pathname, method, state, resolvedUser, jsonRouteCtx)) {
-    return;
-  }
-  if (await handleUserRoute(req, res, pathname, method, state, auth, resolvedUser, jsonRouteCtx)) {
+  if (
+    await dispatchAdminAndAccountRoutes({
+      req,
+      res,
+      url,
+      method,
+      state,
+      auth,
+      resolvedUser,
+      jsonRouteCtx
+    })
+  ) {
     return;
   }
   const isMutating = method === 'POST' || method === 'PUT' || method === 'DELETE';

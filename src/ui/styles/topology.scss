@@ -2459,3 +2459,21 @@
   font-size: var(--sb-font-size-xs);
   font-variant-numeric: tabular-nums;
 }
+
+.sb-lq-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--sb-r-sm);
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-xs);
+}
+
+.sb-lq-badge--warn {
+  background: var(--sb-amber-bg);
+  color: var(--sb-amber-text);
+}
+
+.sb-lq-badge--crit {
+  background: var(--sb-red-bg);
+  color: var(--sb-red-text);
+}

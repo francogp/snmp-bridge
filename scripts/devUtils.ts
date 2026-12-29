@@ -3,6 +3,23 @@
  */
 const DEFAULT_PORT = '8010';
 const MAX_PORT = 65_535;
+const DEFAULT_DEV_COMPOSE_FILE = 'compose.dev.yaml';
+export const LINUX_DEV_COMPOSE_OVERRIDE = 'compose.dev.linux.yaml';
+
+export function resolveComposeFiles(
+  composeFile: string,
+  platform: NodeJS.Platform = process.platform,
+  linuxOverrideExists = false
+): readonly string[] {
+  if (platform === 'linux' && composeFile === DEFAULT_DEV_COMPOSE_FILE && linuxOverrideExists) {
+    return [composeFile, LINUX_DEV_COMPOSE_OVERRIDE];
+  }
+  return [composeFile];
+}
+
+function buildComposeFileArgs(composeFiles: readonly string[]): readonly string[] {
+  return composeFiles.flatMap((file) => ['-f', file]);
+}
 
 export function parseEnvValue(content: string, key: string): string | undefined {
   const prefix = `${key}=`;
@@ -21,18 +38,22 @@ export function parseEnvValue(content: string, key: string): string | undefined 
   return undefined;
 }
 
-export function buildComposeDownArgs(composeFile: string): readonly string[] {
-  return ['compose', '-f', composeFile, 'down'];
+export function buildComposeDownArgs(composeFiles: readonly string[]): readonly string[] {
+  return ['compose', ...buildComposeFileArgs(composeFiles), 'down'];
 }
 
 export function resolveNpmCommand(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? 'npm.cmd' : 'npm';
 }
 
-export function buildComposeUpArgs(composeFile: string, rebuild = false): readonly string[] {
+export function buildComposeUpArgs(
+  composeFiles: readonly string[],
+  rebuild = false
+): readonly string[] {
+  const fileArgs = buildComposeFileArgs(composeFiles);
   return rebuild
-    ? ['compose', '-f', composeFile, 'up', '-d', '--build']
-    : ['compose', '-f', composeFile, 'up', '-d'];
+    ? ['compose', ...fileArgs, 'up', '-d', '--build']
+    : ['compose', ...fileArgs, 'up', '-d'];
 }
 
 export function resolveHealthUrl(port: string | undefined): URL {

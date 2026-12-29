@@ -14,7 +14,9 @@ import {
   type DhcpConflictEntry,
   type IpMacObservation
 } from '../shared/ipConflicts.ts';
+import { evaluatePortQuality } from '../shared/linkQuality.ts';
 import { normalizeMac } from '../shared/mac.ts';
+import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
 import {
   DEFAULT_THRESHOLDS,
   type RuntimeSettingsOverrides,
@@ -22,15 +24,20 @@ import {
   type SettingsUpdatePatch,
   type ThresholdsConfig,
   validateRuntimeSettingsOverrides,
-  validateThresholdsConfig
+  validateThresholdsConfig,
+  resolveThresholdsForKind
 } from '../shared/thresholds.ts';
 import {
   type AlertMode,
   type CollectorStatus,
   isRetainedState,
   isWifiBand,
+  type LinkDuplexMode,
+  type LinkMedium,
   type MeshAp,
   type MeshClient,
+  type OpticalDdmMetrics,
+  type PortQualityMetrics,
   type TopologyLink,
   type TopologyNode,
   type TopologyPayload,
@@ -60,6 +67,11 @@ import {
   initPollerTelegram,
   TELEGRAM_RESOLVED_TTL_SEC
 } from './pollerTelegram.ts';
+import {
+  createMacFlapTrackerState,
+  detectManagedIdentityMismatch,
+  detectSysnameDrift
+} from './securityAnomalyDetector.ts';
 import type { TelegramClient } from './telegramClient.ts';
 import { deleteTelegramNodeData, pruneTelegramDeliveryState } from './telegramDb.ts';
 import type { TelegramEvaluator } from './telegramEvaluator.ts';
@@ -107,6 +119,7 @@ import { filterRestoredTopology, seedWarmHostState } from './pollerSnapshotResto
 import {
   ageSec,
   collectAllSwitchPortLabels,
+  computeErrorRatePerMin,
   computeRate,
   expandIpv4CidrHosts,
   formatDevicePayload,
@@ -124,7 +137,8 @@ import { OuiResolver } from './portClassifier.ts';
 import { mergeQueueHierarchy, type SimpleQueueRestEntry } from './routerQueues.ts';
 import type { RouterWifiClient } from './routerWifi.ts';
 import type { SnmpClient } from './snmpClient.ts';
-import type { LldpNeighbor } from './snmpTypes.ts';
+import type { LldpNeighbor, SnmpSwitchPortMetric } from './snmpTypes.ts';
+import { fetchSwosOpticalMetrics } from './swosOpticalClient.ts';
 import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
 import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from './topologySnapshot.ts';
 import { DEFAULT_WOL_UDP_PORT, resolveWolBroadcastAddr, sendWakeOnLanUdp } from './wolClient.ts';
@@ -246,6 +260,12 @@ export class BridgeState {
     string,
     readonly [number, number | null, number | null, number | null]
   >();
+  private prevErrRates = new Map<
+    string,
+    readonly [number, number | null, number | null, number | null]
+  >();
+  private portFlapWindows = new Map<string, { lastStatus: 'up' | 'down'; flips: number[] }>();
+  private swosOpticalCache = new Map<string, { ts: number; entries: OpticalDdmMetrics[] }>();
 
   public switchLiveName: string | null = null;
   public hostSnmpStats = new Map<string, Record<string, unknown>>();
@@ -277,6 +297,8 @@ export class BridgeState {
   private discoveryInFlight = false;
   private discoveryDone = 0;
   private discoveryTotal = 0;
+  private pendingTelegramAnomalies: SecurityAnomalyEvent[] = [];
+  private readonly macFlapState = createMacFlapTrackerState();
   public topologyPayload: TopologyPayload = {
     nodes: [],
     links: []
@@ -366,7 +388,7 @@ export class BridgeState {
 
     if (this.s.snmpDiscoveryEnabled) {
       const discoveryTimer = setInterval(() => {
-        void this.discoverDevicesOnce();
+        void this.refreshDeviceIdentities().then(() => this.discoverDevicesOnce());
       }, this.s.snmpDiscoveryInterval * MS_PER_SECOND);
       discoveryTimer.unref();
       this.timers.push(discoveryTimer);
@@ -644,21 +666,58 @@ export class BridgeState {
     return out;
   }
 
+  private recordSecurityAnomaly(ev: SecurityAnomalyEvent): void {
+    this.db.insertSecurityAnomalyLog(ev, this.s.securityLogMaxRows);
+    if (ev.severity === 'crit') {
+      this.pendingTelegramAnomalies.push(ev);
+    }
+  }
+
+  private applyObservedSysname(
+    dev: ManagedDevice,
+    rawSysName: string | null | undefined,
+    nowTsMs: number
+  ): void {
+    const trimmed = (rawSysName ?? '').trim();
+    if (!trimmed) return;
+    const drift = detectSysnameDrift(dev, trimmed, nowTsMs);
+    if (drift) {
+      this.recordSecurityAnomaly(drift);
+    }
+    if (dev.name === dev.ip || drift) {
+      dev.name = trimmed;
+      if (dev.id === 'switch') this.switchLiveName = dev.name;
+    }
+  }
+
   public async refreshDeviceIdentities(): Promise<void> {
     const targets = [...this.devices.values()];
     if (!targets.length) return;
+    const nowTsMs = Temporal.Now.instant().epochMilliseconds;
     await runWithConcurrency(targets, this.s.snmpPollConcurrency, async (dev) => {
       const info = await this.snmp.probeDevice(dev.ip);
       if (!info) return;
-      if (info.sys_name.trim()) dev.name = info.sys_name.trim();
+      const mismatch = detectManagedIdentityMismatch(
+        dev,
+        {
+          engine_id: info.engine_id,
+          macs: info.bridge_mac && isEligiblePhysicalMac(info.bridge_mac) ? [info.bridge_mac] : []
+        },
+        nowTsMs
+      );
+      if (mismatch) {
+        this.recordSecurityAnomaly(mismatch);
+      } else {
+        if (info.engine_id) dev.engine_id = info.engine_id;
+        if (info.bridge_mac && isEligiblePhysicalMac(info.bridge_mac)) {
+          dev.macs.add(info.bridge_mac);
+        }
+      }
+      this.applyObservedSysname(dev, info.sys_name, nowTsMs);
       if (info.sys_descr.trim()) dev.sys_descr = info.sys_descr.trim();
       if (dev.id === 'switch') this.switchLiveName = dev.name;
       if (info.role === 'router' || (info.role === 'switch' && dev.role !== 'router')) {
         dev.role = info.role;
-      }
-      if (info.engine_id) dev.engine_id = info.engine_id;
-      if (info.bridge_mac && isEligiblePhysicalMac(info.bridge_mac)) {
-        dev.macs.add(info.bridge_mac);
       }
       dev.version = info.version;
     });
@@ -837,19 +896,112 @@ export class BridgeState {
     });
   }
 
+  private inferLinkMedium(
+    portName: string,
+    optical: OpticalDdmMetrics | null | undefined,
+    duplex: LinkDuplexMode
+  ): LinkMedium {
+    if (optical || /sfp|combo/i.test(portName)) return 'fiber';
+    if (duplex !== 'unknown' || /ether|port\d+/i.test(portName)) return 'copper';
+    return 'unknown';
+  }
+
+  private recordPortFlap(key: string, status: 'up' | 'down', nowTs: number): number {
+    const FLAP_WINDOW_SEC = 3600;
+    const cutoff = nowTs - FLAP_WINDOW_SEC;
+    let entry = this.portFlapWindows.get(key);
+    if (!entry) {
+      entry = { lastStatus: status, flips: [] };
+      this.portFlapWindows.set(key, entry);
+      return 0;
+    }
+    if (entry.lastStatus !== status) {
+      entry.flips.push(nowTs);
+      entry.lastStatus = status;
+    }
+    while (entry.flips.length > 0 && entry.flips[0]! < cutoff) {
+      entry.flips.shift();
+    }
+    return entry.flips.length;
+  }
+
+  private evaluateDevicePortQuality<
+    T extends {
+      readonly if_index: number;
+      readonly status: 'up' | 'down';
+      readonly speed_mbps: number;
+      readonly in_errors?: number | null;
+      readonly out_errors?: number | null;
+      readonly duplex?: LinkDuplexMode;
+      readonly optical?: OpticalDdmMetrics | null;
+    }
+  >(
+    dev: ManagedDevice,
+    items: readonly T[],
+    nameOf: (item: T) => string,
+    nowTs: number,
+    monoNow: number,
+    uptimeSec: number | null
+  ): Array<T & { quality: PortQualityMetrics }> {
+    const thresholds = resolveThresholdsForKind(
+      dev.role === 'router' ? 'router' : 'switch',
+      this.thresholdsConfig
+    );
+    return items.map((item) => {
+      const portName = nameOf(item);
+      const key = `${dev.id}:${portName}`;
+      const inErr = item.in_errors ?? null;
+      const outErr = item.out_errors ?? null;
+      const [inErrRate, outErrRate] = computeErrorRatePerMin(
+        this.prevErrRates.get(key) ?? null,
+        monoNow,
+        uptimeSec,
+        inErr,
+        outErr
+      );
+      this.prevErrRates.set(key, [monoNow, uptimeSec, inErr, outErr]);
+      const flaps = this.recordPortFlap(key, item.status, nowTs);
+      const duplex = item.duplex ?? 'unknown';
+      const medium = this.inferLinkMedium(portName, item.optical, duplex);
+      const quality = evaluatePortQuality(
+        {
+          status: item.status,
+          medium,
+          duplex,
+          speed_mbps: item.speed_mbps,
+          is_uplink: false,
+          in_err_per_min: inErrRate,
+          out_err_per_min: outErrRate,
+          flaps_1h: flaps,
+          ...(item.optical !== undefined ? { optical: item.optical } : {})
+        },
+        thresholds
+      );
+      return { ...item, quality };
+    });
+  }
+
   private async collectRouterDeviceMetrics(
     dev: ManagedDevice,
     nowTs: number,
     monoNow: number
   ): Promise<void> {
     const m = await this.snmp.collectRouterMetrics(dev.ip, dev.sys_descr);
-    const interfaces = this.mapWithComputedRates(
+    const ratedIfaces = this.mapWithComputedRates(
       m.interfaces,
       (it) => `${dev.id}:${it.name}`,
       monoNow,
       m.uptime_sec,
       (it) => it.in_octets,
       (it) => it.out_octets
+    );
+    const interfaces = this.evaluateDevicePortQuality(
+      dev,
+      ratedIfaces,
+      (it) => it.name,
+      nowTs,
+      monoNow,
+      m.uptime_sec
     );
     const rawQueues = this.mapWithComputedRates(
       m.queues ?? [],
@@ -864,6 +1016,7 @@ export class BridgeState {
     dev.metrics = { ...m, interfaces, queues };
     dev.last_ok_ts = nowTs;
     dev.miss_count = 0;
+    this.applyObservedSysname(dev, m.sys_name, nowTs * MS_PER_SECOND);
     if (dev.id === 'router') {
       this.db.writeRouterSample(nowTs, m.cpu_pct, m.mem_used_pct, m.uptime_sec, m.temp_c ?? null);
     }
@@ -885,10 +1038,51 @@ export class BridgeState {
             it.status,
             it.speed_mbps,
             it.rx_mbps ?? null,
-            it.tx_mbps ?? null
+            it.tx_mbps ?? null,
+            it.quality.in_err_per_min,
+            it.quality.out_err_per_min,
+            it.quality.optical?.rx_dbm ?? null,
+            it.quality.optical?.tx_dbm ?? null,
+            it.quality.optical?.temp_c ?? null
           ] as const
       )
     );
+  }
+
+  private async mergeSwosOpticalIfConfigured(
+    dev: ManagedDevice,
+    ports: SnmpSwitchPortMetric[],
+    nowTs: number
+  ): Promise<SnmpSwitchPortMetric[]> {
+    const user = this.s.swosHttpUser;
+    const pass = this.s.swosHttpPass;
+    if (!user || !pass || !/swos/i.test(dev.sys_descr)) return ports;
+    const cached = this.swosOpticalCache.get(dev.id);
+    let entries: OpticalDdmMetrics[];
+    if (cached && nowTs - cached.ts < this.s.snmpTopoInterval) {
+      entries = cached.entries;
+    } else {
+      entries = await fetchSwosOpticalMetrics(dev.ip, user, pass);
+      this.swosOpticalCache.set(dev.id, { ts: nowTs, entries });
+    }
+    if (!entries.length) return ports;
+    const sfpPorts = ports
+      .filter((p) => /sfp/i.test(p.port) || /sfp/i.test(p.display))
+      .sort((a, b) => a.if_index - b.if_index);
+    const byIfIndex = new Map<number, OpticalDdmMetrics>();
+    for (let i = 0; i < sfpPorts.length && i < entries.length; i++) {
+      const targetPort = sfpPorts[i]!;
+      if (targetPort.optical) continue;
+      const opt = entries[i];
+      if (opt && (opt.rx_dbm !== null || opt.tx_dbm !== null || opt.temp_c !== null)) {
+        byIfIndex.set(targetPort.if_index, opt);
+      }
+    }
+    if (!byIfIndex.size) return ports;
+    return ports.map((p) => {
+      const opt = byIfIndex.get(p.if_index);
+      return opt ? { ...p, optical: opt } : p;
+    });
   }
 
   private async collectSwitchDeviceMetrics(
@@ -897,17 +1091,27 @@ export class BridgeState {
     monoNow: number
   ): Promise<void> {
     const m = await this.snmp.collectSwitchMetrics(dev.ip, dev.version, dev.sys_descr);
-    const ports = this.mapWithComputedRates(
-      m.ports,
+    const mergedPorts = await this.mergeSwosOpticalIfConfigured(dev, m.ports, nowTs);
+    const ratedPorts = this.mapWithComputedRates(
+      mergedPorts,
       (p) => `${dev.id}:${p.port}`,
       monoNow,
       m.uptime_sec,
       (p) => p.in_octets,
       (p) => p.out_octets
     );
+    const ports = this.evaluateDevicePortQuality(
+      dev,
+      ratedPorts,
+      (p) => p.port,
+      nowTs,
+      monoNow,
+      m.uptime_sec
+    );
     dev.metrics = { ...m, ports };
     dev.last_ok_ts = nowTs;
     dev.miss_count = 0;
+    this.applyObservedSysname(dev, m.sys_name, nowTs * MS_PER_SECOND);
     if (dev.id === 'switch') this.switchLiveName = dev.name;
     if (m.temp_c !== null && m.temp_c !== undefined && m.temp_c > 0) {
       this.db.writeDeviceSample(nowTs, dev.id, null, null, m.uptime_sec, m.temp_c);
@@ -922,7 +1126,12 @@ export class BridgeState {
             p.status,
             p.speed_mbps,
             p.rx_mbps ?? null,
-            p.tx_mbps ?? null
+            p.tx_mbps ?? null,
+            p.quality.in_err_per_min,
+            p.quality.out_err_per_min,
+            p.quality.optical?.rx_dbm ?? null,
+            p.quality.optical?.tx_dbm ?? null,
+            p.quality.optical?.temp_c ?? null
           ] as const
       )
     );
@@ -1014,7 +1223,16 @@ export class BridgeState {
         arp: keepArp ? prevArp : topo.arp,
         fdb: keepFdb ? prevFdb : nextFdb
       };
-      for (const m of topo.router_macs) dev.macs.add(m);
+      const routerMismatch = detectManagedIdentityMismatch(
+        dev,
+        { macs: topo.router_macs },
+        Temporal.Now.instant().epochMilliseconds
+      );
+      if (routerMismatch) {
+        this.recordSecurityAnomaly(routerMismatch);
+      } else {
+        for (const m of topo.router_macs) dev.macs.add(m);
+      }
       return;
     }
     if (dev.role !== 'switch') return;
@@ -1023,7 +1241,18 @@ export class BridgeState {
     dev.topo = this.shouldKeepPreviousTopoList(dev.id, topo.fdb.length, prevFdb.length)
       ? { ...topo, fdb: prevFdb }
       : topo;
-    if (topo.bridge_mac) dev.macs.add(topo.bridge_mac);
+    if (topo.bridge_mac) {
+      const swMismatch = detectManagedIdentityMismatch(
+        dev,
+        { macs: [topo.bridge_mac] },
+        Temporal.Now.instant().epochMilliseconds
+      );
+      if (swMismatch) {
+        this.recordSecurityAnomaly(swMismatch);
+      } else {
+        dev.macs.add(topo.bridge_mac);
+      }
+    }
     if (!/swos/i.test(dev.sys_descr)) {
       this.lldpById.set(dev.id, await this.snmp.collectLldpNeighbors(dev.ip, dev.version));
     }
@@ -2078,7 +2307,11 @@ export class BridgeState {
       this.lastFreshLocalArpRows = [...localArpRowsParam];
       this.recordFreshArpHistory(localArpRowsParam, nowTs);
     }
-    const { payload, json, etag, portAnchorMutations } = buildTopologyPayload({
+    const pollFailingDevices =
+      reason === 'poll'
+        ? new Set([...this.devices.values()].filter((d) => d.miss_count > 0).map((d) => d.id))
+        : undefined;
+    const { payload, json, etag, portAnchorMutations, securityAnomalies } = buildTopologyPayload({
       settings: this.s,
       devices: this.devices,
       lldpById: this.lldpById,
@@ -2108,11 +2341,15 @@ export class BridgeState {
       localArpRows: localArpRowsParam ?? this.readStickyLocalArp(nowTs),
       freshLocalArpRows: localArpRowsParam ?? this.lastFreshLocalArpRows,
       initialDiscoveryDone: this.initialDiscoveryDone,
+      thresholdsConfig: this.thresholdsConfig,
       discovery: {
         active: this.discoveryInFlight,
         done: this.discoveryDone,
         total: this.discoveryTotal
-      }
+      },
+      ...(reason === 'poll'
+        ? { macFlapState: this.macFlapState, failingManagedDeviceIds: pollFailingDevices }
+        : {})
     });
     this.persistPortAnchorMutations(portAnchorMutations);
     const linkByTarget = new Map<string, TopologyLink>();
@@ -2136,32 +2373,7 @@ export class BridgeState {
     if (reconnectedIds.length > 0) this.db.clearOfflineNodes(reconnectedIds);
     this.syncOfflineTransitions(liveConnectedIds, presentIds, nowTs);
     if (reason === 'poll') {
-      const baselineReady =
-        this.firstPollAllDone &&
-        (!this.s.snmpDiscoveryEnabled || this.initialDiscoveryDone) &&
-        (!this.s.printerEnabled || this.firstPrinterPollSettled);
-      this.telegramEvaluator.evaluate(
-        payload.nodes,
-        payload.links,
-        this.nodeOverrides,
-        buildCollectorHealthSnapshot({
-          nowTs,
-          nodes: payload.nodes,
-          lastKnownNodes: this.lastKnownNodes,
-          nodeIdentities: this.nodeIdentities,
-          printerData: this.printerData,
-          printerBackoffUntil: this.printerBackoffUntil,
-          devices: this.devices,
-          wifiStale:
-            this.s.tplinkEnabled && (this.wifiData.stale || this.wifiData.last_ok_ts === null),
-          nvrStale: this.s.nvrEnabled && (this.nvrData === null || this.nvrLastErr !== null),
-          printerStale: this.s.printerEnabled && Boolean(this.buildPrinterCollectorStatus()?.stale)
-        }),
-        this.thresholdsConfig,
-        nowTs,
-        baselineReady,
-        this.offlineNodes
-      );
+      this.evaluatePollAlerts(payload, securityAnomalies, nowTs);
     }
     this.topologyPayload = payload;
     this.topologyEtag = etag;
@@ -2170,6 +2382,47 @@ export class BridgeState {
     this.topologyGzipEtag = '';
     this.scheduleTopologyGzip(json, etag);
     this.scheduleSnapshotSave();
+  }
+
+  private evaluatePollAlerts(
+    payload: TopologyPayload,
+    securityAnomalies: readonly SecurityAnomalyEvent[],
+    nowTs: number
+  ): void {
+    const critAnomalies: SecurityAnomalyEvent[] = this.pendingTelegramAnomalies.splice(0);
+    for (const ev of securityAnomalies) {
+      this.db.insertSecurityAnomalyLog(ev, this.s.securityLogMaxRows);
+      if (ev.severity === 'crit') {
+        critAnomalies.push(ev);
+      }
+    }
+    const baselineReady =
+      this.firstPollAllDone &&
+      (!this.s.snmpDiscoveryEnabled || this.initialDiscoveryDone) &&
+      (!this.s.printerEnabled || this.firstPrinterPollSettled);
+    const health = buildCollectorHealthSnapshot({
+      nowTs,
+      nodes: payload.nodes,
+      lastKnownNodes: this.lastKnownNodes,
+      nodeIdentities: this.nodeIdentities,
+      printerData: this.printerData,
+      printerBackoffUntil: this.printerBackoffUntil,
+      devices: this.devices,
+      wifiStale: this.s.tplinkEnabled && (this.wifiData.stale || this.wifiData.last_ok_ts === null),
+      nvrStale: this.s.nvrEnabled && (this.nvrData === null || this.nvrLastErr !== null),
+      printerStale: this.s.printerEnabled && Boolean(this.buildPrinterCollectorStatus()?.stale)
+    });
+    this.telegramEvaluator.evaluate(
+      payload.nodes,
+      payload.links,
+      this.nodeOverrides,
+      health,
+      this.thresholdsConfig,
+      nowTs,
+      baselineReady,
+      this.offlineNodes,
+      critAnomalies
+    );
   }
 
   private persistPortAnchorMutations(mutations: {

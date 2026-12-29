@@ -1,7 +1,7 @@
 /**
  * Shared type definitions for net-snmp table rows, metrics, and probed devices.
  */
-import type { HddDisk } from '../shared/types.ts';
+import type { HddDisk, LinkDuplexMode, OpticalDdmMetrics } from '../shared/types.ts';
 
 export type KvRow = readonly [string, string];
 
@@ -30,6 +30,10 @@ export interface SnmpInterfaceMetric {
   readonly speed_mbps: number;
   readonly in_octets: number | null;
   readonly out_octets: number | null;
+  readonly in_errors?: number | null;
+  readonly out_errors?: number | null;
+  readonly duplex?: LinkDuplexMode;
+  readonly optical?: OpticalDdmMetrics | null;
 }
 
 export interface SnmpQueueMetric {
@@ -51,6 +55,10 @@ export interface SnmpSwitchPortMetric {
   readonly speed_mbps: number;
   readonly in_octets: number | null;
   readonly out_octets: number | null;
+  readonly in_errors?: number | null;
+  readonly out_errors?: number | null;
+  readonly duplex?: LinkDuplexMode;
+  readonly optical?: OpticalDdmMetrics | null;
 }
 
 export interface SnmpSensorResult {

@@ -30,6 +30,7 @@ export interface DbUserTelegramSettings {
   readonly notify_new_intruder: boolean;
   readonly notify_ip_conflict: boolean;
   readonly notify_topology_move: boolean;
+  readonly notify_security_anomaly: boolean;
   readonly cooldown_sec: number | null;
   readonly updated_at: number;
 }
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS user_telegram_settings (
   notify_new_intruder INTEGER NOT NULL DEFAULT 0 CHECK (notify_new_intruder IN (0, 1)),
   notify_ip_conflict INTEGER NOT NULL DEFAULT 0 CHECK (notify_ip_conflict IN (0, 1)),
   notify_topology_move INTEGER NOT NULL DEFAULT 0 CHECK (notify_topology_move IN (0, 1)),
+  notify_security_anomaly INTEGER NOT NULL DEFAULT 0 CHECK (notify_security_anomaly IN (0, 1)),
   cooldown_sec INTEGER CHECK (cooldown_sec IS NULL OR (cooldown_sec >= 0 AND cooldown_sec <= 86400)),
   updated_at INTEGER NOT NULL
 );
@@ -98,7 +100,7 @@ DROP TABLE IF EXISTS user_node_telegram_alerts;
 DROP TABLE IF EXISTS user_telegram_settings;
 `;
 
-const SETTINGS_SELECT_COLS = `username_lower, enabled, chat_id, thread_id, notify_new_intruder, notify_ip_conflict, notify_topology_move, cooldown_sec, updated_at`;
+const SETTINGS_SELECT_COLS = `username_lower, enabled, chat_id, thread_id, notify_new_intruder, notify_ip_conflict, notify_topology_move, notify_security_anomaly, cooldown_sec, updated_at`;
 const DELIVERY_SELECT_COLS = `username_lower, node_id, alert_key, state, first_seen_ts, last_seen_ts, last_sent_ts`;
 
 function mapSettingsRow(row: Record<string, unknown>): DbUserTelegramSettings {
@@ -110,6 +112,7 @@ function mapSettingsRow(row: Record<string, unknown>): DbUserTelegramSettings {
     notify_new_intruder: Boolean(row.notify_new_intruder),
     notify_ip_conflict: Boolean(row.notify_ip_conflict),
     notify_topology_move: Boolean(row.notify_topology_move),
+    notify_security_anomaly: Boolean(row.notify_security_anomaly),
     cooldown_sec: typeof row.cooldown_sec === 'number' ? row.cooldown_sec : null,
     updated_at: Number(row.updated_at ?? 0)
   };
@@ -186,8 +189,8 @@ export function upsertUserTelegramSettings(db: Database, entry: DbUserTelegramSe
   db.prepare(
     `INSERT INTO user_telegram_settings (
        username_lower, enabled, chat_id, thread_id,
-       notify_new_intruder, notify_ip_conflict, notify_topology_move, cooldown_sec, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       notify_new_intruder, notify_ip_conflict, notify_topology_move, notify_security_anomaly, cooldown_sec, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(username_lower) DO UPDATE SET
        enabled = excluded.enabled,
        chat_id = excluded.chat_id,
@@ -195,6 +198,7 @@ export function upsertUserTelegramSettings(db: Database, entry: DbUserTelegramSe
        notify_new_intruder = excluded.notify_new_intruder,
        notify_ip_conflict = excluded.notify_ip_conflict,
        notify_topology_move = excluded.notify_topology_move,
+       notify_security_anomaly = excluded.notify_security_anomaly,
        cooldown_sec = excluded.cooldown_sec,
        updated_at = excluded.updated_at`
   ).run(
@@ -205,6 +209,7 @@ export function upsertUserTelegramSettings(db: Database, entry: DbUserTelegramSe
     entry.notify_new_intruder ? 1 : 0,
     entry.notify_ip_conflict ? 1 : 0,
     entry.notify_topology_move ? 1 : 0,
+    entry.notify_security_anomaly ? 1 : 0,
     entry.cooldown_sec,
     entry.updated_at
   );
@@ -581,7 +586,15 @@ export function pruneTelegramDeliveryState(db: Database, cutoffResolvedTs: numbe
             )
           )
           OR (
-            alert_key NOT IN ('global:new_intruder', 'global:ip_conflict', 'global:topology_move')
+            alert_key = 'global:security_anomaly'
+            AND NOT EXISTS (
+              SELECT 1 FROM user_telegram_settings s
+              WHERE s.username_lower = telegram_delivery_state.username_lower
+                AND s.enabled = 1 AND s.notify_security_anomaly = 1
+            )
+          )
+          OR (
+            alert_key NOT IN ('global:new_intruder', 'global:ip_conflict', 'global:topology_move', 'global:security_anomaly')
             AND EXISTS (
               SELECT 1 FROM user_node_telegram_alerts a
               WHERE a.username_lower = telegram_delivery_state.username_lower
@@ -591,7 +604,7 @@ export function pruneTelegramDeliveryState(db: Database, cutoffResolvedTs: numbe
             )
           )
           OR (
-            alert_key NOT IN ('global:new_intruder', 'global:ip_conflict', 'global:topology_move')
+            alert_key NOT IN ('global:new_intruder', 'global:ip_conflict', 'global:topology_move', 'global:security_anomaly')
             AND ${baseKeyExpr} NOT IN (${defaultOnPlaceholders})
             AND NOT EXISTS (
               SELECT 1 FROM user_node_telegram_alerts a

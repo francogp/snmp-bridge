@@ -30,6 +30,7 @@ export function createFixtureTelegramHandler(readJson: FixtureJsonReader) {
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 300
     },
     subscriptions: tgSubsByUser.get(username) ?? {}

@@ -27,7 +27,8 @@ export const ALERT_ICON_KEYS = [
   'intruder',
   'ipConflict',
   'printerSupply',
-  'printerFault'
+  'printerFault',
+  'linkQuality'
 ] as const;
 
 export type AlertIconKey = (typeof ALERT_ICON_KEYS)[number];
@@ -68,6 +69,15 @@ const AP_VENDORS = [
   'tenda',
   'cambium'
 ] as const;
+const VOIP_VENDORS = [
+  'grandstream',
+  'yealink',
+  'polycom',
+  'snom',
+  'fanvil',
+  'avaya',
+  'gigaset'
+] as const;
 
 const PRINTER_TEXT = ['imp-', 'print', 'laserjet', 'mfp'] as const;
 const VM_TEXT = ['vm-', 'esxi', 'proxmox', 'docker'] as const;
@@ -102,6 +112,7 @@ const PHONE_TEXT = [
   'motorola',
   'oneplus'
 ] as const;
+const VOIP_TEXT = ['voip', 'pbx', 'ucm', 'sip-', 'telefonia', 'telefonía', 'central-'] as const;
 
 function includesAny(haystack: string, needles: readonly string[]): boolean {
   return needles.some((token) => haystack.includes(token));
@@ -124,6 +135,7 @@ function matchKindFromText(text: string): DeviceKind | null {
   if (includesAny(text, NAS_TEXT)) return 'nas';
   if (includesAny(text, SERVER_TEXT)) return 'server';
   if (includesAny(text, LAPTOP_TEXT)) return 'laptop';
+  if (includesAny(text, VOIP_TEXT)) return 'voip';
   if (includesAny(text, PHONE_TEXT)) return 'phone';
   return null;
 }
@@ -138,6 +150,25 @@ const PROTOCOL_TYPE_KIND: Partial<Record<TopologyNode['type'], DeviceKind>> = {
   hub: 'hub'
 };
 
+const VENDOR_KIND_TABLE: readonly (readonly [readonly string[], DeviceKind])[] = [
+  [PRINTER_VENDORS, 'printer'],
+  [VM_VENDORS, 'vm'],
+  [NAS_VENDORS, 'nas'],
+  [SERVER_VENDORS, 'server'],
+  [UPS_VENDORS, 'ups'],
+  [IOT_VENDORS, 'iot'],
+  [AP_VENDORS, 'ap'],
+  [VOIP_VENDORS, 'voip']
+];
+
+function matchKindFromVendor(vendor: string): DeviceKind | null {
+  if (!vendor) return null;
+  for (const [tokens, kind] of VENDOR_KIND_TABLE) {
+    if (includesAny(vendor, tokens)) return kind;
+  }
+  return null;
+}
+
 export function resolveDeviceKind(node: TopologyNode): DeviceKind {
   if (node.icon_kind && isDeviceKind(node.icon_kind)) {
     return node.icon_kind;
@@ -146,16 +177,8 @@ export function resolveDeviceKind(node: TopologyNode): DeviceKind {
   if (byType) return byType;
   if ('printer' in node && node.printer) return 'printer';
 
-  const vendor = (node.vendor ?? '').toLowerCase();
-  if (vendor) {
-    if (includesAny(vendor, PRINTER_VENDORS)) return 'printer';
-    if (includesAny(vendor, VM_VENDORS)) return 'vm';
-    if (includesAny(vendor, NAS_VENDORS)) return 'nas';
-    if (includesAny(vendor, SERVER_VENDORS)) return 'server';
-    if (includesAny(vendor, UPS_VENDORS)) return 'ups';
-    if (includesAny(vendor, IOT_VENDORS)) return 'iot';
-    if (includesAny(vendor, AP_VENDORS)) return 'ap';
-  }
+  const byVendor = matchKindFromVendor((node.vendor ?? '').toLowerCase());
+  if (byVendor) return byVendor;
 
   const byName = matchKindFromText((node.name ?? '').toLowerCase());
   if (byName) return byName;

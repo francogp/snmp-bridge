@@ -48,12 +48,14 @@ describe('shared alert registry & Telegram DTO contracts', () => {
       'camera',
       'wifi',
       'printer_supply',
-      'printer_fault'
+      'printer_fault',
+      'link_quality'
     ]);
     expect(TELEGRAM_GLOBAL_EVENT_REGISTRY.map((d) => d.key)).toEqual([
       'new_intruder',
       'ip_conflict',
-      'topology_move'
+      'topology_move',
+      'security_anomaly'
     ]);
     expect(isTelegramNodeAlertKey('disconnect')).toBe(true);
     expect(isTelegramNodeAlertKey('printer_supply')).toBe(true);
@@ -63,6 +65,7 @@ describe('shared alert registry & Telegram DTO contracts', () => {
     expect(isTelegramGlobalEventKey('new_intruder')).toBe(true);
     expect(isTelegramGlobalEventKey('ip_conflict')).toBe(true);
     expect(isTelegramGlobalEventKey('topology_move')).toBe(true);
+    expect(isTelegramGlobalEventKey('security_anomaly')).toBe(true);
     expect(isTelegramGlobalEventKey('cpu')).toBe(false);
   });
 
@@ -256,6 +259,7 @@ describe('shared alert registry & Telegram DTO contracts', () => {
         notify_new_intruder: false,
         notify_ip_conflict: false,
         notify_topology_move: false,
+        notify_security_anomaly: false,
         cooldown_sec: 300
       },
       subscriptions: { n1: { disconnect: 'alert_and_recovery', cpu: 'alert' } }
@@ -271,5 +275,21 @@ describe('shared alert registry & Telegram DTO contracts', () => {
       isTelegramMePayload({ ...validPayload, subscriptions: { n1: { bogus: 'alert' } } })
     ).toBe(false);
     expect(isTelegramMePayload(null)).toBe(false);
+  });
+
+  it('registers link_quality strictly for router and switch nodes', () => {
+    const entry = TELEGRAM_NODE_ALERT_REGISTRY.find((e) => e.key === 'link_quality');
+    expect(entry).toBeDefined();
+    expect(entry?.minLevel).toBe('crit');
+    expect(entry?.defaultMode).toBe('alert_and_recovery');
+    expect(
+      entry?.appliesToNode({ id: 'r1', name: 'R1', type: 'router', status: 'up' }, 'router')
+    ).toBe(true);
+    expect(
+      entry?.appliesToNode({ id: 'sw1', name: 'SW1', type: 'switch', status: 'up' }, 'switch')
+    ).toBe(true);
+    expect(entry?.appliesToNode({ id: 'h1', name: 'PC1', type: 'host', status: 'up' }, 'pc')).toBe(
+      false
+    );
   });
 });

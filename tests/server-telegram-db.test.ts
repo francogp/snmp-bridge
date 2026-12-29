@@ -88,8 +88,8 @@ describe('Phase 2: config.resolveTelegramSettings & SQLite v8 telegramDb', () =>
 
     const reopened = new MetricsDB(dbPath, 7);
     reopened.open();
-    expect(SCHEMA_VERSION).toBe(13);
-    expect(reopened.getMeta('schema_version')).toBe('13');
+    expect(SCHEMA_VERSION).toBe(15);
+    expect(reopened.getMeta('schema_version')).toBe('15');
     const migrated = JSON.parse(reopened.getMeta('ui_thresholds_v1') ?? '{}') as {
       global: Record<string, unknown>;
       by_kind: Record<string, Record<string, unknown>>;
@@ -114,6 +114,7 @@ describe('Phase 2: config.resolveTelegramSettings & SQLite v8 telegramDb', () =>
       notify_new_intruder: true,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 120,
       updated_at: 100
     });

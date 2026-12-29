@@ -467,7 +467,7 @@ export function mountTopologyWidget(
     ) {
       return;
     }
-    renderNodeHistoryCharts(detailPanel, node, lastHistory);
+    renderNodeHistoryCharts(detailPanel, node, lastHistory, currentThresholdsConfig);
     lastDetailHistoryKey = { nodeId: node.id, historyRef: lastHistory };
   };
 
@@ -2081,7 +2081,14 @@ export function mountTopologyWidget(
       histSwitchSelect.value = matched.value;
       if (pendingHistDeviceId !== null) pendingHistDeviceId = null;
     }
-    renderHistoryCharts(charts, data, histFilter.value, histSwitchSelect.value, lastData?.nodes);
+    renderHistoryCharts(
+      charts,
+      data,
+      histFilter.value,
+      histSwitchSelect.value,
+      lastData?.nodes,
+      currentThresholdsConfig
+    );
     renderedHistoryRef = data;
   };
 
@@ -2169,7 +2176,8 @@ export function mountTopologyWidget(
           lastHistory,
           histFilter.value,
           histSwitchSelect.value,
-          lastData?.nodes
+          lastData?.nodes,
+          currentThresholdsConfig
         );
       }
     }, HIST_FILTER_DEBOUNCE_MS);
@@ -2182,7 +2190,8 @@ export function mountTopologyWidget(
         lastHistory,
         histFilter.value,
         histSwitchSelect.value,
-        lastData?.nodes
+        lastData?.nodes,
+        currentThresholdsConfig
       );
     }
   });

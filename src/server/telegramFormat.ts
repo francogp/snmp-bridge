@@ -18,13 +18,15 @@ const TELEGRAM_ALERT_EMOJI = {
   camera: '📹',
   wifi: '📶',
   printer_supply: '🖨️',
-  printer_fault: '⚠️'
+  printer_fault: '⚠️',
+  link_quality: '🔌'
 } as const satisfies Record<TelegramNodeAlertKey, string>;
 
 const TELEGRAM_GLOBAL_EVENT_EMOJI = {
   new_intruder: '🕵️',
   ip_conflict: '⚡',
-  topology_move: '🔀'
+  topology_move: '🔀',
+  security_anomaly: '🛡️'
 } as const satisfies Record<TelegramGlobalEventKey, string>;
 
 export function escapeTelegramHtml(text: string): string {
@@ -48,22 +50,21 @@ function resolveEventEmoji(event: TelegramNotificationEvent): string {
   return TELEGRAM_ALERT_EMOJI[event.iconKey as TelegramNodeAlertKey];
 }
 
+const TELEGRAM_BATCH_SEPARATOR = '\n──────────\n';
+
 export function formatTelegramEventHtml(event: TelegramNotificationEvent): string {
   const emoji = resolveEventEmoji(event);
   const titlePrefix =
     event.kind === 'recovery' ? 'Recuperado' : event.kind === 'online' ? 'En línea' : 'Alerta';
-  const lines: string[] = [
-    `${emoji} <b>${titlePrefix}: ${safeField(event.nodeName)}</b>`,
-    `Motivo: ${safeField(event.reason)}`
-  ];
+  const bodyLines: string[] = [`<b><i>Motivo:</i></b> ${safeField(event.reason)}`];
   if (event.location) {
-    lines.push(`Ubicación: ${safeField(event.location)}`);
+    bodyLines.push(`<b><i>Ubicación:</i></b> ${safeField(event.location)}`);
   }
   const metaParts: string[] = [];
-  if (event.ip) metaParts.push(`IP: <code>${safeField(event.ip)}</code>`);
-  if (event.mac) metaParts.push(`MAC: <code>${safeField(event.mac)}</code>`);
-  if (metaParts.length > 0) lines.push(metaParts.join(' · '));
-  return lines.join('\n');
+  if (event.ip) metaParts.push(`<b><i>IP:</i></b> <code>${safeField(event.ip)}</code>`);
+  if (event.mac) metaParts.push(`<b><i>MAC:</i></b> <code>${safeField(event.mac)}</code>`);
+  if (metaParts.length > 0) bodyLines.push(metaParts.join(' · '));
+  return `${emoji} <b>${titlePrefix}</b> · <u>${safeField(event.nodeName)}</u>\n<blockquote>${bodyLines.join('\n')}</blockquote>`;
 }
 
 export function formatTelegramBatchHtml(
@@ -71,12 +72,12 @@ export function formatTelegramBatchHtml(
   siteName: string
 ): string[] {
   if (!events.length) return [];
-  const header = `📡 <b>${safeField(siteName)}</b>\n\n`;
+  const header = `📡 <b><u>${safeField(siteName)}</u></b>\n\n`;
   const chunks: string[] = [];
   let current = header;
   for (const ev of events) {
     const block = formatTelegramEventHtml(ev);
-    const sep = current === header ? '' : '\n\n';
+    const sep = current === header ? '' : TELEGRAM_BATCH_SEPARATOR;
     if (current.length + sep.length + block.length > TELEGRAM_LIMITS.maxMessageChars) {
       if (current !== header) {
         chunks.push(current);
@@ -87,12 +88,13 @@ export function formatTelegramBatchHtml(
         continue;
       }
     }
-    current += (current === header ? '' : '\n\n') + block;
+    const nextSep = current === header ? '' : TELEGRAM_BATCH_SEPARATOR;
+    current += nextSep + block;
   }
   if (current !== header) chunks.push(current);
   return chunks;
 }
 
 export function formatTelegramTestHtml(siteName: string): string {
-  return `✅ <b>Prueba de Telegram — ${safeField(siteName)}</b>\n\nLa conexión con <code>snmp-bridge</code> está funcionando correctamente.`;
+  return `✅ <b>Prueba de Telegram</b> · <u>${safeField(siteName)}</u>\n<blockquote>La conexión con <code>snmp-bridge</code> está funcionando correctamente.</blockquote>`;
 }

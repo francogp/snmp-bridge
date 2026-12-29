@@ -2,6 +2,7 @@
  * SVG pill and signal-bar badge helpers for topology link labels.
  */
 import { signalQuality } from '../shared/signal.ts';
+import type { LinkQualityLevel } from '../shared/types.ts';
 import { svgEl } from './svgDom.ts';
 
 const PILL_MIN_W = 42;
@@ -35,6 +36,15 @@ export function formatRateCompact(
     : '';
 }
 
+export interface PillQualityOpts {
+  readonly quality?: LinkQualityLevel;
+  readonly tooltipText?: string;
+}
+
+const BADGE_RADIUS = 4;
+const BADGE_FONT_SIZE = 7;
+const BADGE_Y_OFFSET = 2.5;
+
 export function drawPill(
   parent: SVGGElement,
   x: number,
@@ -42,7 +52,8 @@ export function drawPill(
   textOrLines: string | readonly string[],
   borderColor = '#32323b',
   textColor = '#d4d4d8',
-  fontSize = DEFAULT_PILL_FONT
+  fontSize = DEFAULT_PILL_FONT,
+  opts?: PillQualityOpts
 ): void {
   const lines = (Array.isArray(textOrLines) ? textOrLines : [textOrLines]).filter(
     Boolean
@@ -52,7 +63,14 @@ export function drawPill(
   const approxW = Math.max(PILL_MIN_W, maxLen * (fontSize * PILL_CHAR_W) + PILL_PAD_X);
   const lineH = fontSize + PILL_LINE_PAD;
   const h = lines.length * lineH + PILL_HEIGHT_PAD;
-  parent.appendChild(
+  const q = opts?.quality;
+  const hasAlert = q === 'warn' || q === 'crit';
+  const target: SVGElement =
+    hasAlert || opts?.tooltipText
+      ? parent.appendChild(svgEl('g', opts?.tooltipText ? { title: opts.tooltipText } : {}))
+      : parent;
+
+  target.appendChild(
     svgEl('rect', {
       x: x - approxW / DOUBLE,
       y: y - h / DOUBLE,
@@ -67,7 +85,7 @@ export function drawPill(
   );
   const startY = y - ((lines.length - 1) * lineH) / DOUBLE + fontSize * PILL_TEXT_Y_FACTOR;
   lines.forEach((ln, i) => {
-    parent.appendChild(
+    target.appendChild(
       svgEl(
         'text',
         {
@@ -81,6 +99,39 @@ export function drawPill(
       )
     );
   });
+  if (hasAlert) {
+    const bx = x + approxW / DOUBLE;
+    const by = y - h / DOUBLE;
+    const badgeFill = q === 'crit' ? '#ef4444' : '#f59e0b';
+    const badgeGroup = svgEl('g', {
+      role: 'img',
+      'aria-label': q === 'crit' ? 'Calidad de enlace crítica' : 'Advertencia de calidad de enlace'
+    });
+    badgeGroup.appendChild(
+      svgEl('circle', {
+        cx: bx,
+        cy: by,
+        r: BADGE_RADIUS,
+        fill: badgeFill
+      })
+    );
+    badgeGroup.appendChild(
+      svgEl(
+        'text',
+        {
+          x: bx,
+          y: by + BADGE_Y_OFFSET,
+          fill: '#09090b',
+          'font-size': BADGE_FONT_SIZE,
+          'font-weight': '700',
+          'text-anchor': 'middle',
+          'aria-hidden': 'true'
+        },
+        q === 'crit' ? 'X' : '!'
+      )
+    );
+    target.appendChild(badgeGroup);
+  }
 }
 
 export function drawSignalPill(

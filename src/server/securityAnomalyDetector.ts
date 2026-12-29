@@ -1,0 +1,198 @@
+/**
+ * Pure zero-overhead detectors for SNMP sysName drift, managed device identity
+ * spoofing (bridge MAC / engine ID mismatch), and access-port MAC cloning/flapping.
+ */
+import { normalizeMac } from '../shared/mac.ts';
+import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
+import type { DbNodeIdentity } from './db.ts';
+import type { ManagedDevice } from './pollerUtils.ts';
+import { resolveEndpointNodeId } from './topologyAssembly.ts';
+import { MAX_STALE_MISSES, type ActiveAccessPort } from './topologyNodes.ts';
+
+const MAC_FLAP_WINDOW_MS = 300_000;
+const MAC_FLAP_THRESHOLD = 4;
+const SIMULTANEOUS_MIN_SWITCHES = 2;
+
+export interface MacPortSample {
+  readonly portKey: string;
+  readonly tsMs: number;
+}
+
+export interface MacFlapTrackerState {
+  readonly historyByMac: Map<string, MacPortSample[]>;
+}
+
+export interface MacSpoofCheckInput {
+  readonly nowTsMs: number;
+  readonly accessPorts: readonly ActiveAccessPort[];
+  readonly managedMacs: ReadonlySet<string>;
+  readonly apMacs: ReadonlySet<string>;
+  readonly wifiClientMacs: ReadonlySet<string>;
+  readonly failingManagedDeviceIds: ReadonlySet<string>;
+  readonly nodeIdentities: ReadonlyMap<string, DbNodeIdentity>;
+  readonly lanIpByMac: ReadonlyMap<string, string>;
+}
+
+interface PortSighting {
+  readonly swId: string;
+  readonly portKey: string;
+  readonly label: string;
+}
+
+export function createMacFlapTrackerState(): MacFlapTrackerState {
+  return { historyByMac: new Map() };
+}
+
+export function detectSysnameDrift(
+  dev: Pick<ManagedDevice, 'id' | 'ip' | 'name' | 'macs'>,
+  nextSysName: string | null | undefined,
+  nowTsMs: number
+): SecurityAnomalyEvent | null {
+  const trimmed = (nextSysName ?? '').trim();
+  if (!trimmed || dev.name === dev.ip || trimmed === dev.name) {
+    return null;
+  }
+  const primaryMac = dev.macs.values().next().value ?? null;
+  return {
+    kind: 'sysname_drift',
+    severity: 'warn',
+    node_id: dev.id,
+    node_name: dev.name,
+    ip: dev.ip,
+    mac: primaryMac,
+    detail: `sysName changed from "${dev.name}" to "${trimmed}"`,
+    ts: nowTsMs
+  };
+}
+
+export function detectManagedIdentityMismatch(
+  dev: Pick<ManagedDevice, 'id' | 'ip' | 'name' | 'macs' | 'engine_id'>,
+  observed: {
+    readonly macs?: readonly string[];
+    readonly engine_id?: string | null;
+  },
+  nowTsMs: number
+): SecurityAnomalyEvent | null {
+  const obsEngine = observed.engine_id?.trim() || null;
+  if (dev.engine_id && obsEngine && obsEngine !== dev.engine_id) {
+    return {
+      kind: 'managed_identity_mismatch',
+      severity: 'crit',
+      node_id: dev.id,
+      node_name: dev.name,
+      ip: dev.ip,
+      mac: dev.macs.values().next().value ?? null,
+      detail: `SNMP engineID mismatch on ${dev.ip}: expected ${dev.engine_id}, got ${obsEngine}`,
+      ts: nowTsMs
+    };
+  }
+  if (dev.macs.size > 0 && observed.macs?.length) {
+    for (const rawMac of observed.macs) {
+      const mac = normalizeMac(rawMac);
+      if (mac && !dev.macs.has(mac)) {
+        return {
+          kind: 'managed_identity_mismatch',
+          severity: 'crit',
+          node_id: dev.id,
+          node_name: dev.name,
+          ip: dev.ip,
+          mac,
+          detail: `Unexpected MAC ${mac} observed for managed device ${dev.name} (${dev.ip})`,
+          ts: nowTsMs
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function pruneExpiredMacHistory(state: MacFlapTrackerState, cutoffMs: number): void {
+  for (const [mac, samples] of state.historyByMac) {
+    const fresh = samples.filter((s) => s.tsMs >= cutoffMs);
+    if (fresh.length === 0) {
+      state.historyByMac.delete(mac);
+    } else if (fresh.length !== samples.length) {
+      state.historyByMac.set(mac, fresh);
+    }
+  }
+}
+
+function collectAccessPortSightings(input: MacSpoofCheckInput): Map<string, PortSighting[]> {
+  const sightingsByMac = new Map<string, PortSighting[]>();
+  for (const port of input.accessPorts) {
+    if (port.sw.miss_count >= MAX_STALE_MISSES) continue;
+    if (input.failingManagedDeviceIds.has(port.sw.id)) continue;
+    const portLabel = port.portInfo?.display || `if${String(port.ifIdx)}`;
+    const portKey = `${port.sw.id}:${String(port.ifIdx)}`;
+    for (const rawMac of port.macsOnPort) {
+      const mac = normalizeMac(rawMac);
+      if (!mac) continue;
+      if (input.managedMacs.has(mac) || input.apMacs.has(mac) || input.wifiClientMacs.has(mac)) {
+        continue;
+      }
+      const list = sightingsByMac.get(mac) ?? [];
+      list.push({ swId: port.sw.id, portKey, label: `${port.sw.name}:${portLabel}` });
+      sightingsByMac.set(mac, list);
+    }
+  }
+  return sightingsByMac;
+}
+
+function evaluateMacSightings(
+  state: MacFlapTrackerState,
+  mac: string,
+  sightings: readonly PortSighting[],
+  input: MacSpoofCheckInput
+): SecurityAnomalyEvent | null {
+  const distinctSwitches = new Set(sightings.map((s) => s.swId));
+  const nodeId = resolveEndpointNodeId(mac, input.nodeIdentities);
+  const ip = input.lanIpByMac.get(mac) ?? null;
+
+  if (distinctSwitches.size >= SIMULTANEOUS_MIN_SWITCHES) {
+    const portsDesc = sightings.map((s) => s.label).join(' & ');
+    return {
+      kind: 'mac_spoof_simultaneous',
+      severity: 'crit',
+      node_id: nodeId,
+      node_name: mac,
+      ip,
+      mac,
+      detail: `MAC ${mac} seen simultaneously on ${String(distinctSwitches.size)} access switches (${portsDesc})`,
+      ts: input.nowTsMs
+    };
+  }
+
+  const first = sightings[0];
+  if (!first) return null;
+  const prev = state.historyByMac.get(mac) ?? [];
+  const last = prev.at(-1);
+  if (!last || last.portKey !== first.portKey) {
+    prev.push({ portKey: first.portKey, tsMs: input.nowTsMs });
+    state.historyByMac.set(mac, prev);
+  }
+  if (prev.length - 1 < MAC_FLAP_THRESHOLD) return null;
+  return {
+    kind: 'mac_spoof_flapping',
+    severity: 'crit',
+    node_id: nodeId,
+    node_name: mac,
+    ip,
+    mac,
+    detail: `MAC ${mac} flapped ${String(prev.length - 1)} times in 5m (latest: ${first.label})`,
+    ts: input.nowTsMs
+  };
+}
+
+export function detectMacSpoofAnomalies(
+  state: MacFlapTrackerState,
+  input: MacSpoofCheckInput
+): SecurityAnomalyEvent[] {
+  pruneExpiredMacHistory(state, input.nowTsMs - MAC_FLAP_WINDOW_MS);
+  const sightingsByMac = collectAccessPortSightings(input);
+  const events: SecurityAnomalyEvent[] = [];
+  for (const [mac, sightings] of sightingsByMac) {
+    const ev = evaluateMacSightings(state, mac, sightings, input);
+    if (ev) events.push(ev);
+  }
+  return events;
+}

@@ -4,13 +4,17 @@
 import { createHash } from 'node:crypto';
 
 import { buildIpMacPairs } from '../shared/deviceIdentity.ts';
+import { normalizeTopologyPortKey } from '../shared/format.ts';
 import { resolveNearestRouterIntruders } from '../shared/intruder.ts';
 import {
   type DhcpConflictEntry,
   type IpMacObservation,
   detectIpConflicts
 } from '../shared/ipConflicts.ts';
+import { mergeLinkQuality, recalcUplinkEndpointQuality } from '../shared/linkQuality.ts';
 import { normalizeMac } from '../shared/mac.ts';
+import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
+import { DEFAULT_THRESHOLDS, type ThresholdsConfig } from '../shared/thresholds.ts';
 import {
   type CollectorStatus,
   type DiscoveryProgress,
@@ -18,6 +22,7 @@ import {
   isRetainedState,
   type MeshAp,
   type MeshClient,
+  type PortQualityMetrics,
   type TopologyLink,
   type TopologyNode,
   type TopologyPayload
@@ -37,6 +42,7 @@ import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import type { OuiResolver } from './portClassifier.ts';
 import type { RouterWifiClient } from './routerWifi.ts';
+import { detectMacSpoofAnomalies, type MacFlapTrackerState } from './securityAnomalyDetector.ts';
 import type { LldpNeighbor } from './snmpTypes.ts';
 import {
   collectLanArp,
@@ -53,6 +59,7 @@ import {
   appendWifiNodes,
   extractHostFromSetting,
   type HostBuildCtx,
+  iterActiveAccessPorts,
   MAX_STALE_MISSES,
   type PortLinkCtx
 } from './topologyNodes.ts';
@@ -100,11 +107,14 @@ export interface TopologyBuildInput {
   readonly offlineNodes?: ReadonlyMap<string, DbOfflineNode>;
   readonly lastOnlineTs?: ReadonlyMap<string, number>;
   readonly offlineRetentionHours?: number;
+  readonly thresholdsConfig?: ThresholdsConfig;
   readonly nowTs?: number;
   readonly localArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
   readonly freshLocalArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
   readonly initialDiscoveryDone?: boolean;
   readonly discovery?: DiscoveryProgress;
+  readonly macFlapState?: MacFlapTrackerState;
+  readonly failingManagedDeviceIds?: ReadonlySet<string>;
 }
 
 function collectManualLinkedMacsByNodeId(
@@ -271,6 +281,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   json: Buffer;
   etag: string;
   portAnchorMutations: PortAnchorMutations;
+  securityAnomalies: SecurityAnomalyEvent[];
 } {
   const routers = [...input.devices.values()].filter((d) => d.role === 'router');
   const switches = [...input.devices.values()].filter((d) => d.role === 'switch');
@@ -330,7 +341,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     placedMacs,
     input.nodeIdentities
   );
-  appendRouterNodes(routers, parentMap, ctx, pushNode, links);
+  appendRouterNodes(routers, parentMap, ctx, pushNode, links, managedMacs, managedNameToId, apMacs);
   const natIsolatedNodeIds = appendWifiNodes(
     input,
     ctx,
@@ -458,17 +469,66 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     (s) => s.last_ok_ts !== null && s.miss_count < MAX_STALE_MISSES
   ).length;
 
+  const generatedAt =
+    input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+  const securityAnomalies: SecurityAnomalyEvent[] = [];
+  if (input.macFlapState) {
+    const wifiClientMacs = new Set<string>();
+    const lanIpByMac = new Map<string, string>();
+    const apParentIds = new Set(
+      enrichedWithPrinters.links.filter((l) => l.source.startsWith('ap:')).map((l) => l.target)
+    );
+    for (const node of finalNodes) {
+      const mac = normalizeMac(node.mac);
+      if (!mac) continue;
+      if (node.ip && !lanIpByMac.has(mac)) lanIpByMac.set(mac, node.ip);
+      if (('band' in node && node.band !== undefined) || apParentIds.has(node.id)) {
+        wifiClientMacs.add(mac);
+      }
+    }
+    const apMacs = new Set<string>(
+      finalNodes
+        .filter((n) => n.type === 'ap')
+        .map((n) => normalizeMac(n.mac))
+        .filter((m): m is string => m !== null)
+    );
+    securityAnomalies.push(
+      ...detectMacSpoofAnomalies(input.macFlapState, {
+        nowTsMs: generatedAt * MS_PER_SECOND,
+        accessPorts: iterActiveAccessPorts(
+          switches,
+          depthMap,
+          managedMacs,
+          managedNameToId,
+          routers,
+          apMacs
+        ),
+        managedMacs,
+        apMacs,
+        wifiClientMacs,
+        failingManagedDeviceIds: input.failingManagedDeviceIds ?? new Set(),
+        nodeIdentities: input.nodeIdentities ?? new Map(),
+        lanIpByMac
+      })
+    );
+  }
+
+  const { nodes: updatedNodes, links: enrichedLinks } = enrichManagedLinkQuality(
+    finalNodes,
+    enrichedWithPrinters.links,
+    input.thresholdsConfig ?? DEFAULT_THRESHOLDS
+  );
+
   const payload: TopologyPayload = {
-    nodes: finalNodes,
-    links: enrichedWithPrinters.links,
+    nodes: updatedNodes,
+    links: enrichedLinks,
     collectors: {
       router: { online: rOnline > 0, online_count: rOnline, total_count: routers.length },
       switch: { online: sOnline > 0, online_count: sOnline, total_count: switches.length },
       ...(input.printerCollectorStatus ? { printer: input.printerCollectorStatus } : {}),
       ...(input.discovery ? { discovery: input.discovery } : {})
     },
-    generated_at:
-      input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
+    generated_at: generatedAt
   };
   const serialized = JSON.stringify(payload);
   const etag = `"${createHash('sha256').update(serialized).digest('hex').slice(0, ETAG_HEX_LEN)}"`;
@@ -476,9 +536,88 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     payload,
     json: Buffer.from(serialized, 'utf8'),
     etag,
+    securityAnomalies,
     portAnchorMutations: {
       upserts: [...anchorUpserts.values()],
       deletes: [...anchorDeletes]
     }
+  };
+}
+
+function updateNodeEndpointForLink(
+  node: TopologyNode,
+  labelKey: string,
+  preferFirstUplink: boolean,
+  thresholdsConfig: ThresholdsConfig
+): { node: TopologyNode; quality: PortQualityMetrics | undefined } {
+  if (node.type === 'switch') {
+    const ports = node.details?.ports;
+    if (!ports?.length) return { node, quality: undefined };
+    const idx = labelKey
+      ? ports.findIndex(
+          (p) =>
+            normalizeTopologyPortKey(p.display ?? p.port) === labelKey ||
+            normalizeTopologyPortKey(p.port) === labelKey
+        )
+      : preferFirstUplink
+        ? ports.findIndex((p) => p.is_uplink)
+        : -1;
+    if (idx < 0) return { node, quality: undefined };
+    const updated = recalcUplinkEndpointQuality(ports[idx]!, 'switch', thresholdsConfig);
+    const nextPorts = ports.map((p, i) => (i === idx ? updated : p));
+    return {
+      node: { ...node, details: { ...node.details, ports: nextPorts } },
+      quality: updated.quality
+    };
+  }
+  if (node.type === 'router') {
+    const ifaces = node.details?.interfaces;
+    if (!ifaces?.length) return { node, quality: undefined };
+    const idx = labelKey
+      ? ifaces.findIndex((it) => normalizeTopologyPortKey(it.name) === labelKey)
+      : preferFirstUplink
+        ? ifaces.findIndex((it) => it.is_uplink)
+        : -1;
+    if (idx < 0) return { node, quality: undefined };
+    const updated = recalcUplinkEndpointQuality(ifaces[idx]!, 'router', thresholdsConfig);
+    const nextIfaces = ifaces.map((it, i) => (i === idx ? updated : it));
+    return {
+      node: { ...node, details: { ...node.details, interfaces: nextIfaces } },
+      quality: updated.quality
+    };
+  }
+  return { node, quality: undefined };
+}
+
+function enrichManagedLinkQuality(
+  nodes: readonly TopologyNode[],
+  links: readonly TopologyLink[],
+  thresholdsConfig: ThresholdsConfig
+): { nodes: TopologyNode[]; links: TopologyLink[] } {
+  const byId = new Map<string, TopologyNode>(nodes.map((n) => [n.id, n]));
+  const updatedLinks = links.map((link) => {
+    const src = byId.get(link.source);
+    const tgt = byId.get(link.target);
+    if (!src || !tgt) return link;
+    if (
+      (src.type !== 'router' && src.type !== 'switch') ||
+      (tgt.type !== 'router' && tgt.type !== 'switch')
+    ) {
+      return link;
+    }
+    const labelKey = link.label ? normalizeTopologyPortKey(link.label) : '';
+    const srcRes = updateNodeEndpointForLink(src, labelKey, false, thresholdsConfig);
+    byId.set(src.id, srcRes.node);
+    const tgtRes = updateNodeEndpointForLink(tgt, '', true, thresholdsConfig);
+    byId.set(tgt.id, tgtRes.node);
+    const quality =
+      srcRes.quality && tgtRes.quality
+        ? mergeLinkQuality(srcRes.quality, tgtRes.quality)
+        : (srcRes.quality ?? tgtRes.quality);
+    return quality ? { ...link, quality } : link;
+  });
+  return {
+    nodes: nodes.map((n) => byId.get(n.id) ?? n),
+    links: updatedLinks
   };
 }

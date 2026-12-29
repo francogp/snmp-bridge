@@ -25,7 +25,8 @@ export interface AlertCategoryDescriptor {
     | 'camera'
     | 'wifi'
     | 'printer_supply'
-    | 'printer_fault';
+    | 'printer_fault'
+    | 'link_quality';
   readonly icon: AlertIconKey;
   readonly label: string;
   readonly telegramLabel: string;
@@ -183,6 +184,16 @@ export const ALERT_CATEGORY_REGISTRY = [
     defaultMode: 'alert',
     appliesToNode: (node, kind) =>
       kind === 'printer' || ('printer' in node && Boolean(node.printer))
+  },
+  {
+    id: 'link_quality',
+    icon: 'linkQuality',
+    label: 'Calidad de enlace',
+    telegramLabel: 'Calidad de enlace física',
+    telegramScope: 'node',
+    telegramMinLevel: 'crit',
+    defaultMode: 'alert_and_recovery',
+    appliesToNode: (_node, kind) => kind === 'router' || kind === 'switch'
   }
 ] as const satisfies readonly AlertCategoryDescriptor[];
 
@@ -345,6 +356,13 @@ export const TELEGRAM_GLOBAL_EVENT_REGISTRY = [
     description:
       'Avisa cuando un equipo cableado cambia de puerto en un switch o router. Ignora cambios automáticos de AP Wi-Fi.',
     icon: 'pin' as AlertIconKey
+  },
+  {
+    key: 'security_anomaly',
+    label: 'Anomalía de seguridad',
+    description:
+      'Avisa ante suplantación de identidad en equipos gestionados (MAC / engineID) o MAC spoofing en puertos de acceso.',
+    icon: 'shield' as AlertIconKey
   }
 ] as const;
 

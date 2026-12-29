@@ -64,6 +64,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 300,
       updated_at: 100
     });
@@ -175,6 +176,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 0,
       updated_at: 100
     });
@@ -237,6 +239,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: true,
+      notify_security_anomaly: false,
       cooldown_sec: 0,
       updated_at: 100
     });
@@ -287,6 +290,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 0,
       updated_at: 100
     });
@@ -394,6 +398,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 60,
       updated_at: 100
     });
@@ -405,6 +410,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 60,
       updated_at: 100
     });
@@ -469,6 +475,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 300,
       updated_at: 100
     });
@@ -535,6 +542,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 0,
       updated_at: 100
     });
@@ -594,6 +602,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: true,
+      notify_security_anomaly: false,
       cooldown_sec: 0,
       updated_at: 100
     });
@@ -681,6 +690,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: true,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 0,
       updated_at: 100
     });
@@ -738,6 +748,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: 0,
       updated_at: 100
     });
@@ -847,6 +858,7 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: true,
+      notify_security_anomaly: false,
       cooldown_sec: cooldownSec,
       updated_at: 100
     });
@@ -1208,5 +1220,171 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
     const batchRows = logged.filter((r) => r.outcome === 'batch');
     expect(batchRows).toHaveLength(4);
     expect(batchRows[0]?.ts).toBe(1190 * 1_000);
+  });
+
+  it('evaluates global:security_anomaly immediately with holdDownSec > 0, skips isBaseline, and respects cooldown', () => {
+    const db = makeDb();
+    const conn = db.getConnection();
+    upsertUserTelegramSettings(conn, {
+      username_lower: 'admin',
+      enabled: true,
+      chat_id: '12345',
+      thread_id: null,
+      notify_new_intruder: false,
+      notify_ip_conflict: false,
+      notify_topology_move: false,
+      notify_security_anomaly: true,
+      cooldown_sec: 300,
+      updated_at: 100
+    });
+    const dispatched: TelegramNotificationEvent[] = [];
+    const evaluator = new TelegramEvaluator({
+      db,
+      holdDownSec: 60,
+      defaultCooldownSec: 300,
+      resolveActiveAccounts: () => new Map([['admin', { role: 'admin', assignedChatId: null }]]),
+      enqueue: (ev) => dispatched.push(ev),
+      cancelUnsentAlert: () => true
+    });
+    evaluator.hydrateFromDb();
+
+    const sw: TopologyNode = {
+      id: 'switch:192.168.88.2',
+      name: 'DES-IT-001192',
+      type: 'switch',
+      status: 'up',
+      ip: '192.168.88.2',
+      mac: '78:9A:18:2C:8D:6A'
+    };
+    const critAnomaly = {
+      kind: 'managed_identity_mismatch' as const,
+      severity: 'crit' as const,
+      node_id: sw.id,
+      node_name: sw.name,
+      ip: '192.168.88.2',
+      mac: 'AA:BB:CC:DD:EE:FF',
+      detail: 'Unexpected MAC AA:BB:CC:DD:EE:FF observed for managed device DES-IT-001192',
+      ts: 1_000_000
+    };
+
+    // Baseline poll is suppressed
+    evaluator.evaluate([sw], [], new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1000, true, undefined, [
+      critAnomaly
+    ]);
+    expect(dispatched).toHaveLength(0);
+
+    // Non-baseline: emits immediately even with holdDownSec = 60
+    evaluator.evaluate([sw], [], new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1010, true, undefined, [
+      critAnomaly
+    ]);
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({
+      alertKey: 'global:security_anomaly',
+      iconKey: 'security_anomaly',
+      kind: 'alert',
+      reason: critAnomaly.detail
+    });
+
+    // Within cooldown (1010 + 100 < 1010 + 300) -> suppressed
+    evaluator.evaluate([sw], [], new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1110, true, undefined, [
+      critAnomaly
+    ]);
+    expect(dispatched).toHaveLength(1);
+
+    // After cooldown expires -> re-alerts
+    evaluator.evaluate([sw], [], new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1311, true, undefined, [
+      critAnomaly
+    ]);
+    expect(dispatched).toHaveLength(2);
+  });
+
+  it('emits link_quality alert with port location extracted from alertKey and recovers cleanly', () => {
+    const db = makeDb();
+    const conn = db.getConnection();
+    upsertUserTelegramSettings(conn, {
+      username_lower: 'admin',
+      enabled: true,
+      chat_id: '12345',
+      thread_id: null,
+      notify_new_intruder: false,
+      notify_ip_conflict: false,
+      notify_topology_move: false,
+      notify_security_anomaly: false,
+      cooldown_sec: 300,
+      updated_at: 100
+    });
+    replaceUserNodeTelegramAlerts(
+      conn,
+      'admin',
+      'switch:192.168.1.161',
+      {
+        link_quality: 'alert_and_recovery'
+      },
+      100
+    );
+    const dispatched: TelegramNotificationEvent[] = [];
+    const evaluator = new TelegramEvaluator({
+      db,
+      holdDownSec: 10,
+      defaultCooldownSec: 300,
+      resolveActiveAccounts: () => new Map([['admin', { role: 'admin', assignedChatId: null }]]),
+      enqueue: (ev) => dispatched.push(ev),
+      cancelUnsentAlert: () => true
+    });
+    evaluator.hydrateFromDb();
+
+    const makeSwitch = (rxDbm: number): TopologyNode => ({
+      id: 'switch:192.168.1.161',
+      name: 'SW-CORE',
+      type: 'switch',
+      status: 'up',
+      details: {
+        ports: [
+          {
+            port: 'sfp-sfpplus1',
+            display: 'SFP+ 1',
+            status: 'up',
+            speed_mbps: 10000,
+            is_uplink: true,
+            quality: {
+              medium: 'fiber',
+              duplex: 'full',
+              in_err_per_min: 0,
+              out_err_per_min: 0,
+              optical: { rx_dbm: rxDbm, tx_dbm: -5, temp_c: 40 },
+              quality: rxDbm < -24 ? 'crit' : 'ok',
+              quality_reasons: rxDbm < -24 ? ['optical_rx_crit'] : []
+            }
+          }
+        ]
+      }
+    });
+
+    evaluator.evaluate([makeSwitch(-8)], [], new Map(), HEALTH_OK, DEFAULT_THRESHOLDS, 1000, true);
+    evaluator.evaluate(
+      [makeSwitch(-25.4)],
+      [],
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1005,
+      true
+    );
+    evaluator.evaluate(
+      [makeSwitch(-25.4)],
+      [],
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1020,
+      true
+    );
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({
+      alertKey: 'link_quality:SFP+ 1',
+      iconKey: 'link_quality',
+      kind: 'alert',
+      location: 'SFP+ 1'
+    });
   });
 });

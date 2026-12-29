@@ -10,7 +10,7 @@ Lightweight Node.js 26 / TypeScript bridge (migrated from the legacy FastAPI ref
 - **Disabled ARP badge & aligned `IP · MAC` footer rows**: active local blocks (`disabled=true && invalid=false`) in RouterOS `/ip/arp` render a `fa-ban` badge (`ARP deshabilitado en router (sin internet)`); out-of-subnet entries (`invalid=true`) still contribute their comment without triggering a false `fa-ban`. Card footers show left-aligned IPs and right-aligned full MAC addresses while preserving the left Font Awesome device-icon stripe.
 - **Alternative SNMP ports**: `SNMP_DEFAULT_PORT` and per-host `SNMP_PORT_OVERRIDES` (e.g. `192.168.1.253:1161` when `161/udp` is occupied by OpenCanary).
 - **Windows hosts** (optional, auto-discovered): `windows_exporter v0.32.2` (`:9182`) with `dmi` (`windows_dmi_info`) and `performancecounter` (`Thermal Zone Information`).
-- **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, native modular TypeScript port of [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U) / [PyPI](https://pypi.org/project/tplinkrouterc6u/) supporting `TplinkRouterSG`, `AX`, and `classic` dialects), and **multi-router RouterOS v7 REST API** (optional, comma-separated `ROUTER_REST_URL` with shared defaults + optional per-router `ROUTER_REST_CREDENTIALS` JSON overrides for DHCP leases, ARP comments, and per-router Simple Queue hierarchy).
+- **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, comma-separated `TPLINK_HOST` multi-controller URLs sharing `TPLINK_PASSWORD`, native modular TypeScript port of [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U) / [PyPI](https://pypi.org/project/tplinkrouterc6u/) supporting `TplinkRouterSG`, `AX`, and `classic` dialects), and **multi-router RouterOS v7 REST API** (optional, comma-separated `ROUTER_REST_URL` with shared defaults + optional per-router `ROUTER_REST_CREDENTIALS` JSON overrides for DHCP leases, ARP comments, and per-router Simple Queue hierarchy).
 
 Stores raw history for `min(RETENTION_DAYS, 7)` days and hourly rollups (plus full `RETENTION_DAYS` raw `printer_samples`) up to `RETENTION_DAYS` (`<= 365`) in local SQLite (`WAL`, `SCHEMA_VERSION = 10`), offloads history serialization/gzip/ETag and IEEE OUI parsing to `worker_threads`, protects the web UI with sliding 7-day `HttpOnly` session auth (immutable super-admin in `.env` + managed SQLite `admin`/`viewer` accounts in `Settings -> Users`, Option B split-screen NOC login), supports per-user opt-in **Telegram** alert notifications (`TELEGRAM_*` in `.env`, dynamic alert registry, per-user `viewer` Chat ID whitelist, default OFF), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + multi-range (`24h`/`7d`/`30d`/`90d`) charts UI (`/topology?embed=1`).
 
@@ -93,9 +93,10 @@ SNMP_DISCOVERY_CONCURRENCY=24
 SNMP_DISCOVERY_TIMEOUT_SECONDS=1
 SNMP_POLL_CONCURRENCY=8
 
-# Alternative SNMP ports (optional)
+# Alternative SNMP ports & per-host credential overrides (optional)
 SNMP_DEFAULT_PORT=161
 SNMP_PORT_OVERRIDES=
+SNMP_CREDENTIAL_OVERRIDES=
 
 # IEEE OUI vendor cache persisted in SQLite
 OUI_LOOKUP_ENABLED=true

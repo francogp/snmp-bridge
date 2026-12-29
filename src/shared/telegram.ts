@@ -68,6 +68,7 @@ export interface UserTelegramSettings {
   readonly notify_new_intruder: boolean;
   readonly notify_ip_conflict: boolean;
   readonly notify_topology_move: boolean;
+  readonly notify_security_anomaly: boolean;
   readonly cooldown_sec: number;
 }
 
@@ -94,6 +95,7 @@ export interface UserTelegramSettingsPatch {
   readonly notify_new_intruder?: boolean;
   readonly notify_ip_conflict?: boolean;
   readonly notify_topology_move?: boolean;
+  readonly notify_security_anomaly?: boolean;
   readonly cooldown_sec?: number | null;
 }
 
@@ -169,6 +171,7 @@ const USER_SETTINGS_SHAPE: readonly ShapeEntry[] = [
   ['notify_new_intruder', 'bool'],
   ['notify_ip_conflict', 'bool'],
   ['notify_topology_move', 'bool'],
+  ['notify_security_anomaly', 'bool'],
   ['cooldown_sec', 'num']
 ];
 

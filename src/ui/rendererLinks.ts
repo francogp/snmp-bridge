@@ -2,6 +2,7 @@
  * SVG link path routing and label rendering coordinator for the topology canvas.
  */
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import { formatPortQualityTooltip } from './detailLabels.ts';
 import type { NodePosition } from './layout.ts';
 import { nodeColor } from './nodeColors.ts';
 import { drawLinkLabel, isWirelessBand } from './rendererLinkLabels.ts';
@@ -24,6 +25,8 @@ function resolveLinkStroke(link: TopologyLink, tgtNode?: TopologyNode): string {
   if (link.band === '5G') return '#3b82f6';
   if (link.band === '2.4G') return '#14b8a6';
   if (link.band === 'backhaul') return '#a855f7';
+  if (link.status === 'up' && link.quality?.quality === 'crit') return '#ef4444';
+  if (link.status === 'up' && link.quality?.quality === 'warn') return '#f59e0b';
   if (link.status === 'up') return '#22c55e';
   return '#52525b';
 }
@@ -67,11 +70,28 @@ export function renderTopologyLink(
           : STD_STROKE_W,
     'stroke-opacity': isArpOrRetained ? ARP_OPACITY : STD_OPACITY
   };
+  const tooltipText = formatPortQualityTooltip(link.quality);
+  if (tooltipText) attrs.title = tooltipText;
   if (link.anchored === true) attrs['stroke-dasharray'] = '4,3';
   else if (isArpOrRetained) attrs['stroke-dasharray'] = '2,3';
   else if (isDownLink) attrs['stroke-dasharray'] = '5,4';
   else if (isWireless || isPublicLink) attrs['stroke-dasharray'] = '6,4';
+  else if (link.status === 'up' && link.quality?.quality === 'crit') {
+    attrs['stroke-dasharray'] = '6,4';
+  }
   linkLayer.appendChild(svgEl('path', attrs));
 
-  drawLinkLabel(labelLayer, a, b, srcH, tgtH, link, srcNode, tgtNode, stroke, isPublicLink);
+  drawLinkLabel(
+    labelLayer,
+    a,
+    b,
+    srcH,
+    tgtH,
+    link,
+    srcNode,
+    tgtNode,
+    stroke,
+    isPublicLink,
+    tooltipText
+  );
 }

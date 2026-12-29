@@ -5,7 +5,13 @@ import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 
 import { normalizeMac } from '../shared/mac.ts';
-import type { MeshAp, MeshClient, RouterQueueMetric, TopologyPayload } from '../shared/types.ts';
+import type {
+  MeshAp,
+  MeshClient,
+  PortQualityMetrics,
+  RouterQueueMetric,
+  TopologyPayload
+} from '../shared/types.ts';
 import type { DbNodeOverride } from './db.ts';
 import type { SnmpInterfaceMetric, SnmpSwitchPortMetric } from './snmpTypes.ts';
 
@@ -52,8 +58,20 @@ export interface ManagedDevice {
     hdd?: Record<string, unknown> | null;
     storage?: unknown[];
     storage_used_pct?: number | null;
-    interfaces?: Array<SnmpInterfaceMetric & { rx_mbps?: number | null; tx_mbps?: number | null }>;
-    ports?: Array<SnmpSwitchPortMetric & { rx_mbps?: number | null; tx_mbps?: number | null }>;
+    interfaces?: Array<
+      SnmpInterfaceMetric & {
+        rx_mbps?: number | null;
+        tx_mbps?: number | null;
+        quality?: PortQualityMetrics;
+      }
+    >;
+    ports?: Array<
+      SnmpSwitchPortMetric & {
+        rx_mbps?: number | null;
+        tx_mbps?: number | null;
+        quality?: PortQualityMetrics;
+      }
+    >;
     queues?: readonly RouterQueueMetric[];
   } | null;
   topo: {
@@ -125,6 +143,45 @@ export function negBackoffSec(failCount: number): number {
   return NEG_BACKOFF_SCHEDULE[idx] ?? DEFAULT_NEG_BACKOFF_SEC;
 }
 
+const SECONDS_PER_MINUTE = 60;
+const BITS_PER_BYTE = 8;
+const BITS_PER_MEGABIT = 1_000_000;
+const RATE_ROUND_FACTOR = 100;
+
+function computeCounterDeltaPair(
+  prev: readonly [number, number | null, number | null, number | null] | null,
+  monoNow: number,
+  uptimeSec: number | null,
+  currA: number | null,
+  currB: number | null
+): readonly [number, number, number] | null {
+  if (!prev || currA === null || currB === null) return null;
+  const [prevMono, prevUp, prevA, prevB] = prev;
+  const dt = monoNow - prevMono;
+  if (dt <= 0 || prevA === null || prevB === null) return null;
+  if (uptimeSec !== null && prevUp !== null && uptimeSec < prevUp) return null;
+  const dA = currA - prevA;
+  const dB = currB - prevB;
+  if (dA < 0 || dB < 0) return null;
+  return [dA, dB, dt];
+}
+
+function computeCounterRate(
+  prev: readonly [number, number | null, number | null, number | null] | null,
+  monoNow: number,
+  uptimeSec: number | null,
+  currA: number | null,
+  currB: number | null,
+  scaleFactor: number
+): readonly [number | null, number | null] {
+  const pair = computeCounterDeltaPair(prev, monoNow, uptimeSec, currA, currB);
+  if (!pair) return [null, null];
+  const [dA, dB, dt] = pair;
+  const a = Math.round(((dA * scaleFactor) / dt) * RATE_ROUND_FACTOR) / RATE_ROUND_FACTOR;
+  const b = Math.round(((dB * scaleFactor) / dt) * RATE_ROUND_FACTOR) / RATE_ROUND_FACTOR;
+  return [a, b];
+}
+
 export function computeRate(
   prev: readonly [number, number | null, number | null, number | null] | null,
   monoNow: number,
@@ -132,17 +189,24 @@ export function computeRate(
   inOctets: number | null,
   outOctets: number | null
 ): readonly [number | null, number | null] {
-  if (!prev || inOctets === null || outOctets === null) return [null, null];
-  const [prevMono, prevUp, prevIn, prevOut] = prev;
-  const dt = monoNow - prevMono;
-  if (dt <= 0 || prevIn === null || prevOut === null) return [null, null];
-  if (uptimeSec !== null && prevUp !== null && uptimeSec < prevUp) return [null, null];
-  const din = inOctets - prevIn;
-  const dout = outOctets - prevOut;
-  if (din < 0 || dout < 0) return [null, null];
-  const rx = Math.round(((din * 8) / dt / 1_000_000) * 100) / 100;
-  const tx = Math.round(((dout * 8) / dt / 1_000_000) * 100) / 100;
-  return [rx, tx];
+  return computeCounterRate(
+    prev,
+    monoNow,
+    uptimeSec,
+    inOctets,
+    outOctets,
+    BITS_PER_BYTE / BITS_PER_MEGABIT
+  );
+}
+
+export function computeErrorRatePerMin(
+  prev: readonly [number, number | null, number | null, number | null] | null,
+  monoNow: number,
+  uptimeSec: number | null,
+  inErrors: number | null,
+  outErrors: number | null
+): readonly [number | null, number | null] {
+  return computeCounterRate(prev, monoNow, uptimeSec, inErrors, outErrors, SECONDS_PER_MINUTE);
 }
 
 export function ageSec(

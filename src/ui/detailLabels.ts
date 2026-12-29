@@ -13,12 +13,15 @@ import {
   humanizeFallback,
   SMART_STATUS_LABELS
 } from '../shared/alertLabels.ts';
+import { formatLinkQualitySummary } from '../shared/linkQuality.ts';
 import type { SettingSource } from '../shared/thresholds.ts';
 import {
   type AnchoredPortInfo,
   type HubKind,
   isReceptacleFull,
+  type LinkQualityLevel,
   type MloStatus,
+  type PortQualityMetrics,
   type NodeStatus,
   type PrinterAlertSeverity,
   type PrinterCoverStatus,
@@ -224,6 +227,46 @@ export function formatHubKind(kind: HubKind): string {
 
 export function formatWolUiState(state: WolUiState): string {
   return WOL_UI_STATE_LABELS[state];
+}
+
+export function formatPortQualityTooltip(q: PortQualityMetrics | undefined): string {
+  if (!q) return '';
+  const parts: string[] = [];
+  const summary = formatLinkQualitySummary(q);
+  if (summary) parts.push(summary);
+  if (q.optical) {
+    if (q.optical.rx_dbm !== null || q.optical.tx_dbm !== null) {
+      parts.push(`Óptica RX ${q.optical.rx_dbm ?? '-'} / TX ${q.optical.tx_dbm ?? '-'} dBm`);
+    }
+    if (q.optical.temp_c !== null) {
+      parts.push(`Temp SFP ${String(Math.round(q.optical.temp_c))} °C`);
+    }
+  }
+  if (q.in_err_per_min !== null || q.out_err_per_min !== null) {
+    parts.push(`Errores ${q.in_err_per_min ?? 0} / ${q.out_err_per_min ?? 0} err/min`);
+  }
+  if (q.duplex !== 'unknown') parts.push(`Dúplex ${formatDuplex(q.duplex)}`);
+  if ((q.flaps_1h ?? 0) > 0 && !summary.includes('flaps/1h')) {
+    parts.push(`${String(q.flaps_1h)} flaps/1h`);
+  }
+  return parts.join(' · ');
+}
+
+export function formatPortHealthCell(q: PortQualityMetrics | undefined): {
+  readonly text: string;
+  readonly level: LinkQualityLevel;
+  readonly tooltip: string;
+} {
+  if (!q) return { text: '—', level: 'ok', tooltip: '' };
+  const summary = formatLinkQualitySummary(q);
+  const optText =
+    q.optical && (q.optical.rx_dbm !== null || q.optical.tx_dbm !== null)
+      ? `${q.optical.rx_dbm ?? '-'} / ${q.optical.tx_dbm ?? '-'} dBm${
+          q.optical.temp_c !== null ? ` · ${String(Math.round(q.optical.temp_c))} °C` : ''
+        }`
+      : '';
+  const text = summary || optText || (q.quality === 'ok' ? 'OK' : q.quality.toUpperCase());
+  return { text, level: q.quality, tooltip: formatPortQualityTooltip(q) };
 }
 
 const PRINTER_HR_STATUS_LABELS: Readonly<Record<PrinterHrStatus, string>> = {

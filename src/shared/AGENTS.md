@@ -26,10 +26,13 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [intruder.ts](intruder.ts) — Pure nearest-ancestor router BFS for intruder flagging and unsaved descendant counts.
 - [ipConflicts.ts](ipConflicts.ts) — Pure IP conflict detector (`active_arp_clash`, `arp_flip_flop`, `dhcp_conflict`) with multi-NIC/MLO exclusions.
 - [ipMacPairs.ts](ipMacPairs.ts) — Multi-IP / MAC pair deduplication and primary-first sorting helper.
+- [linkQuality.ts](linkQuality.ts) — Pure physical link quality evaluator (`evaluatePortQuality`, `mergeLinkQuality`, `formatLinkQualitySummary`) for fiber DDM and copper errors/duplex/flaps/uplink.
+- [linkQualityFormat.ts](linkQualityFormat.ts) — Summary formatter, reason sorting, and optical/rank helpers for `linkQuality.ts`.
 - [mac.ts](mac.ts) — Pure MAC address normalization helper.
 - [nodeAlerts.ts](nodeAlerts.ts) — Threshold-based alert evaluation (`signalKey`, `wifi_rssi`) and `resolveConnectivityState()` shared by UI and Telegram evaluator.
 - [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
 - [routerFallbackLabels.ts](routerFallbackLabels.ts) — Single source of truth for synthetic router fallback link labels shared between server and UI.
+- [securityAnomalies.ts](securityAnomalies.ts) — Shared security anomaly DTOs (`sysname_drift`, `managed_identity_mismatch`, `mac_spoof_simultaneous`, `mac_spoof_flapping`), severity/kind guards, and quota constants (`SECURITY_LOG_MAX_ROWS = 1000`).
 - [serialSanitizer.ts](serialSanitizer.ts) — OEM serial number and SMBIOS UUID sanitizer rejecting dummy vendor placeholders.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
 - [telegram.ts](telegram.ts) — Shared Telegram DTOs, validation bounds, `normalizeTelegramChatId()`, role-clamped cooldown helper, and `isTelegramMePayload()` guard (`can_edit_chat_id`, `protect_content`).

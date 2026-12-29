@@ -13,7 +13,9 @@ import { defineCommand, runMain } from 'citty';
 import {
   buildComposeDownArgs,
   buildComposeUpArgs,
+  LINUX_DEV_COMPOSE_OVERRIDE,
   parseEnvValue,
+  resolveComposeFiles,
   resolveHealthUrl,
   resolveNpmCommand
 } from './devUtils.ts';
@@ -111,9 +113,14 @@ const command = defineCommand({
     }
     const envContent = readFileSync(envPath, 'utf8');
     const healthUrl = resolveHealthUrl(parseEnvValue(envContent, 'BRIDGE_PORT'));
+    const composeFiles = resolveComposeFiles(
+      args.composeFile,
+      process.platform,
+      existsSync(path.join(rootDir, LINUX_DEV_COMPOSE_OVERRIDE))
+    );
 
     process.stdout.write('[dev:docker] Stopping existing container (preserving volumes)...\n');
-    runDocker(buildComposeDownArgs(args.composeFile), rootDir);
+    runDocker(buildComposeDownArgs(composeFiles), rootDir);
 
     const distUiDir = path.join(rootDir, 'dist', 'ui');
     process.stdout.write('[dev:docker] Cleaning old dist/ui and running npm run build:ui...\n');
@@ -124,7 +131,7 @@ const command = defineCommand({
       ? 'Rebuilding and starting dev container...'
       : 'Starting dev container with live bind mounts...';
     process.stdout.write(`[dev:docker] ${actionLabel}\n`);
-    runDocker(buildComposeUpArgs(args.composeFile, args.rebuild), rootDir);
+    runDocker(buildComposeUpArgs(composeFiles, args.rebuild), rootDir);
 
     process.stdout.write(`[dev:docker] Waiting for ${healthUrl.href}...\n`);
     await waitForHealth(healthUrl, HEALTH_TIMEOUT_MS);

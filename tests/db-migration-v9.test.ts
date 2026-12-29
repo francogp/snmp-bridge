@@ -73,11 +73,11 @@ describe('SQLite v8 -> v9 migration and usersDb', () => {
     upgraded.open();
     const conn = upgraded.getConnection();
 
-    expect(SCHEMA_VERSION).toBe(13);
+    expect(SCHEMA_VERSION).toBe(15);
     const verRow = conn.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string;
     };
-    expect(verRow.value).toBe('13');
+    expect(verRow.value).toBe('15');
 
     // auth_users and index exist
     const indexes = conn
@@ -96,7 +96,7 @@ describe('SQLite v8 -> v9 migration and usersDb', () => {
     const thrRow = conn.prepare("SELECT value FROM meta WHERE key = 'ui_thresholds_v1'").get() as {
       value: string;
     };
-    expect(JSON.parse(thrRow.value)).toEqual({ global: { wifi_weak_rssi: -77 } });
+    expect(JSON.parse(thrRow.value)).toMatchObject({ global: { wifi_weak_rssi: -77 } });
   });
 
   it('enforces CHECK constraints, UNIQUE non-null chat IDs, and case-insensitive uniqueness', () => {
@@ -211,6 +211,7 @@ describe('SQLite v8 -> v9 migration and usersDb', () => {
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: null,
       updated_at: 100
     });
@@ -222,6 +223,7 @@ describe('SQLite v8 -> v9 migration and usersDb', () => {
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: null,
       updated_at: 100
     });
@@ -252,6 +254,7 @@ describe('SQLite v8 -> v9 migration and usersDb', () => {
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: null,
       updated_at: 150
     });
@@ -290,6 +293,7 @@ describe('SQLite v8 -> v9 migration and usersDb', () => {
       notify_new_intruder: false,
       notify_ip_conflict: false,
       notify_topology_move: false,
+      notify_security_anomaly: false,
       cooldown_sec: null,
       updated_at: 100
     });

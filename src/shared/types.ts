@@ -47,6 +47,7 @@ export interface MeshAp {
   readonly name: string;
   readonly model: string;
   readonly ip: string | null;
+  readonly controller_ip?: string | null;
   readonly mac: string | null;
   readonly cpu_pct: number | null;
   readonly mem_used_pct: number | null;
@@ -99,6 +100,42 @@ export interface HddSummary {
   readonly disks?: readonly HddDisk[];
 }
 
+export type LinkQualityLevel = 'ok' | 'warn' | 'crit';
+export type LinkDuplexMode = 'full' | 'half' | 'unknown';
+export type LinkMedium = 'fiber' | 'copper' | 'unknown';
+export type LinkQualityReasonCode =
+  | 'rx_loss'
+  | 'tx_fault'
+  | 'optical_rx_crit'
+  | 'sfp_temp_crit'
+  | 'err_rate_crit'
+  | 'flaps_crit'
+  | 'optical_rx_warn'
+  | 'sfp_temp_warn'
+  | 'err_rate_warn'
+  | 'half_duplex'
+  | 'speed_degraded'
+  | 'flaps_warn';
+
+export interface OpticalDdmMetrics {
+  readonly rx_dbm: number | null;
+  readonly tx_dbm: number | null;
+  readonly temp_c: number | null;
+  readonly rx_loss?: boolean;
+  readonly tx_fault?: boolean;
+}
+
+export interface PortQualityMetrics {
+  readonly medium: LinkMedium;
+  readonly duplex: LinkDuplexMode;
+  readonly in_err_per_min: number | null;
+  readonly out_err_per_min: number | null;
+  readonly flaps_1h?: number;
+  readonly optical?: OpticalDdmMetrics | null;
+  readonly quality: LinkQualityLevel;
+  readonly quality_reasons?: readonly LinkQualityReasonCode[];
+}
+
 export interface InterfaceDetail {
   readonly name: string;
   readonly status: string;
@@ -106,6 +143,7 @@ export interface InterfaceDetail {
   readonly tx_mbps?: number | null;
   readonly speed_mbps?: number | null;
   readonly is_uplink?: boolean;
+  readonly quality?: PortQualityMetrics;
 }
 
 export interface SwitchPortDetail {
@@ -116,6 +154,7 @@ export interface SwitchPortDetail {
   readonly rx_mbps?: number | null;
   readonly tx_mbps?: number | null;
   readonly is_uplink?: boolean;
+  readonly quality?: PortQualityMetrics;
 }
 
 export interface ApPortDetail {
@@ -568,6 +607,7 @@ export interface TopologyLink {
   readonly backhaul?: BackhaulInfo | null;
   readonly synthetic?: boolean;
   readonly anchored?: boolean;
+  readonly quality?: PortQualityMetrics;
 }
 
 export interface CollectorStatus {
@@ -613,6 +653,11 @@ export interface HistoryPoint {
   readonly temp_c_max?: number | null;
   readonly rx_mbps_avg?: number | null;
   readonly tx_mbps_avg?: number | null;
+  readonly in_err_rate_avg?: number | null;
+  readonly out_err_rate_avg?: number | null;
+  readonly rx_dbm_avg?: number | null;
+  readonly tx_dbm_avg?: number | null;
+  readonly sfp_temp_c_avg?: number | null;
 }
 
 export interface HistoryPayload {

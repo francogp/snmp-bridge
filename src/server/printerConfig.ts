@@ -170,32 +170,40 @@ function parseCredentialEntry(raw: unknown, label: string): PrinterSnmpCredentia
   };
 }
 
-export function parsePrinterCredentials(rawJson: string): PrinterSnmpTarget[] {
-  const trimmed = rawJson.trim();
-  if (!trimmed) return [];
+export function parseSnmpCredentialMap(
+  raw: string,
+  envVarName: string,
+  allowV1 = true
+): Map<string, PrinterSnmpCredential> {
+  const trimmed = raw.trim();
+  if (!trimmed) return new Map();
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    throw new Error('Invalid PRINTER_SNMP_CREDENTIALS JSON');
+    throw new Error(`Invalid ${envVarName} JSON`);
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('PRINTER_SNMP_CREDENTIALS must be a JSON object keyed by literal IP');
+    throw new Error(`${envVarName} must be a JSON object keyed by literal IP`);
   }
-  const seen = new Set<string>();
-  const out: PrinterSnmpTarget[] = [];
+  const out = new Map<string, PrinterSnmpCredential>();
   for (const [rawHost, rawCred] of Object.entries(parsed)) {
-    const host = normalizePrinterIp(rawHost, 'PRINTER_SNMP_CREDENTIALS');
-    if (seen.has(host)) {
-      throw new Error(`Duplicate normalized IP in PRINTER_SNMP_CREDENTIALS: ${host}`);
+    const host = normalizePrinterIp(rawHost, envVarName);
+    if (out.has(host)) {
+      throw new Error(`Duplicate normalized IP in ${envVarName}: ${host}`);
     }
-    seen.add(host);
-    out.push({
-      host,
-      credential: parseCredentialEntry(rawCred, `PRINTER_SNMP_CREDENTIALS[${host}]`)
-    });
+    const cred = parseCredentialEntry(rawCred, `${envVarName}[${host}]`);
+    if (!allowV1 && cred.version === '1') {
+      throw new Error(`SNMPv1 is not supported in ${envVarName}[${host}]`);
+    }
+    out.set(host, cred);
   }
   return out;
+}
+
+export function parsePrinterCredentials(raw: string): PrinterSnmpTarget[] {
+  const map = parseSnmpCredentialMap(raw, 'PRINTER_SNMP_CREDENTIALS', true);
+  return [...map.entries()].map(([host, credential]) => ({ host, credential }));
 }
 
 export function parsePrinterHosts(rawHosts: string): string[] {

@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
@@ -20,6 +20,7 @@ import { createAppServer } from '../src/server/main.ts';
 import { collectNvr } from '../src/server/nvrClient.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
+import { OID_SYS_NAME, OID_SYS_UPTIME } from '../src/server/snmpOids.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
 import { aesEncryptBase64, TplinkRouterSGClient } from '../src/server/tplinkProtocol.ts';
 import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
@@ -468,6 +469,59 @@ describe('server/main topology HTML, assets, refresh, and CIDR', () => {
       expect(blockedRes.status).toBe(403);
     } finally {
       db2.close();
+    }
+  });
+});
+
+describe('server/snmpClient sysName piggybacking', () => {
+  it('fetches OID_SYS_UPTIME and OID_SYS_NAME in a single snmpget call for routers and switches', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'snmp-piggyback-'));
+    tempDirs.push(dir);
+    const settings = loadSettings({
+      ...TEST_AUTH_ENV,
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: join(dir, 'metrics.db'),
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.88.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'true',
+      SWITCH_HOST: '192.168.88.2',
+      SWITCH_SNMP_COMMUNITY: 'pub',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false'
+    });
+    const client = new SnmpClient(settings);
+    client.setup();
+    const getCalls: string[][] = [];
+    vi.spyOn(
+      client as unknown as { runCmd: (...a: unknown[]) => Promise<string> },
+      'runCmd'
+    ).mockImplementation(async (cmd: unknown, args: unknown) => {
+      const argv = args as string[];
+      if (cmd === 'snmpget') {
+        getCalls.push(argv);
+        if (argv.includes(OID_SYS_UPTIME) && argv.includes(OID_SYS_NAME)) {
+          return `${OID_SYS_UPTIME} 123400\n${OID_SYS_NAME} "ITT-001386"\n`;
+        }
+        return `${OID_SYS_UPTIME} 123400\n`;
+      }
+      return '';
+    });
+
+    try {
+      const r = await client.collectRouterMetrics('192.168.88.1', 'RouterOS');
+      const s = await client.collectSwitchMetrics('192.168.88.2', '2c', 'CSS610-8G-2S+ SwOS');
+      expect(r.uptime_sec).toBe(1234);
+      expect(r.sys_name).toBe('ITT-001386');
+      expect(s.uptime_sec).toBe(1234);
+      expect(s.sys_name).toBe('ITT-001386');
+      expect(
+        getCalls.filter((a) => a.includes(OID_SYS_UPTIME) && a.includes(OID_SYS_NAME))
+      ).toHaveLength(2);
+    } finally {
+      client.cleanup();
     }
   });
 });

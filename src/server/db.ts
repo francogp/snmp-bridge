@@ -24,6 +24,15 @@ import {
   SECONDS_PER_HOUR
 } from './historyQueries.ts';
 import {
+  clearSecurityAnomalyLogs,
+  type InsertSecurityAnomalyLogInput,
+  insertSecurityAnomalyLog,
+  type QuerySecurityAnomalyLogsFilter,
+  querySecurityAnomalyLogs,
+  SECURITY_ANOMALY_LOGS_DROP_TABLES_SQL,
+  SECURITY_ANOMALY_LOGS_SCHEMA_SQL
+} from './securityAnomalyLogDb.ts';
+import {
   mergeTelegramNodeIdentityInTx,
   TELEGRAM_DROP_TABLES_SQL,
   TELEGRAM_SCHEMA_SQL
@@ -46,7 +55,9 @@ const SCHEMA_V9 = 9;
 const SCHEMA_V10 = 10;
 const SCHEMA_V11 = 11;
 const SCHEMA_V12 = 12;
-export const SCHEMA_VERSION = 13;
+const SCHEMA_V13 = 13;
+const SCHEMA_V14 = 14;
+export const SCHEMA_VERSION = 15;
 
 export interface PrinterSampleRow {
   readonly device: string;
@@ -112,6 +123,7 @@ ${TELEGRAM_DROP_TABLES_SQL}
 ${USERS_DROP_TABLES_SQL}
 ${ERROR_LOGS_DROP_TABLES_SQL}
 ${TOPOLOGY_MOVE_LOGS_DROP_TABLES_SQL}
+${SECURITY_ANOMALY_LOGS_DROP_TABLES_SQL}
 `;
 
 const LEGACY_ENDPOINT_PREFIXES = ['host:', 'arp:', 'wifi:'] as const;
@@ -227,7 +239,12 @@ export type InterfaceSampleRow = readonly [
   status: string,
   speedMbps: number | null,
   rxMbps: number | null,
-  txMbps: number | null
+  txMbps: number | null,
+  inErrRate?: number | null,
+  outErrRate?: number | null,
+  rxDbm?: number | null,
+  txDbm?: number | null,
+  sfpTempC?: number | null
 ];
 
 export interface CameraStateInput {
@@ -314,6 +331,11 @@ CREATE TABLE IF NOT EXISTS interface_samples (
   speed_mbps REAL,
   rx_mbps REAL,
   tx_mbps REAL,
+  in_err_rate REAL,
+  out_err_rate REAL,
+  rx_dbm REAL,
+  tx_dbm REAL,
+  sfp_temp_c REAL,
   PRIMARY KEY (device, if_name, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_if_ts ON interface_samples(ts);
@@ -426,6 +448,11 @@ CREATE TABLE IF NOT EXISTS interface_samples_hourly (
   rx_mbps_max REAL,
   tx_mbps_avg REAL,
   tx_mbps_max REAL,
+  in_err_rate_avg REAL,
+  out_err_rate_avg REAL,
+  rx_dbm_avg REAL,
+  tx_dbm_avg REAL,
+  sfp_temp_c_avg REAL,
   PRIMARY KEY (device, if_name, ts_hour)
 );
 CREATE INDEX IF NOT EXISTS idx_if_hourly_ts ON interface_samples_hourly(ts_hour);
@@ -447,6 +474,7 @@ ${TELEGRAM_SCHEMA_SQL}
 ${USERS_SCHEMA_SQL}
 ${ERROR_LOGS_SCHEMA_SQL}
 ${TOPOLOGY_MOVE_LOGS_SCHEMA_SQL}
+${SECURITY_ANOMALY_LOGS_SCHEMA_SQL}
 `;
 
 function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
@@ -547,7 +575,9 @@ export class MetricsDB {
         storedVersion === SCHEMA_V9 ||
         storedVersion === SCHEMA_V10 ||
         storedVersion === SCHEMA_V11 ||
-        storedVersion === SCHEMA_V12)
+        storedVersion === SCHEMA_V12 ||
+        storedVersion === SCHEMA_V13 ||
+        storedVersion === SCHEMA_V14)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -573,7 +603,7 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
+    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -612,8 +642,14 @@ export class MetricsDB {
       if (storedVersion < SCHEMA_V12) {
         this.migrateV11ToV12(db);
       }
-      if (storedVersion < SCHEMA_VERSION) {
+      if (storedVersion < SCHEMA_V13) {
         this.migrateV12ToV13(db);
+      }
+      if (storedVersion < SCHEMA_V14) {
+        this.migrateV13ToV14(db);
+      }
+      if (storedVersion < SCHEMA_VERSION) {
+        this.migrateV14ToV15(db);
       }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
@@ -724,6 +760,56 @@ export class MetricsDB {
 
   private migrateV12ToV13(db: Database): void {
     db.exec(TOPOLOGY_MOVE_LOGS_SCHEMA_SQL);
+  }
+
+  private migrateV13ToV14(db: Database): void {
+    db.exec(SECURITY_ANOMALY_LOGS_SCHEMA_SQL);
+    const cols = db.prepare('PRAGMA table_info(user_telegram_settings)').all() as Array<{
+      name?: string;
+    }>;
+    if (!cols.some((c) => c.name === 'notify_security_anomaly')) {
+      db.exec(
+        'ALTER TABLE user_telegram_settings ADD COLUMN notify_security_anomaly INTEGER NOT NULL DEFAULT 0 CHECK (notify_security_anomaly IN (0, 1));'
+      );
+    }
+  }
+
+  private migrateV14ToV15(db: Database): void {
+    const addCols = (table: string, defs: ReadonlyArray<readonly [string, string]>): void => {
+      const existing = new Set(
+        (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>).map(
+          (c) => c.name ?? ''
+        )
+      );
+      for (const [col, type] of defs) {
+        if (!existing.has(col)) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type};`);
+        }
+      }
+    };
+    addCols('interface_samples', [
+      ['in_err_rate', 'REAL'],
+      ['out_err_rate', 'REAL'],
+      ['rx_dbm', 'REAL'],
+      ['tx_dbm', 'REAL'],
+      ['sfp_temp_c', 'REAL']
+    ]);
+    addCols('interface_samples_hourly', [
+      ['in_err_rate_avg', 'REAL'],
+      ['out_err_rate_avg', 'REAL'],
+      ['rx_dbm_avg', 'REAL'],
+      ['tx_dbm_avg', 'REAL'],
+      ['sfp_temp_c_avg', 'REAL']
+    ]);
+    const meta = this.readUiThresholdsMeta(db, 'v14->v15');
+    if (meta) {
+      const g = meta.globalObj;
+      if (!g.optical_rx_dbm) g.optical_rx_dbm = { ...DEFAULT_THRESHOLDS.global.optical_rx_dbm };
+      if (!g.sfp_temp_c) g.sfp_temp_c = { ...DEFAULT_THRESHOLDS.global.sfp_temp_c };
+      if (!g.port_err_rate) g.port_err_rate = { ...DEFAULT_THRESHOLDS.global.port_err_rate };
+      if (!g.port_flaps_1h) g.port_flaps_1h = { ...DEFAULT_THRESHOLDS.global.port_flaps_1h };
+      this.writeUiThresholdsMeta(db, meta.cfg);
+    }
   }
 
   private migrateV10ToV11(db: Database): void {
@@ -859,12 +945,25 @@ export class MetricsDB {
     const db = this.requireConn();
     this.stmtWriteIf ??= db.prepare(
       `INSERT OR REPLACE INTO interface_samples
-         (ts, device, if_name, status, speed_mbps, rx_mbps, tx_mbps)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+         (ts, device, if_name, status, speed_mbps, rx_mbps, tx_mbps, in_err_rate, out_err_rate, rx_dbm, tx_dbm, sfp_temp_c)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     runInImmediateTx(db, () => {
       for (const r of rows) {
-        this.stmtWriteIf?.run(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
+        this.stmtWriteIf?.run(
+          r[0],
+          r[1],
+          r[2],
+          r[3],
+          r[4],
+          r[5],
+          r[6],
+          r[7] ?? null,
+          r[8] ?? null,
+          r[9] ?? null,
+          r[10] ?? null,
+          r[11] ?? null
+        );
       }
     });
   }
@@ -958,14 +1057,20 @@ export class MetricsDB {
 
       db.prepare(
         `INSERT OR REPLACE INTO interface_samples_hourly
-           (ts_hour, device, if_name, rx_mbps_avg, rx_mbps_max, tx_mbps_avg, tx_mbps_max)
+           (ts_hour, device, if_name, rx_mbps_avg, rx_mbps_max, tx_mbps_avg, tx_mbps_max,
+            in_err_rate_avg, out_err_rate_avg, rx_dbm_avg, tx_dbm_avg, sfp_temp_c_avg)
          SELECT (ts - (ts % ?)) AS ts_hour,
                 device,
                 if_name,
                 ROUND(AVG(rx_mbps), 2),
                 ROUND(MAX(rx_mbps), 2),
                 ROUND(AVG(tx_mbps), 2),
-                ROUND(MAX(tx_mbps), 2)
+                ROUND(MAX(tx_mbps), 2),
+                ROUND(AVG(in_err_rate), 2),
+                ROUND(AVG(out_err_rate), 2),
+                ROUND(AVG(rx_dbm), 2),
+                ROUND(AVG(tx_dbm), 2),
+                ROUND(AVG(sfp_temp_c), 2)
          FROM interface_samples
          WHERE ts < ?
          GROUP BY device, if_name, ts_hour`
@@ -1837,6 +1942,21 @@ export class MetricsDB {
   public clearRuntimeSnapshot(): void {
     const db = this.requireConn();
     db.prepare('DELETE FROM meta WHERE key = ?').run(MetricsDB.RUNTIME_SNAPSHOT_META_KEY);
+  }
+
+  public insertSecurityAnomalyLog(entry: InsertSecurityAnomalyLogInput, maxRows?: number): number {
+    return insertSecurityAnomalyLog(this.requireConn(), entry, maxRows);
+  }
+
+  public querySecurityAnomalyLogs(
+    filter?: QuerySecurityAnomalyLogsFilter,
+    maxRows?: number
+  ): ReturnType<typeof querySecurityAnomalyLogs> {
+    return querySecurityAnomalyLogs(this.requireConn(), filter, maxRows);
+  }
+
+  public clearSecurityAnomalyLogs(): number {
+    return clearSecurityAnomalyLogs(this.requireConn());
   }
 
   /** Returns the primary SQLite connection handle for inline read helpers and tests. */

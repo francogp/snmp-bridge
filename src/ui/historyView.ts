@@ -3,6 +3,7 @@
  * charts, switch selector + search filtering, and reusable node-scoped detail/tooltip views.
  */
 import { formatRangeLabel } from '../shared/auth.ts';
+import { DEFAULT_THRESHOLDS, type ThresholdsConfig } from '../shared/thresholds.ts';
 import type {
   HistoryPayload,
   HistoryPoint,
@@ -45,6 +46,7 @@ interface ChartSpec {
   readonly unit: string;
   readonly hours?: number;
   readonly fixedMax?: number;
+  readonly thresholds?: { readonly warn: number; readonly crit: number };
 }
 
 type AnyChartSpec = ChartSpec;
@@ -52,6 +54,7 @@ type AnyChartSpec = ChartSpec;
 const CHART_EMPTY_X = 200;
 const CHART_EMPTY_Y = 68;
 const CHART_EMPTY_FONT = 11;
+const THRESHOLD_LINE_OPACITY = 0.75;
 const CHART_LABEL_X = 6;
 const CHART_STROKE_W = 1.8;
 const CHART_DOT_R = 3;
@@ -208,7 +211,8 @@ function collectSeriesValues(series: readonly ResolvedSeries[]): number[] {
 
 function buildSeriesCoords(
   values: readonly (number | null)[],
-  maxVal: number,
+  minVal: number,
+  span: number,
   xOffset: number,
   plotW: number,
   bottomY: number,
@@ -219,10 +223,27 @@ function buildSeriesCoords(
   values.forEach((v, i) => {
     if (v === null) return;
     const x = xOffset + i * stepX;
-    const y = bottomY - (v / maxVal) * plotH;
+    const y = bottomY - ((v - minVal) / span) * plotH;
     coords.push([x, y]);
   });
   return coords;
+}
+
+function resolveChartBounds(spec: AnyChartSpec): {
+  readonly minVal: number;
+  readonly maxVal: number;
+  readonly span: number;
+} {
+  const vals = collectSeriesValues(spec.series);
+  if (spec.thresholds) {
+    vals.push(spec.thresholds.warn, spec.thresholds.crit);
+  }
+  const hasNegative = vals.some((v) => v < 0);
+  const rawMin = vals.length ? Math.min(...vals) : 0;
+  const minVal = hasNegative ? rawMin : 0;
+  const maxVal = spec.fixedMax ?? (vals.length ? Math.max(...vals, hasNegative ? rawMin : 1) : 1);
+  const span = maxVal - minVal || 1;
+  return { minVal, maxVal, span };
 }
 
 function appendSeriesGraphic(
@@ -354,25 +375,90 @@ function pushRouterHistorySpecs(
   }
 }
 
+function pushPortQualitySubcharts(
+  specs: ChartSpec[],
+  base: Omit<ChartSpec, 'series' | 'unit' | 'title' | 'thresholds'>,
+  title: ChartTitle,
+  pts: readonly HistoryPoint[],
+  th: ThresholdsConfig['global']
+): void {
+  if (
+    pts.some(
+      (p) =>
+        (p.rx_dbm_avg !== null && p.rx_dbm_avg !== undefined) ||
+        (p.tx_dbm_avg !== null && p.tx_dbm_avg !== undefined)
+    )
+  ) {
+    specs.push({
+      ...base,
+      title: {
+        ...title,
+        subtitle: `${title.subtitle ? `${title.subtitle} · ` : ''}Potencia Óptica`
+      },
+      series: resolveSeriesValues(pts, [
+        { key: 'rx_dbm_avg', label: 'RX dBm', color: '#38bdf8' },
+        { key: 'tx_dbm_avg', label: 'TX dBm', color: '#a78bfa' }
+      ]),
+      unit: 'dBm',
+      thresholds: th.optical_rx_dbm
+    });
+  }
+  if (pts.some((p) => p.sfp_temp_c_avg !== null && p.sfp_temp_c_avg !== undefined)) {
+    specs.push({
+      ...base,
+      title: {
+        ...title,
+        subtitle: `${title.subtitle ? `${title.subtitle} · ` : ''}Temperatura SFP`
+      },
+      series: resolveSeriesValues(pts, [
+        { key: 'sfp_temp_c_avg', label: 'Temp SFP', color: '#f59e0b' }
+      ]),
+      unit: '°C',
+      thresholds: th.sfp_temp_c
+    });
+  }
+  if (pts.some((p) => (p.in_err_rate_avg ?? 0) > 0 || (p.out_err_rate_avg ?? 0) > 0)) {
+    specs.push({
+      ...base,
+      title: {
+        ...title,
+        subtitle: `${title.subtitle ? `${title.subtitle} · ` : ''}Errores de Puerto`
+      },
+      series: resolveSeriesValues(pts, [
+        { key: 'in_err_rate_avg', label: 'In err/min', color: '#fb7185' },
+        { key: 'out_err_rate_avg', label: 'Out err/min', color: '#f97316' }
+      ]),
+      unit: 'err/min',
+      thresholds: th.port_err_rate
+    });
+  }
+}
+
 function pushSwitchPortHistorySpecs(
   specs: ChartSpec[],
   data: HistoryPayload,
-  labelMap: ReadonlyMap<string, string>
+  labelMap: ReadonlyMap<string, string>,
+  th: ThresholdsConfig['global']
 ): void {
   const byDevice = data.switch_ports_by_device;
   if (byDevice && Object.keys(byDevice).length > 0) {
     for (const [swName, ports] of Object.entries(byDevice)) {
       const displaySw = resolveNodeLabel(swName, labelMap);
       for (const [portDisplay, pts] of Object.entries(ports)) {
-        specs.push({
+        const title = { primary: displaySw, subtitle: portDisplay };
+        const base = {
           rawKey: portDisplay,
-          category: 'switch_port',
+          category: 'switch_port' as const,
           sourceSwitch: swName,
-          title: { primary: displaySw, subtitle: portDisplay },
-          points: pts,
+          points: pts
+        };
+        specs.push({
+          ...base,
+          title,
           series: resolveSeriesValues(pts, SWITCH_PORT_SERIES),
           unit: 'Mbps'
         });
+        pushPortQualitySubcharts(specs, base, title, pts, th);
       }
     }
     return;
@@ -380,17 +466,22 @@ function pushSwitchPortHistorySpecs(
   const owner = data.switch_name?.trim();
   const displayOwner = owner ? resolveNodeLabel(owner, labelMap) : undefined;
   for (const [portName, pts] of Object.entries(data.switch_ports ?? {})) {
-    specs.push({
+    const title = displayOwner
+      ? { primary: displayOwner, subtitle: portName }
+      : splitPortChartTitle(portName);
+    const base = {
       rawKey: portName,
-      category: 'switch_port',
+      category: 'switch_port' as const,
       sourceSwitch: owner,
-      title: displayOwner
-        ? { primary: displayOwner, subtitle: portName }
-        : splitPortChartTitle(portName),
-      points: pts,
+      points: pts
+    };
+    specs.push({
+      ...base,
+      title,
       series: resolveSeriesValues(pts, SWITCH_PORT_SERIES),
       unit: 'Mbps'
     });
+    pushPortQualitySubcharts(specs, base, title, pts, th);
   }
 }
 
@@ -538,23 +629,29 @@ function pushPrinterHistorySpecs(
   }
 }
 
-function collectHistorySpecs(data: HistoryPayload, nodes?: readonly TopologyNode[]): ChartSpec[] {
+function collectHistorySpecs(
+  data: HistoryPayload,
+  nodes?: readonly TopologyNode[],
+  thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
+): ChartSpec[] {
   const labelMap = buildNodeLabelMap(nodes);
+  const th = thresholdsConfig.global;
   const specs: ChartSpec[] = [];
   if (!pushDeviceHistorySpecs(specs, data, labelMap)) {
     pushRouterHistorySpecs(specs, data, labelMap);
   }
   for (const [ifName, pts] of Object.entries(data.wans ?? {})) {
+    const title = { primary: resolveNodeLabel(ifName, labelMap) };
+    const base = { rawKey: ifName, category: 'wan' as const, points: pts };
     specs.push({
-      rawKey: ifName,
-      category: 'wan',
-      title: { primary: resolveNodeLabel(ifName, labelMap) },
-      points: pts,
+      ...base,
+      title,
       series: resolveSeriesValues(pts, WAN_SERIES),
       unit: 'Mbps'
     });
+    pushPortQualitySubcharts(specs, base, title, pts, th);
   }
-  pushSwitchPortHistorySpecs(specs, data, labelMap);
+  pushSwitchPortHistorySpecs(specs, data, labelMap, th);
   pushPrinterHistorySpecs(specs, data, labelMap);
   const hours = data.hours ?? DEFAULT_HISTORY_HOURS;
   return specs.map((s) => ({ ...s, hours }));
@@ -582,7 +679,7 @@ function renderChartCard(spec: AnyChartSpec): HTMLElement {
     return card;
   }
 
-  const maxVal = spec.fixedMax ?? Math.max(1, ...collectSeriesValues(spec.series));
+  const { minVal, maxVal, span } = resolveChartBounds(spec);
   svg.appendChild(
     svgEl(
       'text',
@@ -590,10 +687,31 @@ function renderChartCard(spec: AnyChartSpec): HTMLElement {
       `máx. ${maxVal.toFixed(1)} ${spec.unit}`
     )
   );
+  if (spec.thresholds) {
+    for (const [val, color] of [
+      [spec.thresholds.warn, '#f59e0b'],
+      [spec.thresholds.crit, '#ef4444']
+    ] as const) {
+      const ty = CHART_PLOT_BOTTOM_Y - ((val - minVal) / span) * CHART_PLOT_H;
+      svg.appendChild(
+        svgEl('line', {
+          x1: CHART_PLOT_X_OFFSET,
+          y1: ty,
+          x2: CHART_PLOT_X_OFFSET + CHART_PLOT_W,
+          y2: ty,
+          stroke: color,
+          'stroke-width': 1,
+          'stroke-dasharray': '4,3',
+          'stroke-opacity': THRESHOLD_LINE_OPACITY
+        })
+      );
+    }
+  }
   for (const s of spec.series) {
     const coords = buildSeriesCoords(
       s.values,
-      maxVal,
+      minVal,
+      span,
       CHART_PLOT_X_OFFSET,
       CHART_PLOT_W,
       CHART_PLOT_BOTTOM_Y,
@@ -619,7 +737,7 @@ function renderChartCard(spec: AnyChartSpec): HTMLElement {
 
 function renderSparklineCard(spec: AnyChartSpec): HTMLElement {
   const wrap = hEl('div', 'sb-tooltip-sparkline');
-  const maxVal = spec.fixedMax ?? Math.max(1, ...collectSeriesValues(spec.series));
+  const { minVal, maxVal, span } = resolveChartBounds(spec);
 
   const head = hEl('div', 'sb-tooltip-sparkline-head');
   const titleEl = hEl('strong', 'sb-tooltip-sparkline-title');
@@ -635,7 +753,8 @@ function renderSparklineCard(spec: AnyChartSpec): HTMLElement {
   for (const s of spec.series) {
     const coords = buildSeriesCoords(
       s.values,
-      maxVal,
+      minVal,
+      span,
       SPARK_PAD,
       SPARK_W - SPARK_PAD * 2,
       SPARK_H - SPARK_PAD,
@@ -679,7 +798,11 @@ function matchesFilter(spec: AnyChartSpec, needle: string, selectedDevice: strin
   return hay.includes(needle);
 }
 
-function findNodeHistorySpecs(node: TopologyNode, data: HistoryPayload): AnyChartSpec[] {
+function findNodeHistorySpecs(
+  node: TopologyNode,
+  data: HistoryPayload,
+  thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
+): AnyChartSpec[] {
   const tokens = new Set<string>();
   const addToken = (val: string | null | undefined): void => {
     if (typeof val === 'string' && val.trim().length > 0) tokens.add(val.trim().toLowerCase());
@@ -691,7 +814,7 @@ function findNodeHistorySpecs(node: TopologyNode, data: HistoryPayload): AnyChar
   if (node.type === 'nvr') addToken('nvr');
   if (tokens.size === 0) return [];
 
-  return collectHistorySpecs(data, [node]).filter((spec) => {
+  return collectHistorySpecs(data, [node], thresholdsConfig).filter((spec) => {
     if (node.type === 'wan' && spec.category === 'wan') {
       return tokens.has(spec.rawKey.trim().toLowerCase());
     }
@@ -740,11 +863,12 @@ export function renderHistoryCharts(
   data: HistoryPayload,
   filter = '',
   selectedSwitch = '',
-  nodes?: readonly TopologyNode[]
+  nodes?: readonly TopologyNode[],
+  thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
 ): void {
   container.textContent = '';
   const needle = filter.trim().toLowerCase();
-  const specs = collectHistorySpecs(data, nodes).filter((s) =>
+  const specs = collectHistorySpecs(data, nodes, thresholdsConfig).filter((s) =>
     matchesFilter(s, needle, selectedSwitch)
   );
   if (!specs.length) {
@@ -761,12 +885,13 @@ export function renderHistoryCharts(
 export function renderNodeHistoryCharts(
   container: HTMLElement,
   node: TopologyNode,
-  data: HistoryPayload | null | undefined
+  data: HistoryPayload | null | undefined,
+  thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
 ): void {
   const host = container.querySelector<HTMLElement>('.sb-dp-charts-slot') ?? container;
   host.querySelector('.sb-detail-charts')?.remove();
   if (!data) return;
-  const specs = findNodeHistorySpecs(node, data);
+  const specs = findNodeHistorySpecs(node, data, thresholdsConfig);
   if (!specs.length) return;
   const section = hEl('section', 'sb-detail-charts');
   section.appendChild(
@@ -785,10 +910,11 @@ export function renderNodeHistoryCharts(
 export function renderNodeHistorySparklines(
   container: HTMLElement,
   node: TopologyNode,
-  data: HistoryPayload | null | undefined
+  data: HistoryPayload | null | undefined,
+  thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
 ): void {
   if (!data) return;
-  const allSpecs = findNodeHistorySpecs(node, data);
+  const allSpecs = findNodeHistorySpecs(node, data, thresholdsConfig);
   if (!allSpecs.length) return;
   const visible = allSpecs.slice(0, MAX_TOOLTIP_SPARKLINES);
   const hiddenCount = allSpecs.length - visible.length;

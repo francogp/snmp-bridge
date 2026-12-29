@@ -23,8 +23,13 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [db-migration-v10.test.ts](db-migration-v10.test.ts) — SQLite `v9 → v10` unified per-alert `mode` migration and constraint tests.
 - [db-migration-v11.test.ts](db-migration-v11.test.ts) — SQLite `v10 → v11` non-destructive migration, `notify_ip_conflict`, alert splits, default-ON printer overrides, and `v9 → v11` idempotency tests.
 - [db-migration-v12.test.ts](db-migration-v12.test.ts) — SQLite `v11 → v12` additive `error_logs` migration, `700`/`300` quota pruning, LIKE escaping, redaction, and Markdown formatter tests.
+- [db-migration-v14.test.ts](db-migration-v14.test.ts) — SQLite `v13 → v14` additive `security_anomaly_logs` + `notify_security_anomaly` migration, row pruning, and `pruneTelegramDeliveryState` tests.
+- [db-migration-v15.test.ts](db-migration-v15.test.ts) — SQLite `v14 → v15` additive optical/error columns + `meta.ui_thresholds_v1` backfill and history query tests.
+- [link-quality.test.ts](link-quality.test.ts) — Unit tests for `evaluatePortQuality`, `mergeLinkQuality`, uplink `100M` scoping, and `getNodeAlerts` `link_quality` emission.
 - [server-users-http.test.ts](server-users-http.test.ts) — HTTP integration tests for `/topology/admin/users` RBAC, uniqueness, self-lockout protection, reset, ban revocation, and cascade delete.
 - [server-errors-http.test.ts](server-errors-http.test.ts) — HTTP integration tests for `/topology/errors` and `/topology/admin/errors` explicit `resolvedUser` auth guard, body cap, and rate limiting.
+- [security-anomaly-detector.test.ts](security-anomaly-detector.test.ts) — Pure unit tests for `sysname_drift`, `managed_identity_mismatch`, `mac_spoof_simultaneous`, and `mac_spoof_flapping` detection.
+- [security-anomaly-http.test.ts](security-anomaly-http.test.ts) — HTTP integration tests for `/topology/admin/security-anomalies` RBAC, CSRF, filtering, and `BridgeState` forensic baseline preservation.
 - [ui-users.test.ts](ui-users.test.ts) — JSDOM tests for `Opciones → Usuarios`, WCAG 2.2 `tablist`/`tabpanel` keyboard nav, inline password reset, and 2-step delete.
 - [ui-toast.test.ts](ui-toast.test.ts) — JSDOM tests for the global toast host (`popover="manual"`, persistent `aria-live`, FIFO cap, dedupe, and pause-on-hover/focus).
 - [ui-errors-tab.test.ts](ui-errors-tab.test.ts) — JSDOM tests for `Opciones → Errores` filtering, row selection, Markdown/JSON copy fallback, and inline clear confirmation.
@@ -50,6 +55,10 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [ui-wan-lateral-layout.test.ts](ui-wan-lateral-layout.test.ts) — Unit tests for generic left-side WAN card placement, horizontal/orthogonal link routing, and pill label coordinates.
 - [ui-layout-compaction.test.ts](ui-layout-compaction.test.ts) — Unit tests for generic sibling compaction, corridor alignment, lateral WAN clearance, host/ARP separation, and recursive compaction invariants.
 - [server-poller-and-tplink.test.ts](server-poller-and-tplink.test.ts) — Integration tests for `BridgeState` polling lifecycle, cooldown, and TP-Link error paths.
+- [poller-link-quality.test.ts](poller-link-quality.test.ts) — Unit and `BridgeState` integration tests for `computeErrorRatePerMin`, counter-wrap/reboot guards, and optical DDM evaluation.
+- [snmp-optical-parsers.test.ts](snmp-optical-parsers.test.ts) — Pure parser tests for `MIKROTIK-MIB` optical DDM rows and RFC 3635 `dot3StatsDuplexStatus`.
+- [swos-optical-client.test.ts](swos-optical-client.test.ts) — Unit tests for SwOS/SwOS Lite `/sfp.b` parsing, `0.1 uW -> dBm` conversion, and `SWOS_HTTP_*` config validation.
+- [ui-link-quality.test.ts](ui-link-quality.test.ts) — JSDOM tests for SVG link quality strokes, pill micro-badges, `Salud` table column, and negative-dBm history charts.
 - [server-telegram-client.test.ts](server-telegram-client.test.ts) — Unit tests for `TelegramClient` batching, rate limiting, circuit breaker, cancellation, and formatting.
 - [server-telegram-db.test.ts](server-telegram-db.test.ts) — SQLite v7→v8 migration, per-user settings, subscription caps, and delivery-state persistence tests.
 - [server-telegram-evaluator.test.ts](server-telegram-evaluator.test.ts) — Unit tests for `TelegramEvaluator` silent baseline, hold-down, anti-cascade suppression, collector-health freezing, and topology moves.
@@ -57,8 +66,10 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [shared-alert-registry.test.ts](shared-alert-registry.test.ts) — Unit tests for the dynamic alert registry, applicability rules, and shared `nodeAlerts` derivation.
 - [ui-telegram.test.ts](ui-telegram.test.ts) — JSDOM tests for `detailTelegramEditor`, `telegramSettingsTab`, bulk tri-state deltas, and role gating.
 - [server-snmp-client.test.ts](server-snmp-client.test.ts) — Mocked `execFile` tests for `SnmpClient` discovery, metrics, topology, LLDP, and QNAP probes.
+- [snmp-aruba-1960-ports.test.ts](snmp-aruba-1960-ports.test.ts) — Aruba 1960 physical port filtering (`1/N` + `ifType=6`) vs non-Aruba pass-through tests.
 - [server-topology-and-main.test.ts](server-topology-and-main.test.ts) — Integration tests for topology assembly and all HTTP API/topology routes.
 - [server-tplink.test.ts](server-tplink.test.ts) — Unit tests for TP-Link protocol framing and client deduplication.
+- [tplink-multi-host.test.ts](tplink-multi-host.test.ts) — Multi-host `TPLINK_HOST` normalization, concurrent polling/partial-failure cache, `controller_ip` WAN MAC resolution, and NAT isolation tests.
 - [shared-format.test.ts](shared-format.test.ts) — Unit tests for shared formatting and MAC normalization utilities.
 - [thresholds-and-settings.test.ts](thresholds-and-settings.test.ts) — Unit/integration tests for unique alert icons, per-`DeviceKind` thresholds, strict 1:1 alert mapping, fail-loud validation, `cleanupOld()` override, and `GET`/`PUT /topology/settings`.
 - [topology-matrix.test.ts](topology-matrix.test.ts) — Layer 1 deterministic 3-way and 2-way covering arrays for tree inference and payload assembly.

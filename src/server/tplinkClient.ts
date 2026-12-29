@@ -28,12 +28,11 @@ export class TplinkClient implements TplinkClientLike {
   private readonly s: Settings;
   private readonly fwCache = new Map<string, FirmwareInfo>();
   private readonly satelliteBackoff = new Map<string, number>();
-  private activeClient: TplinkHttpClient | null = null;
-  private lastOk: {
-    aps: MeshAp[];
-    clients: MeshClient[];
-    ts: number;
-  } | null = null;
+  private readonly activeClients = new Set<TplinkHttpClient>();
+  private readonly lastOkByHost = new Map<
+    string,
+    { aps: MeshAp[]; clientsByMac: Map<string, MeshClient>; ts: number }
+  >();
 
   public constructor(settings: Settings) {
     this.s = settings;
@@ -50,24 +49,66 @@ export class TplinkClient implements TplinkClientLike {
     if (!this.s.tplinkEnabled) {
       return { aps: [], clients: [], stale: false, error: null, last_ok_ts: null };
     }
-    const ctrlIp = extractUrlHostname(this.s.tplinkHost);
-    let client: TplinkHttpClient | null = null;
+    const results: Array<Awaited<ReturnType<TplinkClient['pollSingleController']>>> = [];
+    const entries = this.s.tplinkHosts.map((hostUrl, idx) => ({ hostUrl, idx }));
+    await runWithConcurrency(entries, this.s.snmpPollConcurrency, async ({ hostUrl, idx }) => {
+      results[idx] = await this.pollSingleController(hostUrl);
+    });
 
+    const aps: MeshAp[] = [];
+    const mergedClientsByMac = new Map<string, MeshClient>();
+    const errors: string[] = [];
+    let okCount = 0;
+    let maxTs: number | null = null;
+
+    for (const res of results) {
+      if (res.ok) okCount += 1;
+      if (res.error) errors.push(res.error);
+      if (res.ts !== null && (maxTs === null || res.ts > maxTs)) {
+        maxTs = res.ts;
+      }
+      aps.push(...res.aps);
+      for (const [mac, incoming] of res.clientsByMac) {
+        const prev = mergedClientsByMac.get(mac);
+        mergedClientsByMac.set(mac, prev ? mergeClientRecord(prev, incoming) : incoming);
+      }
+    }
+
+    const clients = filterGhostDuplicates(mergedClientsByMac);
+    return {
+      aps,
+      clients,
+      stale: okCount === 0,
+      error: errors.length > 0 ? errors.join('; ') : null,
+      last_ok_ts: maxTs
+    };
+  }
+
+  public async shutdown(): Promise<void> {
+    await Promise.allSettled([...this.activeClients].map((c) => c.logout()));
+    this.activeClients.clear();
+  }
+
+  private async pollSingleController(hostUrl: string): Promise<{
+    ok: boolean;
+    aps: MeshAp[];
+    clientsByMac: Map<string, MeshClient>;
+    ts: number | null;
+    error: string | null;
+  }> {
+    const ctrlIp = extractUrlHostname(hostUrl);
+    let client: TplinkHttpClient | null = null;
     let aps: MeshAp[];
     let clientsByMac: Map<string, MeshClient>;
     let backhaulMacs: Set<string>;
     let nodeMacs: Set<string>;
 
     try {
-      client = await createTplinkHttpClient(
-        this.s.tplinkHost,
-        this.s.tplinkPassword,
-        this.s.tplinkTimeout
-      );
-      this.activeClient = client;
+      client = await createTplinkHttpClient(hostUrl, this.s.tplinkPassword, this.s.tplinkTimeout);
+      this.activeClients.add(client);
       await client.authorize();
       const status = await client.getStatus();
-      const ctrlMeta = await this.fetchFirmwareCached(client, ctrlIp ?? this.s.tplinkHost);
+      const ctrlMeta = await this.fetchFirmwareCached(client, ctrlIp ?? hostUrl);
       const topo = await this.fetchTopologyOrFallback(client);
       backhaulMacs = topo.backhaulMacs;
       nodeMacs = topo.nodeMacs;
@@ -87,33 +128,31 @@ export class TplinkClient implements TplinkClientLike {
       this.mergeStatusClients(clientsByMac, ctrlSmart, backhaulMacs, nodeMacs);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (this.lastOk) {
+      const formattedErr = `${hostUrl}: ${msg}`;
+      const cached = this.lastOkByHost.get(hostUrl);
+      if (cached) {
         return {
-          aps: this.lastOk.aps,
-          clients: this.lastOk.clients,
-          stale: true,
-          error: msg,
-          last_ok_ts: this.lastOk.ts
+          ok: false,
+          aps: cached.aps,
+          clientsByMac: cached.clientsByMac,
+          ts: cached.ts,
+          error: formattedErr
         };
       }
-      return { aps: [], clients: [], stale: true, error: msg, last_ok_ts: null };
+      return { ok: false, aps: [], clientsByMac: new Map(), ts: null, error: formattedErr };
     } finally {
-      if (client) await client.logout();
-      this.activeClient = null;
+      if (client) {
+        this.activeClients.delete(client);
+        await client.logout();
+      }
     }
 
-    const updatedAps = await this.pollSatellites(aps, ctrlIp, clientsByMac, backhaulMacs, nodeMacs);
-    const clients = filterGhostDuplicates(clientsByMac);
+    const updatedAps = (
+      await this.pollSatellites(aps, ctrlIp, clientsByMac, backhaulMacs, nodeMacs)
+    ).map((ap) => ({ ...ap, controller_ip: ctrlIp }));
     const ts = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
-    this.lastOk = { aps: updatedAps, clients, ts };
-    return { aps: updatedAps, clients, stale: false, error: null, last_ok_ts: ts };
-  }
-
-  public async shutdown(): Promise<void> {
-    if (this.activeClient) {
-      await this.activeClient.logout();
-      this.activeClient = null;
-    }
+    this.lastOkByHost.set(hostUrl, { aps: updatedAps, clientsByMac, ts });
+    return { ok: true, aps: updatedAps, clientsByMac, ts, error: null };
   }
 
   private async fetchFirmwareCached(

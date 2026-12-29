@@ -933,4 +933,112 @@ describe('server/poller offline transition semantics', () => {
       db.close();
     }
   });
+
+  it('refreshes managed device identities periodically on discoveryTimer', async () => {
+    vi.useFakeTimers();
+    const dir = mkdtempSync(join(tmpdir(), 'poller-ident-timer-'));
+    tempDirs.push(dir);
+    const dbPath = join(dir, 'metrics.db');
+    const settings = loadSettings({
+      ...TEST_AUTH_ENV,
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: dbPath,
+      LAN_CIDR: '192.168.88.0/24',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.88.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'true',
+      SWITCH_HOST: '192.168.88.2',
+      SWITCH_NAME: 'Old-Switch-Name',
+      SWITCH_SNMP_COMMUNITY: 'pub',
+      SNMP_DISCOVERY_ENABLED: 'true',
+      SNMP_DISCOVERY_INTERVAL_SECONDS: '60',
+      SNMP_METRICS_INTERVAL_SECONDS: '300',
+      SNMP_TOPO_INTERVAL_SECONDS: '300',
+      TPLINK_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      OUI_LOOKUP_ENABLED: 'false'
+    });
+    const db = new MetricsDB(dbPath, 7);
+    db.open();
+    openDbs.push(db);
+
+    let switchSysName = 'Old-Switch-Name';
+    const mockSnmp = {
+      setup: vi.fn(),
+      cleanup: vi.fn(),
+      probeDevice: vi.fn(async (ip: string) => {
+        if (ip === '192.168.88.2') {
+          return {
+            role: 'switch' as const,
+            version: '2c' as const,
+            sys_name: switchSysName,
+            sys_descr: 'CSS610-8G-2S+ SwOS v2.21',
+            bridge_mac: '78:9A:18:2C:8D:6A',
+            engine_id: null,
+            l3_forwarder: false,
+            l2_bridge: true,
+            default_route_known: true
+          };
+        }
+        return null;
+      }),
+      collectRouterMetrics: vi.fn(async () => ({
+        uptime_sec: 1000,
+        cpu_pct: 5,
+        mem_used_pct: 20,
+        temp_c: 40,
+        fan_rpm: null,
+        interfaces: []
+      })),
+      collectRouterTopo: vi.fn(async () => ({
+        router_macs: ['48:8F:5A:B6:04:BF'],
+        arp: [],
+        default_wan_if_indices: []
+      })),
+      collectSwitchMetrics: vi.fn(async () => ({
+        uptime_sec: 1000,
+        temp_c: 35,
+        fan_rpm: null,
+        ports: []
+      })),
+      collectSwitchTopo: vi.fn(async () => ({
+        bridge_mac: '78:9A:18:2C:8D:6A',
+        serial_number: null,
+        fdb: []
+      })),
+      collectLldpNeighbors: vi.fn(async () => []),
+      probeHostSnmpv3: vi.fn(async () => null)
+    } as unknown as SnmpClient;
+
+    const state = new BridgeState(settings, db, mockSnmp, {
+      poll: vi.fn(async () => ({
+        aps: [],
+        clients: [],
+        stale: true,
+        error: null,
+        last_ok_ts: null
+      })),
+      shutdown: vi.fn(async () => {})
+    });
+    try {
+      state.start();
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(state.getTopologyPayload().nodes.find((n) => n.id === 'switch')?.name).toBe(
+        'Old-Switch-Name'
+      );
+
+      switchSysName = 'DES-IT-001192';
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(state.getTopologyPayload().nodes.find((n) => n.id === 'switch')?.name).toBe(
+        'DES-IT-001192'
+      );
+    } finally {
+      state.stop();
+      vi.useRealTimers();
+    }
+  });
 });

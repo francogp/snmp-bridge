@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   buildComposeDownArgs,
   buildComposeUpArgs,
+  LINUX_DEV_COMPOSE_OVERRIDE,
   parseEnvValue,
+  resolveComposeFiles,
   resolveHealthUrl,
   resolveNpmCommand
 } from '../scripts/devUtils.ts';
@@ -41,35 +43,56 @@ describe('scripts/devUtils helpers', () => {
   });
 
   it('builds safe compose down args without -v so persistent volumes are preserved', () => {
-    const args = buildComposeDownArgs('compose.dev.yaml');
+    const args = buildComposeDownArgs(['compose.dev.yaml']);
     expect(args).toEqual(['compose', '-f', 'compose.dev.yaml', 'down']);
     expect(args).not.toContain('-v');
     expect(args).not.toContain('--volumes');
+    expect(buildComposeDownArgs(['compose.dev.yaml', 'compose.dev.linux.yaml'])).toEqual([
+      'compose',
+      '-f',
+      'compose.dev.yaml',
+      '-f',
+      'compose.dev.linux.yaml',
+      'down'
+    ]);
   });
 
   it('builds compose up args without --build by default and supports explicit rebuild', () => {
-    expect(buildComposeUpArgs('compose.dev.yaml')).toEqual([
+    expect(buildComposeUpArgs(['compose.dev.yaml'])).toEqual([
       'compose',
       '-f',
       'compose.dev.yaml',
       'up',
       '-d'
     ]);
-    expect(buildComposeUpArgs('compose.dev.yaml', true)).toEqual([
+    expect(buildComposeUpArgs(['compose.dev.yaml', 'compose.dev.linux.yaml'], true)).toEqual([
       'compose',
       '-f',
       'compose.dev.yaml',
+      '-f',
+      'compose.dev.linux.yaml',
       'up',
       '-d',
       '--build'
     ]);
-    expect(buildComposeUpArgs('compose.yaml')).toEqual([
+    expect(buildComposeUpArgs(['compose.yaml'])).toEqual([
       'compose',
       '-f',
       'compose.yaml',
       'up',
       '-d'
     ]);
+  });
+
+  it('appends Linux host-network override only on Linux for default compose.dev.yaml when present', () => {
+    expect(resolveComposeFiles('compose.dev.yaml', 'linux', true)).toEqual([
+      'compose.dev.yaml',
+      LINUX_DEV_COMPOSE_OVERRIDE
+    ]);
+    expect(resolveComposeFiles('compose.dev.yaml', 'linux', false)).toEqual(['compose.dev.yaml']);
+    expect(resolveComposeFiles('compose.dev.yaml', 'win32', true)).toEqual(['compose.dev.yaml']);
+    expect(resolveComposeFiles('compose.dev.yaml', 'darwin', true)).toEqual(['compose.dev.yaml']);
+    expect(resolveComposeFiles('compose.yaml', 'linux', true)).toEqual(['compose.yaml']);
   });
 
   it('resolves validated loopback health URLs from BRIDGE_PORT', () => {

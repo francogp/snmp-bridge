@@ -745,4 +745,92 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
     expect(payload.nodes.some((n) => n.id === 'hub:switch:192.168.1.168:if1')).toBe(false);
     expect(payload.links.some((l) => l.source === 'switch:192.168.1.168')).toBe(false);
   });
+
+  it('retains last known MAC on stale switches via device macs or router ARP fallback', () => {
+    const router = makeRouterDevice(
+      'router',
+      '192.168.88.1',
+      'Internet-ITT',
+      ['48:8F:5A:B6:04:BF'],
+      1,
+      'sfp-wan',
+      [{ if_index: 2, ip: '192.168.88.6', mac: 'AA:BB:CC:DD:EE:FF' }]
+    );
+    const staleWithMacs: ManagedDevice = {
+      id: 'switch:192.168.100.7',
+      ip: '192.168.100.7',
+      name: 'Telefonia',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'CSS610-8G-2S+ SwOS v2.21',
+      macs: new Set(['F4:1E:57:E8:7C:54']),
+      metrics: null,
+      topo: null,
+      last_ok_ts: 900,
+      miss_count: 3
+    };
+    const staleWithArpOnly: ManagedDevice = {
+      id: 'switch:192.168.88.6',
+      ip: '192.168.88.6',
+      name: 'Telefonia-ARP',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'CSS610-8G-2S+ SwOS v2.21',
+      macs: new Set(),
+      metrics: null,
+      topo: null,
+      last_ok_ts: 900,
+      miss_count: 3
+    };
+
+    const settings = loadSettings({
+      ...TEST_AUTH_ENV,
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: ':memory:',
+      LAN_CIDR: '192.168.88.0/24',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.88.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      OUI_LOOKUP_ENABLED: 'false'
+    });
+    const input: TopologyBuildInput = {
+      settings,
+      devices: new Map<string, ManagedDevice>([
+        [router.id, router],
+        [staleWithMacs.id, staleWithMacs],
+        [staleWithArpOnly.id, staleWithArpOnly]
+      ]),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => null } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      dhcpLeases: new Map(),
+      localArpRows: [],
+      freshLocalArpRows: [],
+      nodeOverrides: new Map(),
+      nodeIdentities: new Map(),
+      portAnchors: new Map(),
+      offlineNodes: new Map(),
+      lastKnownNodes: new Map(),
+      lastKnownLinks: new Map(),
+      lastOnlineTs: new Map(),
+      hostSnmpStats: new Map(),
+      nowTs: 1000
+    };
+
+    const { payload } = buildTopologyPayload(input);
+    const nodeA = payload.nodes.find((n) => n.id === staleWithMacs.id);
+    const nodeB = payload.nodes.find((n) => n.id === staleWithArpOnly.id);
+    expect(nodeA?.status).toBe('stale');
+    expect(nodeA?.mac).toBe('F4:1E:57:E8:7C:54');
+    expect(nodeB?.status).toBe('stale');
+    expect(nodeB?.mac).toBe('AA:BB:CC:DD:EE:FF');
+  });
 });

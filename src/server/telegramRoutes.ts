@@ -62,6 +62,7 @@ const PATCH_ALLOWED_KEYS = new Set([
   'notify_new_intruder',
   'notify_ip_conflict',
   'notify_topology_move',
+  'notify_security_anomaly',
   'cooldown_sec'
 ]);
 
@@ -130,6 +131,7 @@ async function buildMePayload(
       notify_new_intruder: row?.notify_new_intruder ?? false,
       notify_ip_conflict: row?.notify_ip_conflict ?? false,
       notify_topology_move: row?.notify_topology_move ?? false,
+      notify_security_anomaly: row?.notify_security_anomaly ?? false,
       cooldown_sec: resolveEffectiveCooldownSec(
         row?.cooldown_sec ?? null,
         state.s.telegramCooldownSeconds,
@@ -183,6 +185,7 @@ interface ParsedTelegramSettingsPatch {
     readonly notify_new_intruder: boolean;
     readonly notify_ip_conflict: boolean;
     readonly notify_topology_move: boolean;
+    readonly notify_security_anomaly: boolean;
     readonly cooldown_sec: number | null;
     readonly updated_at: number;
   };
@@ -342,6 +345,10 @@ function parseTelegramSettingsPatch(
         patch.notify_topology_move !== undefined
           ? Boolean(patch.notify_topology_move)
           : (prev?.notify_topology_move ?? false),
+      notify_security_anomaly:
+        patch.notify_security_anomaly !== undefined
+          ? Boolean(patch.notify_security_anomaly)
+          : (prev?.notify_security_anomaly ?? false),
       cooldown_sec: cooldownParsed.value,
       updated_at: nowUnixSec()
     },
@@ -362,6 +369,7 @@ function applyTelegramSettingsSideEffects(
   if (!nextEntry.notify_new_intruder) disabledGlobals.add('global:new_intruder');
   if (!nextEntry.notify_ip_conflict) disabledGlobals.add('global:ip_conflict');
   if (!nextEntry.notify_topology_move) disabledGlobals.add('global:topology_move');
+  if (!nextEntry.notify_security_anomaly) disabledGlobals.add('global:security_anomaly');
 
   const conn = state.db.getConnection();
   const superAdminLower = state.s.authAdminUser.trim().toLowerCase();

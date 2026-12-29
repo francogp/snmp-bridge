@@ -40,12 +40,22 @@ export interface HistorySampleWan {
   readonly tx_mbps_avg: number | null;
   readonly rx_mbps_max: number | null;
   readonly tx_mbps_max: number | null;
+  readonly in_err_rate_avg: number | null;
+  readonly out_err_rate_avg: number | null;
+  readonly rx_dbm_avg: number | null;
+  readonly tx_dbm_avg: number | null;
+  readonly sfp_temp_c_avg: number | null;
 }
 
 export interface HistorySamplePort {
   readonly ts: number;
   readonly rx_mbps_avg: number | null;
   readonly tx_mbps_avg: number | null;
+  readonly in_err_rate_avg: number | null;
+  readonly out_err_rate_avg: number | null;
+  readonly rx_dbm_avg: number | null;
+  readonly tx_dbm_avg: number | null;
+  readonly sfp_temp_c_avg: number | null;
 }
 
 export interface DbHistoryPayload {
@@ -107,7 +117,27 @@ const ROUTER_METRIC_FIELDS = [
   'temp_c_max'
 ] as const;
 
-const WAN_METRIC_FIELDS = ['rx_mbps_avg', 'tx_mbps_avg', 'rx_mbps_max', 'tx_mbps_max'] as const;
+const WAN_METRIC_FIELDS = [
+  'rx_mbps_avg',
+  'tx_mbps_avg',
+  'rx_mbps_max',
+  'tx_mbps_max',
+  'in_err_rate_avg',
+  'out_err_rate_avg',
+  'rx_dbm_avg',
+  'tx_dbm_avg',
+  'sfp_temp_c_avg'
+] as const;
+
+const PORT_METRIC_FIELDS = [
+  'rx_mbps_avg',
+  'tx_mbps_avg',
+  'in_err_rate_avg',
+  'out_err_rate_avg',
+  'rx_dbm_avg',
+  'tx_dbm_avg',
+  'sfp_temp_c_avg'
+] as const;
 
 function mapRouterRow(r: Record<string, unknown>): HistorySampleRouter {
   return mapMetricRow<HistorySampleRouter>(r, ROUTER_METRIC_FIELDS);
@@ -182,7 +212,8 @@ function queryWanSeries(
   if (useHourly) {
     const hourlyRows = db
       .prepare(
-        `SELECT if_name, ts_hour AS bts, rx_mbps_avg, tx_mbps_avg, rx_mbps_max, tx_mbps_max
+        `SELECT if_name, ts_hour AS bts, rx_mbps_avg, tx_mbps_avg, rx_mbps_max, tx_mbps_max,
+                in_err_rate_avg, out_err_rate_avg, rx_dbm_avg, tx_dbm_avg, sfp_temp_c_avg
          FROM interface_samples_hourly
          WHERE device = ? AND if_name IN (${placeholders}) AND ts_hour >= ?
          ORDER BY if_name ASC, ts_hour ASC`
@@ -202,7 +233,12 @@ function queryWanSeries(
               ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
               ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg,
               ROUND(MAX(rx_mbps), 2) AS rx_mbps_max,
-              ROUND(MAX(tx_mbps), 2) AS tx_mbps_max
+              ROUND(MAX(tx_mbps), 2) AS tx_mbps_max,
+              ROUND(AVG(in_err_rate), 2) AS in_err_rate_avg,
+              ROUND(AVG(out_err_rate), 2) AS out_err_rate_avg,
+              ROUND(AVG(rx_dbm), 2) AS rx_dbm_avg,
+              ROUND(AVG(tx_dbm), 2) AS tx_dbm_avg,
+              ROUND(AVG(sfp_temp_c), 2) AS sfp_temp_c_avg
        FROM interface_samples
        WHERE device = ? AND if_name IN (${placeholders}) AND ts >= ?
        GROUP BY if_name, bts
@@ -274,12 +310,8 @@ function appendPortRows(
   ensure: (ifName: string) => Map<number, HistorySamplePort>
 ): void {
   for (const r of rows) {
-    const ts = Number(r.bts ?? 0);
-    ensure(asText(r.if_name)).set(ts, {
-      ts,
-      rx_mbps_avg: numOrNull(r.rx_mbps_avg),
-      tx_mbps_avg: numOrNull(r.tx_mbps_avg)
-    });
+    const sample = mapMetricRow<HistorySamplePort>(r, PORT_METRIC_FIELDS);
+    ensure(asText(r.if_name)).set(sample.ts, sample);
   }
 }
 
@@ -295,7 +327,8 @@ function querySwitchPortsSingle(
   if (useHourly) {
     const hourlyRows = db
       .prepare(
-        `SELECT if_name, ts_hour AS bts, rx_mbps_avg, tx_mbps_avg
+        `SELECT if_name, ts_hour AS bts, rx_mbps_avg, tx_mbps_avg,
+                in_err_rate_avg, out_err_rate_avg, rx_dbm_avg, tx_dbm_avg, sfp_temp_c_avg
          FROM interface_samples_hourly
          WHERE device = ? AND ts_hour >= ?
          ORDER BY if_name ASC, ts_hour ASC`
@@ -308,7 +341,12 @@ function querySwitchPortsSingle(
       `SELECT if_name,
               (ts - (ts % ?)) AS bts,
               ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
-              ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg
+              ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg,
+              ROUND(AVG(in_err_rate), 2) AS in_err_rate_avg,
+              ROUND(AVG(out_err_rate), 2) AS out_err_rate_avg,
+              ROUND(AVG(rx_dbm), 2) AS rx_dbm_avg,
+              ROUND(AVG(tx_dbm), 2) AS tx_dbm_avg,
+              ROUND(AVG(sfp_temp_c), 2) AS sfp_temp_c_avg
        FROM interface_samples
        WHERE device = ? AND ts >= ?
        GROUP BY if_name, bts
@@ -428,23 +466,32 @@ function querySwitchPortHistoryAll(
   const recordRow = (r: Record<string, unknown>): void => {
     const dev = asText(r.device);
     const ifName = asText(r.if_name);
-    const ts = Number(r.bts ?? 0);
-    const rx = numOrNull(r.rx_mbps_avg);
-    const tx = numOrNull(r.tx_mbps_avg);
+    const sample = mapMetricRow<HistorySamplePort>(r, PORT_METRIC_FIELDS);
     const key = `${dev}\u0000${ifName}`;
-    if ((rx ?? 0) > 0 || (tx ?? 0) > 0) activeKeys.add(key);
+    if (
+      (sample.rx_mbps_avg ?? 0) > 0 ||
+      (sample.tx_mbps_avg ?? 0) > 0 ||
+      (sample.in_err_rate_avg ?? 0) > 0 ||
+      (sample.out_err_rate_avg ?? 0) > 0 ||
+      sample.rx_dbm_avg !== null ||
+      sample.tx_dbm_avg !== null ||
+      sample.sfp_temp_c_avg !== null
+    ) {
+      activeKeys.add(key);
+    }
     let map = grouped.get(key);
     if (!map) {
       map = new Map<number, HistorySamplePort>();
       grouped.set(key, map);
     }
-    map.set(ts, { ts, rx_mbps_avg: rx, tx_mbps_avg: tx });
+    map.set(sample.ts, sample);
   };
 
   if (useHourly) {
     const hourlyRows = db
       .prepare(
-        `SELECT device, if_name, ts_hour AS bts, rx_mbps_avg, tx_mbps_avg
+        `SELECT device, if_name, ts_hour AS bts, rx_mbps_avg, tx_mbps_avg,
+                in_err_rate_avg, out_err_rate_avg, rx_dbm_avg, tx_dbm_avg, sfp_temp_c_avg
          FROM interface_samples_hourly
          WHERE device IN (${placeholders}) AND ts_hour >= ?
          ORDER BY device ASC, if_name ASC, ts_hour ASC`
@@ -459,7 +506,12 @@ function querySwitchPortHistoryAll(
               if_name,
               (ts - (ts % ?)) AS bts,
               ROUND(AVG(rx_mbps), 2) AS rx_mbps_avg,
-              ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg
+              ROUND(AVG(tx_mbps), 2) AS tx_mbps_avg,
+              ROUND(AVG(in_err_rate), 2) AS in_err_rate_avg,
+              ROUND(AVG(out_err_rate), 2) AS out_err_rate_avg,
+              ROUND(AVG(rx_dbm), 2) AS rx_dbm_avg,
+              ROUND(AVG(tx_dbm), 2) AS tx_dbm_avg,
+              ROUND(AVG(sfp_temp_c), 2) AS sfp_temp_c_avg
        FROM interface_samples
        WHERE device IN (${placeholders}) AND ts >= ?
        GROUP BY device, if_name, bts

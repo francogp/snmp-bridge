@@ -84,7 +84,8 @@ const SMALL_ICON = 13;
 const GLOBAL_EVENT_EXAMPLES: Readonly<Record<TelegramGlobalEventKey, string>> = {
   new_intruder: 'Un equipo nuevo con MAC desconocida entra por DHCP o ARP.',
   ip_conflict: 'Dos dispositivos reportan la misma IP (ej. 192.168.1.50) en la red.',
-  topology_move: 'Un servidor cableado cambia de eth2 a eth4 en el switch o router.'
+  topology_move: 'Un servidor cableado cambia de eth2 a eth4 en el switch o router.',
+  security_anomaly: 'Alerta crítica por suplantación de identidad gestionada o MAC spoofing.'
 };
 const SORT_ICON = 11;
 const ES_COLLATOR = new Intl.Collator('es', { sensitivity: 'base' });
@@ -581,6 +582,8 @@ export function createTelegramSettingsTab(
       if (ipChk) ipChk.checked = settings.notify_ip_conflict;
       const moveChk = globalChecks.get('topology_move');
       if (moveChk) moveChk.checked = settings.notify_topology_move;
+      const secChk = globalChecks.get('security_anomaly');
+      if (secChk) secChk.checked = settings.notify_security_anomaly;
     }
 
     chatWrap.hidden = false;
@@ -805,7 +808,8 @@ export function createTelegramSettingsTab(
       cooldown_sec: rawCd ? Number.parseInt(rawCd, 10) : null,
       notify_new_intruder: globalChecks.get('new_intruder')?.checked ?? false,
       notify_ip_conflict: globalChecks.get('ip_conflict')?.checked ?? false,
-      notify_topology_move: globalChecks.get('topology_move')?.checked ?? false
+      notify_topology_move: globalChecks.get('topology_move')?.checked ?? false,
+      notify_security_anomaly: globalChecks.get('security_anomaly')?.checked ?? false
     };
     const patch: UserTelegramSettingsPatch = canEditDest
       ? {

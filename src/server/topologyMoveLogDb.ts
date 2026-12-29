@@ -12,7 +12,7 @@ import {
   type TopologyMoveLogListPayload,
   type TopologyMoveOutcome
 } from '../shared/topologyMoveLog.ts';
-import { clampLogLimit, escapeLikePattern } from './logDbHelpers.ts';
+import { clampLogLimit, escapeLikePattern, pruneLogTableByMaxRows } from './logDbHelpers.ts';
 import { runInImmediateTx } from './usersDb.ts';
 
 export const TOPOLOGY_MOVE_LOGS_DROP_TABLES_SQL = `
@@ -91,7 +91,6 @@ export function insertTopologyMoveLog(
   maxRows: number = TOPOLOGY_MOVE_LOG_MAX_ROWS
 ): number {
   const ts = entry.ts ?? Temporal.Now.instant().epochMilliseconds;
-  const quota = Math.max(1, Math.trunc(maxRows));
   return runInImmediateTx(conn, () => {
     const info = conn
       .prepare(
@@ -109,15 +108,7 @@ export function insertTopologyMoveLog(
         entry.to_parent_id,
         entry.outcome
       );
-    conn
-      .prepare(
-        `DELETE FROM topology_move_logs
-         WHERE id <= COALESCE(
-           (SELECT id FROM topology_move_logs ORDER BY id DESC LIMIT 1 OFFSET ?),
-           -1
-         )`
-      )
-      .run(quota);
+    pruneLogTableByMaxRows(conn, 'topology_move_logs', maxRows);
     return Number(info.lastInsertRowid);
   });
 }

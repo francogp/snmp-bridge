@@ -611,7 +611,7 @@ describe('ui/plugin', () => {
     const panel = createAlertsPanel('http://all-cats.local', { onSelectNode: vi.fn() });
     panel.update([base]);
     const catLabels = [...panel.element.querySelectorAll('.sb-alert-chk-cat')];
-    expect(catLabels).toHaveLength(14);
+    expect(catLabels).toHaveLength(15);
     expect(catLabels.every((el) => el.classList.contains('sb-alert-chk-empty'))).toBe(true);
     panel.destroy();
   });
@@ -846,6 +846,20 @@ describe('ui/plugin', () => {
     // Hostname / sys_descr heuristics
     expect(resolveDeviceKind({ id: 'h5', name: 'NB-FRANCO', type: 'host' })).toBe('laptop');
     expect(resolveDeviceKind({ id: 'h6', name: 'iPhone-Juan', type: 'wifi_client' })).toBe('phone');
+    expect(
+      resolveDeviceKind({
+        id: 'v1',
+        name: '192.168.100.201',
+        type: 'host',
+        vendor: 'Grandstream Networks, Inc.'
+      })
+    ).toBe('voip');
+    expect(resolveDeviceKind({ id: 'v2', name: 'CENTRAL-ADMIN', type: 'host' })).toBe('voip');
+    expect(resolveDeviceKind({ id: 'v3', name: 'VoIP-10', type: 'host' })).toBe('voip');
+    expect(DEVICE_KIND_LABELS_ES.phone).toBe('Móvil / Celular');
+    expect(DEVICE_KIND_LABELS_ES.voip).toBe('Teléfono / VoIP');
+    expect(FA_DEVICE_ICONS.voip.path.length).toBeGreaterThan(10);
+    expect(FA_DEVICE_ICONS.voip.path).not.toBe(FA_DEVICE_ICONS.phone.path);
     expect(resolveDeviceKind({ id: 'h7', name: 'IMP-CONTABLE', type: 'host' })).toBe('printer');
     // Homelab / IoT heuristics
     expect(resolveDeviceKind({ id: 'i1', name: 'iPad-Living', type: 'wifi_client' })).toBe(

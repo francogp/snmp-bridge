@@ -12,6 +12,7 @@ import {
 import { type AlertCategory, type AlertLevel, hasValidRssi } from './alertRegistry.ts';
 import { type AlertIconKey, resolveDeviceKind } from './deviceKindResolver.ts';
 import { fullestDisk } from './diskFormat.ts';
+import { formatLinkQualitySummary } from './linkQuality.ts';
 import {
   DEFAULT_THRESHOLDS,
   evalFanStatus,
@@ -19,7 +20,12 @@ import {
   resolveThresholdsForKind,
   type ThresholdsConfig
 } from './thresholds.ts';
-import { isReceptacleFull, PRINTER_PRIMARY_INK_COLORS, type TopologyNode } from './types.ts';
+import {
+  isReceptacleFull,
+  type PortQualityMetrics,
+  PRINTER_PRIMARY_INK_COLORS,
+  type TopologyNode
+} from './types.ts';
 
 export type { AlertCategory, AlertLevel };
 export type ConnectivityState = 'online' | 'offline' | 'stale' | 'inactive';
@@ -356,6 +362,7 @@ export function getNodeAlerts(
   pushFanAlerts(node, th, alerts);
   pushPrinterAlerts(node, th, alerts);
   pushWifiAlerts(node, th, alerts);
+  pushLinkQualityAlerts(node, alerts);
   return alerts;
 }
 
@@ -565,4 +572,36 @@ function pushPrinterAlerts(node: TopologyNode, th: MetricThresholds, alerts: Nod
   const inkState = collectPrinterInkAlerts(p, th, alerts);
   pushPrinterFlagAlerts(p, inkState, alerts);
   pushPrinterAlertTableEntries(p, alerts);
+}
+
+function pushPortQualityAlert(
+  portName: string,
+  q: PortQualityMetrics | undefined,
+  alerts: NodeAlert[]
+): void {
+  if (!q || q.quality === 'ok') return;
+  const summary = formatLinkQualitySummary(q);
+  alerts.push({
+    icon: 'linkQuality',
+    level: q.quality,
+    label: summary
+      ? `Calidad de enlace degradada en ${portName} (${summary})`
+      : `Calidad de enlace degradada en ${portName}`,
+    category: 'link_quality',
+    signalKey: `link_quality:${portName}`
+  });
+}
+
+function pushLinkQualityAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
+  if (node.type === 'switch') {
+    for (const p of node.details?.ports ?? []) {
+      pushPortQualityAlert(p.display || p.port, p.quality, alerts);
+    }
+    return;
+  }
+  if (node.type === 'router') {
+    for (const iface of node.details?.interfaces ?? []) {
+      pushPortQualityAlert(iface.name, iface.quality, alerts);
+    }
+  }
 }

@@ -15,7 +15,7 @@ import {
 } from '../shared/alertRegistry.ts';
 import type { AuthRole } from '../shared/auth.ts';
 import { resolveDeviceKind } from '../shared/deviceKindResolver.ts';
-import { shortPortLabel } from '../shared/format.ts';
+import { normalizeTopologyPortKey } from '../shared/format.ts';
 import {
   type ConnectivityState,
   getNodeAlerts,
@@ -23,6 +23,7 @@ import {
   resolveConnectivityState
 } from '../shared/nodeAlerts.ts';
 import { isRouterFallbackLinkLabel } from '../shared/routerFallbackLabels.ts';
+import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
 import {
   resolveEffectiveCooldownSec,
   type TelegramNotificationEvent,
@@ -103,14 +104,6 @@ const TOPOLOGY_MOVE_BATCH_META: NodeMetaSnapshot = {
   mac: null,
   parentId: null
 };
-const PORT_ALIAS_PAREN_RE = /\s*\([^)]*\)/g;
-const WHITESPACE_RE = /\s+/g;
-
-function normalizeTopologyPortKey(rawLabel: string): string {
-  const base = rawLabel.replace(PORT_ALIAS_PAREN_RE, '').trim();
-  if (!base) return '';
-  return shortPortLabel(base).toLowerCase().replace(WHITESPACE_RE, '');
-}
 
 function resolveMoveNodeName(nodesById: ReadonlyMap<string, TopologyNode>, nodeId: string): string {
   const name = nodesById.get(nodeId)?.name.trim();
@@ -156,6 +149,7 @@ interface EvaluateContext {
   readonly isBaseline: boolean;
   readonly changed: Map<string, DbTelegramDeliveryState>;
   readonly offlineConfirmedThisPoll: Set<string>;
+  readonly securityAnomalies: readonly SecurityAnomalyEvent[];
 }
 
 interface UserEvalTarget {
@@ -633,6 +627,9 @@ export class TelegramEvaluator {
     ts: number,
     deliverySeq: number
   ): TelegramNotificationEvent {
+    const location = alertKey.startsWith('link_quality:')
+      ? alertKey.slice('link_quality:'.length)
+      : undefined;
     return {
       deliverySeq,
       usernameLower: user,
@@ -643,6 +640,7 @@ export class TelegramEvaluator {
       nodeName: meta.name,
       ip: meta.ip,
       mac: meta.mac,
+      ...(location ? { location } : {}),
       alertKey,
       iconKey,
       kind,
@@ -1485,6 +1483,47 @@ export class TelegramEvaluator {
     return nowTs - refTs >= effectiveCooldown;
   }
 
+  private emitGlobalImmediateEvent(opts: {
+    readonly target: UserEvalTarget;
+    readonly ctx: EvaluateContext;
+    readonly nodeId: string;
+    readonly meta: NodeMetaSnapshot;
+    readonly alertKey: string;
+    readonly iconKey: 'topology_move' | 'security_anomaly';
+    readonly reason: string;
+  }): void {
+    const mKey = dKey(opts.target.user, opts.nodeId, opts.alertKey);
+    const seq = this.nextSeq();
+    const row: DeliveryTrack = {
+      username_lower: opts.target.user,
+      node_id: opts.nodeId,
+      alert_key: opts.alertKey,
+      state: 'resolved',
+      first_seen_ts: opts.ctx.nowTs,
+      last_seen_ts: opts.ctx.nowTs,
+      last_sent_ts: null,
+      deliverySeq: seq,
+      pendingRecoveryOnAck: null
+    };
+    this.deliveryCache.set(mKey, row);
+    this.markChanged(opts.ctx.changed, row);
+    this.enqueue(
+      this.makeEvent(
+        opts.target.user,
+        opts.target.role,
+        opts.target.dest,
+        opts.nodeId,
+        opts.meta,
+        opts.alertKey,
+        opts.iconKey,
+        'alert',
+        opts.reason,
+        opts.ctx.nowTs,
+        seq
+      )
+    );
+  }
+
   private emitTopologyMoveEvent(
     target: UserEvalTarget,
     ctx: EvaluateContext,
@@ -1492,36 +1531,15 @@ export class TelegramEvaluator {
     meta: NodeMetaSnapshot,
     reason: string
   ): void {
-    const mKey = dKey(target.user, nodeId, 'global:topology_move');
-    const seq = this.nextSeq();
-    const row: DeliveryTrack = {
-      username_lower: target.user,
-      node_id: nodeId,
-      alert_key: 'global:topology_move',
-      state: 'resolved',
-      first_seen_ts: ctx.nowTs,
-      last_seen_ts: ctx.nowTs,
-      last_sent_ts: null,
-      deliverySeq: seq,
-      pendingRecoveryOnAck: null
-    };
-    this.deliveryCache.set(mKey, row);
-    this.markChanged(ctx.changed, row);
-    this.enqueue(
-      this.makeEvent(
-        target.user,
-        target.role,
-        target.dest,
-        nodeId,
-        meta,
-        'global:topology_move',
-        'topology_move',
-        'alert',
-        reason,
-        ctx.nowTs,
-        seq
-      )
-    );
+    this.emitGlobalImmediateEvent({
+      target,
+      ctx,
+      nodeId,
+      meta,
+      alertKey: 'global:topology_move',
+      iconKey: 'topology_move',
+      reason
+    });
   }
 
   private evaluateGlobalTopologyMoves(target: UserEvalTarget, ctx: EvaluateContext): void {
@@ -1680,7 +1698,8 @@ export class TelegramEvaluator {
     thresholds: ThresholdsConfig,
     nowTs: number,
     baselineReady: boolean,
-    offlineNodes: ReadonlyMap<string, DbOfflineNode> = new Map()
+    offlineNodes: ReadonlyMap<string, DbOfflineNode> = new Map(),
+    securityAnomalies: readonly SecurityAnomalyEvent[] = []
   ): void {
     if (!baselineReady) return;
     const isBaseline = !this.baselineCommitted;
@@ -1733,7 +1752,8 @@ export class TelegramEvaluator {
       nowTs,
       isBaseline,
       changed,
-      offlineConfirmedThisPoll: new Set<string>()
+      offlineConfirmedThisPoll: new Set<string>(),
+      securityAnomalies
     };
 
     for (const [user, contact] of activeAccounts) {
@@ -1744,6 +1764,30 @@ export class TelegramEvaluator {
     this.baselineCommitted = true;
     if (changed.size > 0) {
       upsertTelegramDeliveryStates(this.db.getConnection(), [...changed.values()]);
+    }
+  }
+
+  private evaluateGlobalSecurityAnomalies(target: UserEvalTarget, ctx: EvaluateContext): void {
+    if (ctx.isBaseline || ctx.securityAnomalies.length === 0) return;
+    for (const ev of ctx.securityAnomalies) {
+      if (ev.severity !== 'crit') continue;
+      const trackNodeId = ev.mac ? `${ev.node_id}:${ev.mac}` : ev.node_id;
+      const mKey = dKey(target.user, trackNodeId, 'global:security_anomaly');
+      const existing = this.deliveryCache.get(mKey);
+      if (existing) {
+        const refTs =
+          existing.last_sent_ts !== null ? existing.last_sent_ts : existing.first_seen_ts;
+        if (ctx.nowTs - refTs < target.effectiveCooldown) continue;
+      }
+      this.emitGlobalImmediateEvent({
+        target,
+        ctx,
+        nodeId: trackNodeId,
+        meta: { name: ev.node_name, ip: ev.ip, mac: ev.mac, parentId: null },
+        alertKey: 'global:security_anomaly',
+        iconKey: 'security_anomaly',
+        reason: ev.detail
+      });
     }
   }
 
@@ -1773,5 +1817,6 @@ export class TelegramEvaluator {
     if (settings.notify_new_intruder) this.evaluateGlobalNewIntruder(target, ctx);
     if (settings.notify_ip_conflict) this.evaluateGlobalIpConflict(target, ctx);
     if (settings.notify_topology_move) this.evaluateGlobalTopologyMoves(target, ctx);
+    if (settings.notify_security_anomaly) this.evaluateGlobalSecurityAnomalies(target, ctx);
   }
 }

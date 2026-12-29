@@ -10,6 +10,7 @@ import {
 } from '../shared/thresholds.ts';
 import {
   isReceptacleFull,
+  type PortQualityMetrics,
   PRINTER_PRIMARY_INK_COLORS,
   type PrinterSupply,
   resolvePrinterTotalPages,
@@ -20,6 +21,7 @@ import {
   formatCameraStatus,
   formatDiskStatus,
   formatDuplex,
+  formatPortHealthCell,
   formatPortStatus,
   formatPrinterAlertSeverity,
   formatPrinterCoverStatus,
@@ -153,6 +155,21 @@ function appendNvrSections(panel: HTMLElement, node: Extract<TopologyNode, { typ
   appendNvrCameras(panel, node);
 }
 
+function createPortHealthCell(quality?: PortQualityMetrics): HTMLTableCellElement {
+  const health = formatPortHealthCell(quality);
+  const td = hEl('td');
+  const badgeCls =
+    health.level === 'crit'
+      ? 'sb-lq-badge sb-lq-badge--crit'
+      : health.level === 'warn'
+        ? 'sb-lq-badge sb-lq-badge--warn'
+        : 'sb-lq-badge';
+  const badge = hEl('span', badgeCls, health.text);
+  if (health.tooltip) badge.title = health.tooltip;
+  td.appendChild(badge);
+  return td;
+}
+
 function appendSwitchPorts(
   panel: HTMLElement,
   node: Extract<TopologyNode, { type: 'switch' }>
@@ -166,7 +183,7 @@ function appendSwitchPorts(
       `Puertos (${node.ports_up ?? 0}/${node.ports_total ?? ports.length} activos)`
     )
   );
-  const tbl = createDetailTable(['Puerto', 'Estado', 'Vel.', 'RX/TX Mbps']);
+  const tbl = createDetailTable(['Puerto', 'Estado', 'Vel.', 'RX/TX Mbps', 'Salud']);
   for (const p of ports) {
     const tr = hEl('tr');
     tr.appendChild(hEl('td', '', p.display ?? p.port));
@@ -178,8 +195,14 @@ function appendSwitchPorts(
         p.is_uplink ? undefined : buildTechnicalHint(p.status, pLabel)
       )
     );
-    tr.appendChild(hEl('td', '', p.speed_mbps ? `${p.speed_mbps}` : '-'));
+    const speedCell = hEl(
+      'td',
+      p.speed_mbps && p.speed_mbps < SLOW_PORT_MBPS && !p.is_uplink ? 'sb-port-slow' : '',
+      p.speed_mbps ? `${p.speed_mbps}` : '-'
+    );
+    tr.appendChild(speedCell);
     tr.appendChild(hEl('td', '', formatRatePair(p.rx_mbps, p.tx_mbps)));
+    tr.appendChild(createPortHealthCell(p.quality));
     tbl.appendChild(tr);
   }
   panel.appendChild(tbl);
@@ -192,7 +215,7 @@ function appendRouterInterfaces(
   const interfaces = node.details?.interfaces;
   if (!interfaces) return;
   panel.appendChild(hEl('div', 'sb-dp-sec', 'Interfaces'));
-  const tbl = createDetailTable(['Interfaz', 'Estado', 'RX/TX Mbps']);
+  const tbl = createDetailTable(['Interfaz', 'Estado', 'RX/TX Mbps', 'Salud']);
   for (const it of interfaces) {
     const tr = hEl('tr');
     tr.appendChild(hEl('td', '', it.name));
@@ -205,6 +228,7 @@ function appendRouterInterfaces(
       )
     );
     tr.appendChild(hEl('td', '', formatRatePair(it.rx_mbps, it.tx_mbps)));
+    tr.appendChild(createPortHealthCell(it.quality));
     tbl.appendChild(tr);
   }
   panel.appendChild(tbl);

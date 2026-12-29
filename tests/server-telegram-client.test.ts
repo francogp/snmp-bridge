@@ -4,7 +4,8 @@ import { redactTelegramSecrets, TelegramClient } from '../src/server/telegramCli
 import {
   escapeTelegramHtml,
   formatTelegramBatchHtml,
-  formatTelegramEventHtml
+  formatTelegramEventHtml,
+  formatTelegramTestHtml
 } from '../src/server/telegramFormat.ts';
 import type { TelegramNotificationEvent } from '../src/shared/telegram.ts';
 
@@ -55,9 +56,16 @@ describe('Phase 3: telegramFormat & TelegramClient', () => {
     );
     const chunks = formatTelegramBatchHtml(many, 'Homelab');
     expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0]).toContain('<b><u>Homelab</u></b>');
+    expect(chunks[0]).toContain('\n──────────\n');
     for (const c of chunks) {
       expect(c.length).toBeLessThanOrEqual(4096);
     }
+    expect(html).toContain('<blockquote>');
+    expect(html).toContain('<b><i>Motivo:</i></b>');
+    expect(html).toContain('<u>NAS &lt;Main&gt; &amp; Backup</u>');
+    expect(formatTelegramTestHtml('CEVT')).toContain('<u>CEVT</u>');
+    expect(formatTelegramTestHtml('CEVT')).toContain('<blockquote>');
   });
 
   it('redacts Telegram bot tokens from URLs and error messages', () => {

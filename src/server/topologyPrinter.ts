@@ -74,7 +74,7 @@ export function applyPrinterEnrichment(
     if (isRetainedOrWol(n.source)) continue;
     if (n.ip) liveCountByIp.set(n.ip, (liveCountByIp.get(n.ip) ?? 0) + 1);
   }
-  const promotedLinks = new Map<string, { status: 'up'; label: string }>();
+  const promotedLinks = new Map<string, { status: 'up'; label?: string }>();
   const outNodes = nodes.map((node) => {
     if (node.type !== 'host' && node.type !== 'wifi_client') return node;
     if (isRetainedOrWol(node.source)) return node;
@@ -90,13 +90,15 @@ export function applyPrinterEnrichment(
         status: 'up',
         label: formatRouterFallbackLinkLabel(`snmpv${ver}`, node.zone === 'public')
       });
+    } else if (isAnchoredArp) {
+      promotedLinks.set(node.id, { status: 'up' });
     }
     return {
       ...node,
       printer: best.telemetry,
       source: nextSource,
       ...(isArpFallback || isAnchoredArp ? { status: 'up' as const } : {}),
-      ...(isArpFallback && nowTs !== null ? { last_seen_ts: nowTs } : {}),
+      ...((isArpFallback || isAnchoredArp) && nowTs !== null ? { last_seen_ts: nowTs } : {}),
       ...(!node.model && best.telemetry.model ? { model: best.telemetry.model } : {}),
       ...(!node.serial_number && best.telemetry.serial_number
         ? { serial_number: best.telemetry.serial_number }
@@ -115,7 +117,12 @@ export function applyPrinterEnrichment(
       ? [...links]
       : links.map((l) => {
           const promo = promotedLinks.get(l.target);
-          return promo ? { ...l, status: promo.status, label: promo.label } : l;
+          if (!promo) return l;
+          return {
+            ...l,
+            status: promo.status,
+            ...(promo.label !== undefined ? { label: promo.label } : {})
+          };
         });
   return { nodes: outNodes, links: outLinks };
 }

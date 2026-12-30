@@ -417,6 +417,49 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
       expect(fdbNode?.status).toBe('up');
       expect(fdbNode?.source).toBe('fdb+arp+snmpv2c');
       expect(fdbNode?.printer?.total_pages).toBe(3759);
+
+      // Case 4: anchored+arp with miss_count = 0 promotes node AND link to 'up',
+      // preserving the anchored port label and refreshing last_seen_ts
+      const printerLiveMap = new Map<string, PrinterDataEntry>([
+        [
+          '192.0.2.40',
+          {
+            ip: '192.0.2.40',
+            mac: '02:11:22:33:44:40',
+            serial: 'TEST-SN-0001',
+            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c'),
+            last_ok_ts: 1_700_000_050,
+            miss_count: 0,
+            error: null
+          }
+        ]
+      ]);
+      const promotedAnchoredRes = buildTopologyPayload({
+        settings,
+        devices: new Map([['router', routerWithIface]]),
+        lldpById: new Map(),
+        lastParents: new Map(),
+        oui,
+        nvrData: null,
+        nvrLastErr: null,
+        wifiData: { aps: [], clients: [], stale: false },
+        dhcpLeases: new Map(),
+        portAnchors,
+        printerData: printerLiveMap,
+        nowTs: 1_700_000_050
+      });
+      const promotedNode = promotedAnchoredRes.payload.nodes.find(
+        (n) => n.id === 'dev:02:11:22:33:44:40'
+      );
+      const promotedLink = promotedAnchoredRes.payload.links.find(
+        (l) => l.target === 'dev:02:11:22:33:44:40'
+      );
+      expect(promotedNode?.status).toBe('up');
+      expect(promotedNode?.source).toBe('anchored+snmpv2c');
+      expect(promotedNode?.last_seen_ts).toBe(1_700_000_050);
+      expect(promotedLink?.status).toBe('up');
+      expect(promotedLink?.label).toBe('ether4-LAN');
+      expect(promotedLink?.anchored).toBe(true);
     } finally {
       state.stop();
       db.close();

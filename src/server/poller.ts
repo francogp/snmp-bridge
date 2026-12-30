@@ -33,6 +33,8 @@ import {
 import {
   type AlertMode,
   type CollectorStatus,
+  isConfirmedOnlineNode,
+  isRetainedOfflineSource,
   isRetainedState,
   isWifiBand,
   type LinkDuplexMode,
@@ -211,8 +213,7 @@ export class WolMutationError extends Error {
 }
 
 function isNodeLiveConnected(node: TopologyNode): boolean {
-  if (node.source === 'critical_retained' || node.source === 'offline_retained') return false;
-  return node.status !== 'down' && node.status !== 'stale';
+  return isConfirmedOnlineNode(node);
 }
 
 export class BridgeState {
@@ -290,6 +291,10 @@ export class BridgeState {
   private lastKnownLinks = new Map<string, TopologyLink>();
   private lastOnlineTs = new Map<string, number>();
   private openActivityIntervals = new Map<string, { state: ActivityState; start_ts: number }>();
+  private lastActivityMeta = new Map<
+    string,
+    { readonly type: TopologyNode['type']; readonly hasPrinter: boolean }
+  >();
   private readonly lastKnownBand = new Map<string, WifiBand>();
   private readonly deletedDuringPoll = new Set<string>();
   private pollInFlight = false;
@@ -2483,7 +2488,7 @@ export class BridgeState {
     const liveConnectedIds = new Set<string>();
     const presentIds = new Set<string>();
     for (const n of payload.nodes) {
-      if (n.source === 'critical_retained' || n.source === 'offline_retained') continue;
+      if (isRetainedOfflineSource(n.source)) continue;
       if (this.deletedDuringPoll.has(n.id)) continue;
       presentIds.add(n.id);
       if (!isNodeLiveConnected(n)) continue;
@@ -2524,6 +2529,7 @@ export class BridgeState {
   }
 
   private closeAndEvictActivityInterval(nodeId: string, nowTs: number): void {
+    this.lastActivityMeta.delete(nodeId);
     if (this.openActivityIntervals.has(nodeId)) {
       this.db.closeOpenActivityInterval(nodeId, nowTs);
       this.openActivityIntervals.delete(nodeId);
@@ -2542,6 +2548,28 @@ export class BridgeState {
     return false;
   }
 
+  private isAbsentNodeFrozenByCollectorHealth(
+    nodeId: string,
+    health: ReturnType<typeof buildCollectorHealthSnapshot>
+  ): boolean {
+    if (health.failingManagedDeviceIds.has(nodeId)) return true;
+    if (health.failingPrinterNodeIds.has(nodeId)) return true;
+    const meta = this.lastActivityMeta.get(nodeId);
+    if (!meta) return false;
+    return (
+      (meta.type === 'wifi_client' && health.wifiStale) ||
+      (meta.type === 'camera' && health.nvrStale) ||
+      (meta.hasPrinter && health.printerStale)
+    );
+  }
+
+  private recordActivityIfChanged(nodeId: string, nextState: ActivityState, nowTs: number): void {
+    const prev = this.openActivityIntervals.get(nodeId);
+    if (prev && prev.state === nextState) return;
+    this.db.recordActivityTransition(nodeId, nextState, nowTs);
+    this.openActivityIntervals.set(nodeId, { state: nextState, start_ts: nowTs });
+  }
+
   private syncActivityIntervals(
     nodes: readonly TopologyNode[],
     health: ReturnType<typeof buildCollectorHealthSnapshot>,
@@ -2552,21 +2580,19 @@ export class BridgeState {
       if (node.type === 'hub' || node.type === 'wan') continue;
       seenIds.add(node.id);
       if (this.deletedDuringPoll.has(node.id)) continue;
+      this.lastActivityMeta.set(node.id, {
+        type: node.type,
+        hasPrinter: 'printer' in node && node.printer !== undefined
+      });
       if (this.isNodeFrozenByCollectorHealth(node, health)) continue;
-      const nextState: ActivityState = isNodeLiveConnected(node) ? 'up' : 'down';
-      const prev = this.openActivityIntervals.get(node.id);
-      if (prev && prev.state === nextState) continue;
-      this.db.recordActivityTransition(node.id, nextState, nowTs);
-      this.openActivityIntervals.set(node.id, { state: nextState, start_ts: nowTs });
+      this.recordActivityIfChanged(node.id, isNodeLiveConnected(node) ? 'up' : 'down', nowTs);
     }
     for (const [nodeId, prev] of this.openActivityIntervals) {
-      if (seenIds.has(nodeId)) continue;
-      if (this.deletedDuringPoll.has(nodeId)) continue;
-      if (prev.state !== 'up') continue;
-      if (health.failingManagedDeviceIds.has(nodeId)) continue;
-      if (health.failingPrinterNodeIds.has(nodeId)) continue;
-      this.db.recordActivityTransition(nodeId, 'down', nowTs);
-      this.openActivityIntervals.set(nodeId, { state: 'down', start_ts: nowTs });
+      if (seenIds.has(nodeId) || this.deletedDuringPoll.has(nodeId) || prev.state !== 'up') {
+        continue;
+      }
+      if (this.isAbsentNodeFrozenByCollectorHealth(nodeId, health)) continue;
+      this.recordActivityIfChanged(nodeId, 'down', nowTs);
     }
   }
 
@@ -2714,8 +2740,14 @@ export class BridgeState {
     const linkByTarget = new Map<string, TopologyLink>();
     for (const l of filteredTopology.links) linkByTarget.set(l.target, l);
     for (const n of filteredTopology.nodes) {
-      if (n.source === 'critical_retained' || n.source === 'offline_retained') continue;
+      if (n.type !== 'hub' && n.type !== 'wan') {
+        this.lastActivityMeta.set(n.id, {
+          type: n.type,
+          hasPrinter: 'printer' in n && n.printer !== undefined
+        });
+      }
       if (!isNodeLiveConnected(n)) continue;
+      if (!this.lastOnlineTs.has(n.id)) continue;
       this.recordLastKnownNode(n, linkByTarget);
     }
     const hasInfra = Array.from(this.devices.values()).some(

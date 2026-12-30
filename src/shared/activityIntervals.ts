@@ -61,15 +61,45 @@ export function clipIntervalsToWindow(
   toTs: number
 ): ClippedActivitySegment[] {
   if (toTs <= fromTs) return [];
-  const out: ClippedActivitySegment[] = [];
+  const raw: ClippedActivitySegment[] = [];
   for (const row of intervals) {
     const start = Math.max(row.start_ts, fromTs);
     const end = Math.min(row.end_ts ?? toTs, toTs);
     if (end <= start) continue;
-    out.push({ start_ts: start, end_ts: end, state: row.state });
+    raw.push({ start_ts: start, end_ts: end, state: row.state });
   }
-  out.sort((a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts);
-  return out;
+  raw.sort((a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts);
+  const merged: ClippedActivitySegment[] = [];
+  for (const curr of raw) {
+    let prev = merged.at(-1);
+    while (prev && curr.start_ts < prev.end_ts && curr.start_ts <= prev.start_ts) {
+      merged.pop();
+      prev = merged.at(-1);
+    }
+    if (!prev) {
+      merged.push(curr);
+      continue;
+    }
+    if (prev.state === curr.state && curr.start_ts <= prev.end_ts) {
+      merged[merged.length - 1] = {
+        start_ts: prev.start_ts,
+        end_ts: Math.max(prev.end_ts, curr.end_ts),
+        state: prev.state
+      };
+      continue;
+    }
+    if (curr.start_ts < prev.end_ts) {
+      merged[merged.length - 1] = {
+        start_ts: prev.start_ts,
+        end_ts: curr.start_ts,
+        state: prev.state
+      };
+      merged.push(curr);
+      continue;
+    }
+    merged.push(curr);
+  }
+  return merged;
 }
 
 export function computeActivitySummary(

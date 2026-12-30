@@ -3,7 +3,7 @@
  */
 import { isEligiblePhysicalMac } from './deviceIdentity.ts';
 import { normalizeMac } from './mac.ts';
-import type { TopologyNode } from './types.ts';
+import { isRetainedOfflineSource, type TopologyNode } from './types.ts';
 
 const MAGIC_HEADER_LEN = 6;
 const MAC_BYTES_LEN = 6;
@@ -38,11 +38,7 @@ export function isManagedInfraId(nodeId: string): boolean {
 }
 
 export function isNodeWolOnline(node: Pick<TopologyNode, 'status' | 'source'>): boolean {
-  return (
-    node.status === 'up' &&
-    node.source !== 'offline_retained' &&
-    node.source !== 'critical_retained'
-  );
+  return node.status === 'up' && !isRetainedOfflineSource(node.source);
 }
 
 export function buildMagicPacket(mac: string): Uint8Array {

@@ -3,7 +3,12 @@
  * Shared between topology assembly (server) and UI/tests with zero DOM or side effects.
  */
 import { normName } from './normalize.ts';
-import type { LabelDriftInfo, TopologyLink, TopologyNode } from './types.ts';
+import {
+  isRetainedOfflineSource,
+  type LabelDriftInfo,
+  type TopologyLink,
+  type TopologyNode
+} from './types.ts';
 
 const PAREN_LABEL_RE = /\(([^()]+)\)/g;
 const GENERIC_PORT_LABEL_RE =
@@ -39,11 +44,7 @@ export function resolveNodeLabelDrift(
   if (!isLabelDriftEligibleType(node.type)) {
     return null;
   }
-  if (
-    node.status === 'down' ||
-    node.source === 'offline_retained' ||
-    node.source === 'critical_retained'
-  ) {
+  if (node.status === 'down' || isRetainedOfflineSource(node.source)) {
     return null;
   }
   const realName = node.real_name?.trim() ?? '';

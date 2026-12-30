@@ -1,31 +1,21 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { MetricsDB } from '../src/server/db.ts';
 import {
   clipIntervalsToWindow,
   computeActivitySummary,
   sliceIntervalsByDay
 } from '../src/shared/activityIntervals.ts';
+import {
+  isConfirmedOnlineNode,
+  isRetainedOfflineSource,
+  type NodeStatus
+} from '../src/shared/types.ts';
+import { createTempMetricsDbTracker } from './helpers/tempDb.ts';
 
-const tempDirs: string[] = [];
-const dbs: MetricsDB[] = [];
-
-function openTempDb(): MetricsDB {
-  const dir = mkdtempSync(join(tmpdir(), 'snmp-bridge-activity-'));
-  tempDirs.push(dir);
-  const db = new MetricsDB(join(dir, 'metrics.sqlite'), 30);
-  db.open();
-  dbs.push(db);
-  return db;
-}
+const tempDb = createTempMetricsDbTracker('snmp-bridge-activity-');
 
 afterEach(() => {
-  for (const db of dbs.splice(0)) db.close();
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  tempDb.cleanup();
 });
 
 describe('shared/activityIntervals', () => {
@@ -85,7 +75,7 @@ describe('shared/activityIntervals', () => {
 
 describe('server/activityIntervalDb', () => {
   it('records atomic transitions, prevents duplicate open rows, closes on delete, and prunes closed rows', () => {
-    const db = openTempDb();
+    const db = tempDb.open();
     db.recordActivityTransition('dev:AA:BB:CC:DD:EE:FF', 'up', 1000);
     const open1 = db.loadOpenActivityIntervals();
     expect(open1.get('dev:AA:BB:CC:DD:EE:FF')).toEqual({
@@ -119,5 +109,129 @@ describe('server/activityIntervalDb', () => {
 
     expect(db.closeOpenActivityInterval('dev:AA:BB:CC:DD:EE:FF', 4000)).toBe(1);
     expect(db.loadOpenActivityIntervals().size).toBe(0);
+  });
+
+  it('handles same-second flips without zero-duration rows, enforces idempotency, and throws on clock skew', () => {
+    const db = tempDb.open();
+    const id = 'dev:02:00:00:00:00:01';
+
+    db.recordActivityTransition(id, 'up', 1000);
+    // Idempotent same state at same timestamp
+    db.recordActivityTransition(id, 'up', 1000);
+    // Idempotent same state at later timestamp
+    db.recordActivityTransition(id, 'up', 1005);
+    expect(db.queryActivityIntervals(id, 0, 2000)).toEqual([
+      { start_ts: 1000, end_ts: null, state: 'up' }
+    ]);
+
+    // Normal flip to down at 1010, then rapid flap to up at the exact same second 1010
+    db.recordActivityTransition(id, 'down', 1010);
+    db.recordActivityTransition(id, 'up', 1010);
+    const rowsAfterFlap = db.queryActivityIntervals(id, 0, 2000);
+    for (const r of rowsAfterFlap) {
+      if (r.end_ts !== null) {
+        expect(r.end_ts).toBeGreaterThan(r.start_ts);
+      }
+    }
+    // Merging in clipIntervalsToWindow yields one continuous up interval
+    expect(clipIntervalsToWindow(rowsAfterFlap, 1000, 1020)).toEqual([
+      { start_ts: 1000, end_ts: 1020, state: 'up' }
+    ]);
+
+    // Clock skew fails loudly
+    expect(() => db.recordActivityTransition(id, 'down', 999)).toThrow(/clock skew|earlier/i);
+  });
+});
+
+describe('shared/types connectivity SSoT matrix', () => {
+  const SOURCES: ReadonlyArray<string | undefined> = [
+    undefined,
+    'fdb',
+    'fdb+arp',
+    'fdb+arp+snmpv3',
+    'fdb+arp+win_exporter',
+    'anchored+snmpv3',
+    'anchored+win_exporter',
+    'anchored+arp',
+    'anchored_wol',
+    'arp',
+    'arp_fallback',
+    'arp+snmpv3',
+    'wifi+win_exporter',
+    'offline_retained',
+    'critical_retained'
+  ];
+  const STATUSES: readonly NodeStatus[] = ['up', 'down', 'stale', 'arp'];
+
+  it('classifies every (source, status) combination deterministically', () => {
+    for (const source of SOURCES) {
+      const retained = source === 'offline_retained' || source === 'critical_retained';
+      expect(isRetainedOfflineSource(source)).toBe(retained);
+      for (const status of STATUSES) {
+        const expectedOnline = !retained && status === 'up';
+        expect(isConfirmedOnlineNode({ source, status })).toBe(expectedOnline);
+      }
+    }
+  });
+
+  it('merges adjacent/overlapping same-state segments and trims different-state overlaps deterministically', () => {
+    // Same-state adjacent and overlapping
+    const sameMerged = clipIntervalsToWindow(
+      [
+        { start_ts: 100, end_ts: 200, state: 'up' },
+        { start_ts: 200, end_ts: 350, state: 'up' },
+        { start_ts: 300, end_ts: 400, state: 'up' }
+      ],
+      0,
+      500
+    );
+    expect(sameMerged).toEqual([{ start_ts: 100, end_ts: 400, state: 'up' }]);
+    expect(computeActivitySummary(sameMerged)).toEqual({
+      uptime_pct: 100,
+      online_sec: 300,
+      transitions: 0
+    });
+
+    // Different-state overlap: later-starting segment wins
+    const diffTrimmed = clipIntervalsToWindow(
+      [
+        { start_ts: 100, end_ts: 300, state: 'up' },
+        { start_ts: 200, end_ts: 400, state: 'down' }
+      ],
+      0,
+      500
+    );
+    expect(diffTrimmed).toEqual([
+      { start_ts: 100, end_ts: 200, state: 'up' },
+      { start_ts: 200, end_ts: 400, state: 'down' }
+    ]);
+    expect(computeActivitySummary(diffTrimmed)).toEqual({
+      uptime_pct: 33.3,
+      online_sec: 100,
+      transitions: 1
+    });
+
+    // Complete overwrite at identical start_ts discards earlier segment
+    const overwrite = clipIntervalsToWindow(
+      [
+        { start_ts: 100, end_ts: 200, state: 'up' },
+        { start_ts: 100, end_ts: 300, state: 'down' }
+      ],
+      0,
+      500
+    );
+    expect(overwrite).toEqual([{ start_ts: 100, end_ts: 300, state: 'down' }]);
+
+    // Overwrite that exposes adjacent same-state tail merges cleanly
+    const overwriteMerge = clipIntervalsToWindow(
+      [
+        { start_ts: 100, end_ts: 200, state: 'down' },
+        { start_ts: 200, end_ts: 300, state: 'up' },
+        { start_ts: 200, end_ts: 400, state: 'down' }
+      ],
+      0,
+      500
+    );
+    expect(overwriteMerge).toEqual([{ start_ts: 100, end_ts: 400, state: 'down' }]);
   });
 });

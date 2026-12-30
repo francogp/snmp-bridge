@@ -1387,4 +1387,57 @@ describe('Phase 3: TelegramEvaluator state machine, anti-cascade & baseline', ()
       location: 'sfp-sfpplus1'
     });
   });
+
+  it('ignores topology_move events when parent node is anchored+arp or anchored_wol', () => {
+    const { evaluator, dispatched } = setupMoveEvaluator(0, 0);
+    const parentAnchoredArp: TopologyNode = {
+      id: 'parent-arp',
+      name: 'NAS',
+      type: 'host',
+      status: 'arp',
+      source: 'anchored+arp'
+    };
+    const parentAnchoredWol: TopologyNode = {
+      id: 'parent-wol',
+      name: 'PC-WOL',
+      type: 'host',
+      status: 'down',
+      source: 'anchored_wol'
+    };
+    const child: TopologyNode = {
+      id: 'child-1',
+      name: 'VM-1',
+      type: 'host',
+      status: 'up',
+      source: 'fdb'
+    };
+    evaluator.evaluate(
+      [parentAnchoredArp, child],
+      [{ source: parentAnchoredArp.id, target: child.id, status: 'up', label: 'Port1' }],
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1000,
+      true
+    );
+    evaluator.evaluate(
+      [parentAnchoredWol, child],
+      [{ source: parentAnchoredWol.id, target: child.id, status: 'up', label: 'Port2' }],
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1060,
+      true
+    );
+    evaluator.evaluate(
+      [parentAnchoredArp, child],
+      [{ source: parentAnchoredArp.id, target: child.id, status: 'up', label: 'Port3' }],
+      new Map(),
+      HEALTH_OK,
+      DEFAULT_THRESHOLDS,
+      1120,
+      true
+    );
+    expect(dispatched).toHaveLength(0);
+  });
 });

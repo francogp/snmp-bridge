@@ -212,6 +212,8 @@ const TOOLTIP_CHIP_KEYS = new Set([
 ]);
 
 const TOOLTIP_ACTIVITY_TTL_MS = 60_000;
+const TOOLTIP_ACTIVITY_CACHE_MAX_ENTRIES = 200;
+const TOOLTIP_ACTIVITY_ERROR_RETRY_MS = 5_000;
 const TOOLTIP_ACTIVITY_FULL_DAY_SEC = 86_400;
 const TOOLTIP_ACTIVITY_PCT_FULL = 100;
 const TOOLTIP_ACTIVITY_MIN_SEG_PCT = 0.6;
@@ -224,10 +226,61 @@ export interface TooltipActivityOptions {
 
 interface ActivityCacheEntry {
   readonly ts: number;
-  readonly payload: NodeActivityPayload | null;
+  readonly payload: NodeActivityPayload;
 }
 
 const tooltipActivityCache = new Map<string, ActivityCacheEntry>();
+const tooltipActivityInFlight = new Map<string, Promise<NodeActivityPayload | null>>();
+const tooltipActivityErrorAt = new Map<string, number>();
+
+export function clearTooltipActivityCache(): void {
+  tooltipActivityCache.clear();
+  tooltipActivityInFlight.clear();
+  tooltipActivityErrorAt.clear();
+}
+
+function getFreshTooltipActivity(nodeId: string, nowMs: number): ActivityCacheEntry | null {
+  const entry = tooltipActivityCache.get(nodeId);
+  if (!entry) return null;
+  if (nowMs - entry.ts >= TOOLTIP_ACTIVITY_TTL_MS) {
+    tooltipActivityCache.delete(nodeId);
+    return null;
+  }
+  tooltipActivityCache.delete(nodeId);
+  tooltipActivityCache.set(nodeId, entry);
+  return entry;
+}
+
+function setTooltipActivityCache(nodeId: string, entry: ActivityCacheEntry): void {
+  tooltipActivityCache.delete(nodeId);
+  tooltipActivityCache.set(nodeId, entry);
+  while (tooltipActivityCache.size > TOOLTIP_ACTIVITY_CACHE_MAX_ENTRIES) {
+    const oldestKey = tooltipActivityCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    tooltipActivityCache.delete(oldestKey);
+  }
+}
+
+function setTooltipActivityErrorAt(nodeId: string, ts: number): void {
+  tooltipActivityErrorAt.delete(nodeId);
+  tooltipActivityErrorAt.set(nodeId, ts);
+  while (tooltipActivityErrorAt.size > TOOLTIP_ACTIVITY_CACHE_MAX_ENTRIES) {
+    const oldestKey = tooltipActivityErrorAt.keys().next().value;
+    if (oldestKey === undefined) break;
+    tooltipActivityErrorAt.delete(oldestKey);
+  }
+}
+
+function shouldRefetchTooltipActivity(nodeId: string, nowMs: number): boolean {
+  if (tooltipActivityInFlight.has(nodeId)) return false;
+  const cached = tooltipActivityCache.get(nodeId);
+  if (cached && nowMs - cached.ts < TOOLTIP_ACTIVITY_TTL_MS) return false;
+  const lastErrAt = tooltipActivityErrorAt.get(nodeId);
+  if (lastErrAt !== undefined && nowMs - lastErrAt < TOOLTIP_ACTIVITY_ERROR_RETRY_MS) {
+    return false;
+  }
+  return true;
+}
 
 function renderTooltipActivityBody(
   bodyEl: HTMLElement,
@@ -295,42 +348,60 @@ function appendTooltipActivitySection(
   section.append(head, bodyEl);
   tooltip.appendChild(section);
 
-  const cached = tooltipActivityCache.get(node.id);
   const now = Temporal.Now.instant().epochMilliseconds;
-  if (cached && now - cached.ts < TOOLTIP_ACTIVITY_TTL_MS) {
+  const cached = getFreshTooltipActivity(node.id, now);
+  if (cached) {
     renderTooltipActivityBody(bodyEl, pctEl, cached.payload);
+    return;
+  }
+
+  const lastErrAt = tooltipActivityErrorAt.get(node.id);
+  if (lastErrAt !== undefined && now - lastErrAt < TOOLTIP_ACTIVITY_ERROR_RETRY_MS) {
+    renderTooltipActivityBody(bodyEl, pctEl, null);
     return;
   }
 
   bodyEl.appendChild(hEl('div', 'sb-tt-activity-empty', 'Cargando…'));
   const fetchImpl = activityOpts.fetchFn ?? globalThis.fetch?.bind(globalThis);
   if (!fetchImpl) return;
-  const params = new URLSearchParams({
-    node_id: node.id,
-    days: String(DEFAULT_ACTIVITY_VIEW_DAYS)
-  });
-  const base = activityOpts.baseUrl.replace(/\/+$/, '');
   const requestedNodeId = node.id;
-  const loadTooltipActivity = async (): Promise<void> => {
-    let payload: NodeActivityPayload | null = null;
-    try {
-      const res = await fetchImpl(`${base}/topology/activity?${params.toString()}`);
-      if (res.ok) {
-        payload = (await res.json()) as NodeActivityPayload;
-      }
-    } catch {
-      payload = null;
-    }
-    tooltipActivityCache.set(requestedNodeId, {
-      ts: Temporal.Now.instant().epochMilliseconds,
-      payload
+  let pending = tooltipActivityInFlight.get(requestedNodeId);
+  if (!pending) {
+    const params = new URLSearchParams({
+      node_id: requestedNodeId,
+      days: String(DEFAULT_ACTIVITY_VIEW_DAYS)
     });
+    const base = activityOpts.baseUrl.replace(/\/+$/, '');
+    pending = (async (): Promise<NodeActivityPayload | null> => {
+      let payload: NodeActivityPayload | null = null;
+      try {
+        const res = await fetchImpl(`${base}/topology/activity?${params.toString()}`);
+        if (res.ok) {
+          payload = (await res.json()) as NodeActivityPayload;
+        }
+      } catch {
+        payload = null;
+      }
+      const finishedAt = Temporal.Now.instant().epochMilliseconds;
+      if (payload !== null) {
+        tooltipActivityErrorAt.delete(requestedNodeId);
+        setTooltipActivityCache(requestedNodeId, { ts: finishedAt, payload });
+      } else {
+        setTooltipActivityErrorAt(requestedNodeId, finishedAt);
+      }
+      return payload;
+    })();
+    tooltipActivityInFlight.set(requestedNodeId, pending);
+    void pending.finally(() => {
+      tooltipActivityInFlight.delete(requestedNodeId);
+    });
+  }
+  void pending.then((payload) => {
     const active = tooltipCaches.get(tooltip);
     if (active?.node.id === requestedNodeId && section.isConnected) {
       renderTooltipActivityBody(bodyEl, pctEl, payload);
     }
-  };
-  void loadTooltipActivity();
+  });
 }
 
 function renderTooltipContent(
@@ -416,12 +487,18 @@ export function showTooltip(
   activityOpts?: TooltipActivityOptions
 ): void {
   const existing = tooltipCaches.get(tooltip);
+  const activityExpired =
+    Boolean(activityOpts) &&
+    node.type !== 'hub' &&
+    node.type !== 'wan' &&
+    shouldRefetchTooltipActivity(node.id, Temporal.Now.instant().epochMilliseconds);
   const needsContent =
     !existing ||
     existing.node !== node ||
     existing.linkInfo !== linkInfo ||
     existing.historyRef !== history ||
-    existing.thresholdsRef !== thresholdsConfig;
+    existing.thresholdsRef !== thresholdsConfig ||
+    activityExpired;
   let activeCache: TooltipCache;
 
   if (needsContent) {

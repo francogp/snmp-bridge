@@ -1,33 +1,18 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { MetricsDB } from '../src/server/db.ts';
 import { TelegramEvaluator } from '../src/server/telegramEvaluator.ts';
 import type { TelegramNotificationEvent } from '../src/shared/telegram.ts';
+import { createTempMetricsDbTracker } from './helpers/tempDb.ts';
 
-const tempDirs: string[] = [];
-const dbs: MetricsDB[] = [];
-
-function openTempDb(): MetricsDB {
-  const dir = mkdtempSync(join(tmpdir(), 'snmp-bridge-tglogs-'));
-  tempDirs.push(dir);
-  const db = new MetricsDB(join(dir, 'metrics.sqlite'), 30);
-  db.open();
-  dbs.push(db);
-  return db;
-}
+const tempDb = createTempMetricsDbTracker('snmp-bridge-tglogs-');
 
 afterEach(() => {
-  for (const db of dbs.splice(0)) db.close();
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  tempDb.cleanup();
 });
 
 describe('server/telegramSendLogDb', () => {
   it('stores alert, recovery, and online entries, scopes viewer queries, and prunes maxRows', () => {
-    const db = openTempDb();
+    const db = tempDb.open();
     db.insertTelegramSendLog(
       {
         ts: 1000,
@@ -100,7 +85,7 @@ describe('server/telegramSendLogDb', () => {
   });
 
   it('logs recovery and online events in TelegramEvaluator.onDeliveryConfirmed()', () => {
-    const db = openTempDb();
+    const db = tempDb.open();
     const onTelegramSendLog = vi.fn((entry) => db.insertTelegramSendLog(entry, 100));
     const evaluator = new TelegramEvaluator({
       db,

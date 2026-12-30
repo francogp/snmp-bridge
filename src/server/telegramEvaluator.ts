@@ -30,7 +30,7 @@ import {
   type TelegramNotificationKind
 } from '../shared/telegram.ts';
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
-import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import { isRetainedOfflineSource, type TopologyLink, type TopologyNode } from '../shared/types.ts';
 import type { ActiveAccountContact } from './auth.ts';
 import type { DbNodeOverride, DbOfflineNode, MetricsDB } from './db.ts';
 import {
@@ -186,8 +186,9 @@ function isArpLikeSource(source: string | undefined): boolean {
   return (
     source === 'arp' ||
     source === 'arp_fallback' ||
-    source === 'offline_retained' ||
-    source === 'critical_retained' ||
+    source === 'anchored+arp' ||
+    source === 'anchored_wol' ||
+    isRetainedOfflineSource(source) ||
     source.startsWith('arp+')
   );
 }

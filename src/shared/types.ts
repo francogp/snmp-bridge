@@ -30,6 +30,18 @@ export function isRetainedState(saved: boolean, alertMode: AlertMode): boolean {
   return saved || alertMode === 'critical';
 }
 
+export function isRetainedOfflineSource(source: string | undefined): boolean {
+  return source === 'offline_retained' || source === 'critical_retained';
+}
+
+/**
+ * True only for nodes backed by live telemetry/L2/radio confirmation
+ * (`status === 'up'`) and not synthesized from retained offline snapshots.
+ */
+export function isConfirmedOnlineNode(node: Pick<TopologyNode, 'source' | 'status'>): boolean {
+  return !isRetainedOfflineSource(node.source) && node.status === 'up';
+}
+
 export type VmNicVendor = 'vmware' | 'kvm' | 'proxmox' | 'hyperv' | 'virtualbox' | 'unknown';
 
 export interface BackhaulBandInfo {

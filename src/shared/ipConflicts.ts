@@ -6,7 +6,7 @@
  */
 import { isEligiblePhysicalMac } from './deviceIdentity.ts';
 import { normalizeMac } from './mac.ts';
-import type { IpConflictInfo, TopologyNode } from './types.ts';
+import { type IpConflictInfo, isRetainedOfflineSource, type TopologyNode } from './types.ts';
 
 export const IP_MAC_HISTORY_WINDOW_SEC = 900;
 export const IP_MAC_HISTORY_MAX_PER_IP = 16;
@@ -35,7 +35,7 @@ export interface DetectIpConflictsInput {
 
 function isLiveNode(node: TopologyNode | undefined): node is TopologyNode {
   if (!node) return false;
-  return node.source !== 'offline_retained' && node.source !== 'critical_retained';
+  return !isRetainedOfflineSource(node.source);
 }
 
 function addConflict(

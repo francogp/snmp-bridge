@@ -22,6 +22,7 @@ import {
 } from './thresholds.ts';
 import {
   isReceptacleFull,
+  isRetainedOfflineSource,
   type PortQualityMetrics,
   PRINTER_PRIMARY_INK_COLORS,
   type TopologyNode
@@ -46,8 +47,7 @@ export function resolveConnectivityState(node: TopologyNode): ConnectivityState 
   }
   if (
     node.status === 'down' ||
-    node.source === 'offline_retained' ||
-    node.source === 'critical_retained' ||
+    isRetainedOfflineSource(node.source) ||
     (node.alert_mode === 'critical' && node.status === 'arp')
   ) {
     return 'offline';

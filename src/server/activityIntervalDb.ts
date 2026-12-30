@@ -64,9 +64,35 @@ export function recordActivityTransition(
   nowTs: number
 ): void {
   runInImmediateTx(conn, () => {
-    conn
-      .prepare('UPDATE node_activity_intervals SET end_ts = ? WHERE node_id = ? AND end_ts IS NULL')
-      .run(nowTs, nodeId);
+    const open = conn
+      .prepare(
+        'SELECT state, start_ts FROM node_activity_intervals WHERE node_id = ? AND end_ts IS NULL'
+      )
+      .get(nodeId) as { state?: unknown; start_ts?: unknown } | undefined;
+    if (open) {
+      if (!isActivityState(open.state) || typeof open.start_ts !== 'number') {
+        throw new Error('Corrupt node_activity_intervals open row');
+      }
+      if (nowTs < open.start_ts) {
+        throw new Error(
+          `Activity transition clock skew for '${nodeId}': nowTs (${String(nowTs)}) is earlier than open start_ts (${String(open.start_ts)})`
+        );
+      }
+      if (open.state === state) return;
+      if (open.start_ts === nowTs) {
+        conn
+          .prepare(
+            'UPDATE node_activity_intervals SET state = ? WHERE node_id = ? AND end_ts IS NULL'
+          )
+          .run(state, nodeId);
+        return;
+      }
+      conn
+        .prepare(
+          'UPDATE node_activity_intervals SET end_ts = ? WHERE node_id = ? AND end_ts IS NULL'
+        )
+        .run(nowTs, nodeId);
+    }
     conn
       .prepare(
         'INSERT INTO node_activity_intervals (node_id, state, start_ts, end_ts) VALUES (?, ?, ?, NULL)'

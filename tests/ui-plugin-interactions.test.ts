@@ -460,6 +460,21 @@ describe('ui/plugin interactions', () => {
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('/topology/auth/session')) return adminSessionResponse();
       if (url.includes('/topology/history')) return new Response('{}', { status: 200 });
+      if (url.includes('/topology/activity')) {
+        return new Response(
+          JSON.stringify({
+            node_id: primaryId,
+            from_ts: 0,
+            to_ts: 1,
+            retention_days: 30,
+            uptime_pct: null,
+            online_sec: 0,
+            transitions: 0,
+            intervals: []
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
       if (url.includes('/topology/settings')) return new Response('{}', { status: 404 });
       if (url.includes('/topology/node-identity')) {
         return new Response(JSON.stringify({ topology: mergedPayload, etag: '"merged-v2"' }), {

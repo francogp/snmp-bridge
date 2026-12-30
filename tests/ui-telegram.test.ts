@@ -125,7 +125,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
 
     panel.setRole(true);
     const tabs = panel.element.querySelectorAll('[role="tab"]');
-    expect(tabs).toHaveLength(5);
+    expect(tabs).toHaveLength(6);
     expect((tabs[0] as HTMLButtonElement).hidden).toBe(false);
     expect((tabs[1] as HTMLButtonElement).hidden).toBe(false);
     expect((tabs[2] as HTMLButtonElement).hidden).toBe(false);

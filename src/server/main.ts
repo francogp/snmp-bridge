@@ -19,6 +19,7 @@ import { MAX_AUTH_PASSWORD_LEN, MAX_AUTH_USERNAME_LEN } from '../shared/auth.ts'
 import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { validateSettingsUpdatePatch } from '../shared/thresholds.ts';
 import { isAlertMode } from '../shared/types.ts';
+import { handleActivityRoute } from './activityRoutes.ts';
 import { AuthService, type ResolvedSession } from './auth.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
 import { assertValidNodeId, MetricsDB, normalizeNodeAlias } from './db.ts';
@@ -34,6 +35,7 @@ import { BridgeState, NodeMutationError, WolMutationError } from './poller.ts';
 import { handleSecurityAnomalyLogRoute } from './securityAnomalyLogRoutes.ts';
 import { SnmpClient } from './snmpClient.ts';
 import { handleTelegramRoute } from './telegramRoutes.ts';
+import { handleTelegramSendLogRoute } from './telegramSendLogRoutes.ts';
 import { handleTopologyMoveLogRoute } from './topologyMoveLogRoutes.ts';
 import { TplinkClient } from './tplinkClient.ts';
 import { handleUserRoute } from './userRoutes.ts';
@@ -661,6 +663,12 @@ async function dispatchAdminAndAccountRoutes(opts: {
   if (
     await handleSecurityAnomalyLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)
   ) {
+    return true;
+  }
+  if (handleActivityRoute(res, url, method, state, jsonRouteCtx)) {
+    return true;
+  }
+  if (await handleTelegramSendLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
     return true;
   }
   if (

@@ -10,7 +10,8 @@ import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
 import { type ManagedDevice, MS_PER_SECOND } from './pollerUtils.ts';
 import { TelegramClient } from './telegramClient.ts';
 import { type CollectorHealthSnapshot, TelegramEvaluator } from './telegramEvaluator.ts';
-import { resolveEndpointNodeId } from './topologyAssembly.ts';
+import { insertTelegramSendLog } from './telegramSendLogDb.ts';
+import { resolveEndpointNodeId } from './topologyEndpointHelpers.ts';
 import { insertTopologyMoveLog } from './topologyMoveLogDb.ts';
 
 export const TELEGRAM_RESOLVED_TTL_SEC = 30 * 86_400;
@@ -47,6 +48,9 @@ export function initPollerTelegram(
     cancelUnsentAlert: (u, n, a, seq) => client.cancelUnsentAlert(u, n, a, seq),
     onTopologyMoveLog: (entry) => {
       insertTopologyMoveLog(db.getConnection(), entry, getSettings().topologyMoveLogMaxRows);
+    },
+    onTelegramSendLog: (entry) => {
+      insertTelegramSendLog(db.getConnection(), entry, getSettings().telegramLogMaxRows);
     }
   });
   client.setCallbacks(

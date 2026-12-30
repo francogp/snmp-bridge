@@ -1,0 +1,70 @@
+/**
+ * Input contract for `buildTopologyPayload()` shared across topology node builders
+ * without creating circular imports back to `topologyBuilder.ts`.
+ */
+import type { DhcpConflictEntry, IpMacObservation } from '../shared/ipConflicts.ts';
+import type { ThresholdsConfig } from '../shared/thresholds.ts';
+import type {
+  CollectorStatus,
+  DiscoveryProgress,
+  MeshAp,
+  MeshClient,
+  TopologyLink,
+  TopologyNode
+} from '../shared/types.ts';
+import type { Settings } from './config.ts';
+import type {
+  CameraHistoryEntry,
+  DbNodeIdentity,
+  DbNodeOverride,
+  DbOfflineNode,
+  DbPortAnchor
+} from './db.ts';
+import type { DhcpLeaseEntry } from './dhcpClient.ts';
+import type { NvrPayload } from './nvrClient.ts';
+import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
+import type { ManagedDevice } from './pollerUtils.ts';
+import type { OuiResolver } from './portClassifier.ts';
+import type { RouterWifiClient } from './routerWifi.ts';
+import type { MacFlapTrackerState } from './securityAnomalyDetector.ts';
+import type { LldpNeighbor } from './snmpTypes.ts';
+
+export interface TopologyBuildInput {
+  readonly settings: Settings;
+  readonly devices: ReadonlyMap<string, ManagedDevice>;
+  readonly lldpById: ReadonlyMap<string, readonly LldpNeighbor[]>;
+  readonly lastParents: Map<string, readonly [string, string | null, string | null]>;
+  readonly oui: OuiResolver;
+  readonly nvrData: NvrPayload | null;
+  readonly nvrLastErr: string | null;
+  readonly cameraHistory?: ReadonlyMap<string, CameraHistoryEntry>;
+  readonly wifiData: {
+    readonly aps: readonly MeshAp[];
+    readonly clients: readonly MeshClient[];
+    readonly stale: boolean;
+  };
+  readonly dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>;
+  readonly routerWifiClients?: ReadonlyMap<string, RouterWifiClient>;
+  readonly hostSnmpStats?: ReadonlyMap<string, Record<string, unknown>>;
+  readonly winHostData?: ReadonlyMap<string, Record<string, unknown>>;
+  readonly printerData?: ReadonlyMap<string, PrinterDataEntry>;
+  readonly printerCollectorStatus?: CollectorStatus;
+  readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
+  readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
+  readonly portAnchors?: ReadonlyMap<string, DbPortAnchor>;
+  readonly dhcpConflicts?: readonly DhcpConflictEntry[];
+  readonly ipMacHistory?: ReadonlyMap<string, readonly IpMacObservation[]>;
+  readonly lastKnownNodes?: ReadonlyMap<string, TopologyNode>;
+  readonly lastKnownLinks?: ReadonlyMap<string, TopologyLink>;
+  readonly offlineNodes?: ReadonlyMap<string, DbOfflineNode>;
+  readonly lastOnlineTs?: ReadonlyMap<string, number>;
+  readonly offlineRetentionHours?: number;
+  readonly thresholdsConfig?: ThresholdsConfig;
+  readonly nowTs?: number;
+  readonly localArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
+  readonly freshLocalArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
+  readonly initialDiscoveryDone?: boolean;
+  readonly discovery?: DiscoveryProgress;
+  readonly macFlapState?: MacFlapTrackerState;
+  readonly failingManagedDeviceIds?: ReadonlySet<string>;
+}

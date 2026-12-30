@@ -23,6 +23,7 @@ import {
   type WolUiState
 } from '../shared/types.ts';
 import { isManagedInfraId, isNodeWolOnline } from '../shared/wol.ts';
+import { mountActivityTimeline } from './activityTimeline.ts';
 import { buildNodeFields } from './detailFields.ts';
 import {
   appendHypervisorEditor,
@@ -156,6 +157,8 @@ export interface DetailPanelOptions {
   ) => Promise<TelegramMePayload | null>;
   readonly onTelegramLazyLoad?: () => void;
   readonly onOpenTelegramSettings?: () => void;
+  readonly activityBaseUrl?: string;
+  readonly activityFetchFn?: typeof fetch;
 }
 
 interface DetailPanelSession {
@@ -184,6 +187,7 @@ interface DetailPanelSession {
   kvHost: HTMLElement;
   sectionsHost: HTMLElement;
   deleteHost: HTMLElement;
+  activityHost: HTMLElement;
   chartsHost: HTMLElement;
   alertHandle: AlertModeHandle | null;
   telegramHandle: DetailTelegramHandle | null;
@@ -192,6 +196,7 @@ interface DetailPanelSession {
   macLinkCleanup: (() => void) | null;
   iconCleanup: (() => void) | null;
   wolCleanup: (() => void) | null;
+  activityCleanup: (() => void) | null;
   deleteCleanup: (() => void) | null;
 }
 
@@ -1356,6 +1361,7 @@ export function renderDetailPanel(
   const kvHost = hEl('div', 'sb-dp-kv');
   const sectionsHost = hEl('div', 'sb-dp-sections-slot');
   const deleteHost = hEl('div', 'sb-dp-delete-slot');
+  const activityHost = hEl('div', 'sb-dp-activity-slot');
   const chartsHost = hEl('div', 'sb-dp-charts-slot');
 
   panel.append(
@@ -1369,6 +1375,7 @@ export function renderDetailPanel(
     iconHost,
     kvHost,
     sectionsHost,
+    activityHost,
     chartsHost,
     deleteHost
   );
@@ -1417,6 +1424,7 @@ export function renderDetailPanel(
       : null;
   renderKvFields(kvHost, node, linkInfo, thresholdsConfig);
   appendDetailSections(sectionsHost, node, onOpenHistory, thresholdsConfig);
+  const activityCleanup = mountDetailActivitySection(activityHost, node, panelOptions);
   const deleteCleanup = effDeleteNode
     ? appendDeleteSection(deleteHost, panel, node, effDeleteNode, onClose)
     : null;
@@ -1447,6 +1455,7 @@ export function renderDetailPanel(
     kvHost,
     sectionsHost,
     deleteHost,
+    activityHost,
     chartsHost,
     alertHandle,
     telegramHandle,
@@ -1455,6 +1464,7 @@ export function renderDetailPanel(
     macLinkCleanup,
     iconCleanup,
     wolCleanup,
+    activityCleanup,
     deleteCleanup
   };
   panelSessions.set(panel, session);
@@ -1466,6 +1476,7 @@ export function renderDetailPanel(
     session.macLinkCleanup?.();
     session.iconCleanup?.();
     session.wolCleanup?.();
+    session.activityCleanup?.();
     session.deleteCleanup?.();
   });
 
@@ -1480,6 +1491,23 @@ export function renderDetailPanel(
 
   panel.scrollTop = 0;
   panel.style.display = 'block';
+}
+
+function mountDetailActivitySection(
+  activityHost: HTMLElement,
+  node: TopologyNode,
+  panelOptions: DetailPanelOptions | undefined
+): (() => void) | null {
+  if (panelOptions?.activityBaseUrl === undefined || node.type === 'hub' || node.type === 'wan') {
+    return null;
+  }
+  const activityHandle = mountActivityTimeline({
+    nodeId: node.id,
+    baseUrl: panelOptions.activityBaseUrl,
+    ...(panelOptions.activityFetchFn ? { fetchFn: panelOptions.activityFetchFn } : {})
+  });
+  activityHost.appendChild(activityHandle.element);
+  return () => activityHandle.destroy();
 }
 
 export function setDetailTelegramLoading(panel: HTMLElement, state: LoadingState): void {

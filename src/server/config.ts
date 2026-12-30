@@ -5,6 +5,10 @@ import { hkdfSync } from 'node:crypto';
 import { isIP } from 'node:net';
 
 import {
+  DEFAULT_ACTIVITY_RETENTION_DAYS,
+  MAX_ACTIVITY_RETENTION_DAYS
+} from '../shared/activityIntervals.ts';
+import {
   MAX_AUTH_PASSWORD_LEN,
   MAX_AUTH_USERNAME_LEN,
   MIN_AUTH_PASSWORD_LEN,
@@ -14,6 +18,11 @@ import { ERROR_LOG_MAX_CLIENT, ERROR_LOG_MAX_SERVER } from '../shared/errorLog.t
 import { hasControlChar } from '../shared/normalize.ts';
 import { SECURITY_LOG_MAX_ROWS } from '../shared/securityAnomalies.ts';
 import { TELEGRAM_LIMITS } from '../shared/telegram.ts';
+import {
+  TELEGRAM_SEND_LOG_MAX_CAP,
+  TELEGRAM_SEND_LOG_MAX_ROWS,
+  TELEGRAM_SEND_LOG_MIN_ROWS
+} from '../shared/telegramSendLog.ts';
 import { RUNTIME_SETTING_BOUNDS, type RuntimeSettingKey } from '../shared/thresholds.ts';
 import { TOPOLOGY_MOVE_LOG_MAX_ROWS } from '../shared/topologyMoveLog.ts';
 import {
@@ -185,6 +194,8 @@ export interface Settings {
   readonly errorLogMaxClient: number;
   readonly topologyMoveLogMaxRows: number;
   readonly securityLogMaxRows: number;
+  readonly telegramLogMaxRows: number;
+  readonly activityRetentionDays: number;
 
   readonly snmpDiscoveryEnabled: boolean;
   readonly snmpDiscoveryInterval: number;
@@ -753,6 +764,25 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   const authSettings = resolveAuthSettings(env, apiKey);
   const telegramSettings = resolveTelegramSettings(env);
 
+  const activityRetentionDays = readInt(
+    env,
+    'ACTIVITY_RETENTION_DAYS',
+    DEFAULT_ACTIVITY_RETENTION_DAYS,
+    1
+  );
+  if (activityRetentionDays > MAX_ACTIVITY_RETENTION_DAYS) {
+    throw new Error(`ACTIVITY_RETENTION_DAYS must be <= ${String(MAX_ACTIVITY_RETENTION_DAYS)}`);
+  }
+  const telegramLogMaxRows = readInt(
+    env,
+    'TELEGRAM_LOG_MAX_ROWS',
+    TELEGRAM_SEND_LOG_MAX_ROWS,
+    TELEGRAM_SEND_LOG_MIN_ROWS
+  );
+  if (telegramLogMaxRows > TELEGRAM_SEND_LOG_MAX_CAP) {
+    throw new Error(`TELEGRAM_LOG_MAX_ROWS must be <= ${String(TELEGRAM_SEND_LOG_MAX_CAP)}`);
+  }
+
   return {
     bindHost: readStr(env, 'BRIDGE_BIND_HOST', '127.0.0.1'),
     port: readInt(env, 'BRIDGE_PORT', DEFAULT_PORT, 1),
@@ -854,6 +884,8 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
       1
     ),
     securityLogMaxRows: readInt(env, 'SECURITY_LOG_MAX_ROWS', SECURITY_LOG_MAX_ROWS, 1),
+    telegramLogMaxRows,
+    activityRetentionDays,
 
     snmpDiscoveryEnabled: readBool(env, 'SNMP_DISCOVERY_ENABLED', true),
     snmpDiscoveryInterval: readInt(

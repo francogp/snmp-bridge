@@ -21,6 +21,10 @@ import type {
   TelegramTestResult,
   UserTelegramSettingsPatch
 } from '../shared/telegram.ts';
+import {
+  TELEGRAM_SEND_LOG_MAX_ROWS,
+  type TelegramSendLogListPayload
+} from '../shared/telegramSendLog.ts';
 import type {
   SettingsApiPayload,
   SettingsUpdatePatch,
@@ -90,6 +94,11 @@ import {
   saveTelegramSettingsApi,
   sendTelegramTestApi
 } from './telegramApi.ts';
+import {
+  requestClearTelegramSendLogs,
+  requestTelegramSendLogs,
+  type TelegramLogsQuery
+} from './telegramLogsApi.ts';
 import { createToastHost, type ToastOptions } from './toast.ts';
 import {
   requestClearTopologyMoveLogs,
@@ -683,10 +692,12 @@ export function mountTopologyWidget(
     usersPanel.reset();
     errorsPanel.reset();
     movesPanel.reset();
+    telegramLogsPanel.reset();
     settingsPanel.resetTelegramState();
     settingsPanel.resetUsersState();
     settingsPanel.resetErrorsState();
     settingsPanel.resetMovesState();
+    settingsPanel.resetTelegramLogsState();
     setDetailTelegramLoading(detailPanel, 'idle');
     destroyDetailPanel(detailPanel);
   };
@@ -1482,6 +1493,8 @@ export function mountTopologyWidget(
           showSettingsTab();
           settingsPanel.openSubTab('telegram');
         },
+        activityBaseUrl: baseUrl,
+        activityFetchFn: fetchFn,
         onOpenHistory: (target) => {
           histFilter.value = '';
           pendingHistDeviceId = target.id;
@@ -1653,6 +1666,31 @@ export function mountTopologyWidget(
     onUnauthorized: handleUnauthorizedResponse
   });
 
+  let lastTelegramLogsMaxRows = TELEGRAM_SEND_LOG_MAX_ROWS;
+
+  const telegramLogsPanel = createAsyncPanel<TelegramSendLogListPayload, TelegramLogsQuery>({
+    label: 'historial de envíos de Telegram',
+    queryKey: (q) => JSON.stringify([q.kind ?? '', q.q ?? '', q.limit ?? '']),
+    loader: (q) => requestTelegramSendLogs(fetchFn, baseUrl, q),
+    isActive: () => !destroyed && isAuthenticated,
+    onStateChange: (state) => {
+      settingsPanel.setTelegramLogsLoading(state);
+    },
+    onData: (next) => {
+      lastTelegramLogsMaxRows = next.max_rows;
+      settingsPanel.updateTelegramLogs(next);
+    },
+    onError: (_err, msg) => {
+      settingsPanel.setTelegramLogsError(msg);
+    },
+    onUnauthorized: handleUnauthorizedResponse
+  });
+
+  const loadTelegramLogs = (query: TelegramLogsQuery): void => {
+    if (!isAuthenticated) return;
+    void telegramLogsPanel.load(query);
+  };
+
   const loadMoves = (query: TopologyMovesQuery): void => {
     if (!isAuthenticated || !isAdminRole()) return;
     void movesPanel.load(query);
@@ -1674,6 +1712,29 @@ export function mountTopologyWidget(
     onMovesOpen: loadMoves,
     onMovesRefresh: loadMoves,
     onMovesRetry: () => loadMoves({}),
+    onTelegramLogsOpen: loadTelegramLogs,
+    onTelegramLogsRefresh: loadTelegramLogs,
+    onTelegramLogsRetry: () => loadTelegramLogs({}),
+    onTelegramLogsClear: async () => {
+      try {
+        await requestClearTelegramSendLogs(fetchFn, baseUrl);
+        const empty: TelegramSendLogListPayload = {
+          logs: [],
+          total: 0,
+          counts: { alert: 0, recovery: 0, online: 0 },
+          max_rows: lastTelegramLogsMaxRows,
+          is_admin: isAdminRole()
+        };
+        telegramLogsPanel.setData(empty);
+        settingsPanel.updateTelegramLogs(empty);
+        toasts.show({ tone: 'ok', title: 'Historial de envíos limpiado' });
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Error al limpiar el historial.';
+        toasts.show({ tone: 'error', title: 'Error al limpiar envíos', message: msg });
+        return false;
+      }
+    },
     onMovesClear: async () => {
       try {
         await requestClearTopologyMoveLogs(fetchFn, baseUrl);
@@ -2455,6 +2516,7 @@ export function mountTopologyWidget(
       histLoadingRegion.destroy();
       errorsPanel.destroy();
       movesPanel.destroy();
+      telegramLogsPanel.destroy();
       usersPanel.destroy();
       destroyTooltipCache(tooltip);
       destroyDetailPanel(detailPanel);

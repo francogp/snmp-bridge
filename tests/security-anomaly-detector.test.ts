@@ -8,7 +8,7 @@ import {
   detectManagedIdentityMismatch,
   detectSysnameDrift
 } from '../src/server/securityAnomalyDetector.ts';
-import type { ActiveAccessPort } from '../src/server/topologyNodes.ts';
+import type { ActiveAccessPort } from '../src/server/topologyPortLookup.ts';
 
 function makeDevice(overrides: Partial<ManagedDevice> = {}): ManagedDevice {
   return {

@@ -61,10 +61,12 @@ describe('UI Opciones -> Usuarios tab & WCAG 2.2 tablist', () => {
     expect(usersTab.getAttribute('aria-selected')).toBe('true');
     expect(onUsersOpen).toHaveBeenCalledTimes(1);
 
-    // End moves to errors (last admin tab); Home moves back to general
-    const movesTab = panel.element.querySelector<HTMLButtonElement>('#sb-settings-subtab-moves');
+    // End moves to telegram_logs (last tab); Home moves back to general
+    const tgLogsTab = panel.element.querySelector<HTMLButtonElement>(
+      '#sb-settings-subtab-telegram-logs'
+    );
     tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
-    expect(movesTab?.getAttribute('aria-selected')).toBe('true');
+    expect(tgLogsTab?.getAttribute('aria-selected')).toBe('true');
     tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     expect(generalTab.getAttribute('aria-selected')).toBe('true');
 

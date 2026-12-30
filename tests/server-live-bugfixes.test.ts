@@ -14,8 +14,9 @@ import { collectAllWinHosts } from '../src/server/pollerWinCollector.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
-import { formatWifiClientLinkLabel, resolveApBackhaulRssi } from '../src/server/topologyNodes.ts';
+import { formatWifiClientLinkLabel } from '../src/server/topologyNodeUtils.ts';
 import { appendRetainedOfflineNodes } from '../src/server/topologyRetained.ts';
+import { resolveApBackhaulRssi } from '../src/server/topologyWifiNvrNodes.ts';
 import * as winExporterClient from '../src/server/winExporterClient.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
 import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
@@ -228,8 +229,8 @@ describe('live bugfixes regression suite', () => {
     const db = new MetricsDB(dbPath, 7);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(15);
-      expect(db.getMeta('schema_version')).toBe('15');
+      expect(SCHEMA_VERSION).toBe(16);
+      expect(db.getMeta('schema_version')).toBe('16');
       expect(db.getNodeOverrides().get('host:AA:BB')?.display_name).toBe('Saved PC');
       expect(db.getNodeOverrides().get('host:AA:BB')?.alert_mode).toBe('critical');
       expect(db.getOfflineNodes().get('host:AA:BB')?.last_band).toBeNull();

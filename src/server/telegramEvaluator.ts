@@ -45,6 +45,7 @@ import {
   type TelegramDeliveryStatus,
   upsertTelegramDeliveryStates
 } from './telegramDb.ts';
+import type { InsertTelegramSendLogInput } from './telegramSendLogDb.ts';
 import type { InsertTopologyMoveLogInput } from './topologyMoveLogDb.ts';
 
 export interface CollectorHealthSnapshot {
@@ -173,6 +174,7 @@ export interface TelegramEvaluatorOptions {
     deliverySeq: number
   ) => boolean;
   readonly onTopologyMoveLog?: (entry: InsertTopologyMoveLogInput) => void;
+  readonly onTelegramSendLog?: (entry: InsertTelegramSendLogInput) => void;
 }
 
 function dKey(user: string, nodeId: string, alertKey: string): string {
@@ -227,6 +229,7 @@ export class TelegramEvaluator {
     deliverySeq: number
   ) => boolean;
   private readonly onTopologyMoveLog: ((entry: InsertTopologyMoveLogInput) => void) | undefined;
+  private readonly onTelegramSendLog: ((entry: InsertTelegramSendLogInput) => void) | undefined;
 
   private readonly settingsCache = new Map<string, DbUserTelegramSettings>();
   private readonly subsCache = new Map<
@@ -249,6 +252,7 @@ export class TelegramEvaluator {
     this.enqueue = opts.enqueue;
     this.cancelUnsentAlert = opts.cancelUnsentAlert;
     this.onTopologyMoveLog = opts.onTopologyMoveLog;
+    this.onTelegramSendLog = opts.onTelegramSendLog;
   }
 
   public setActiveAccountsResolver(fn: () => Map<string, ActiveAccountContact>): void {
@@ -415,6 +419,22 @@ export class TelegramEvaluator {
   }
 
   public onDeliveryConfirmed(items: readonly TelegramNotificationEvent[], sentTs: number): void {
+    // Log EVERY confirmed delivery (including 'recovery', 'online', and superseded alerts)
+    // outside applyDeliveryCallback(), which intentionally skips recovery/superseded rows.
+    if (this.onTelegramSendLog) {
+      const tsMs = sentTs * 1000;
+      for (const item of items) {
+        this.onTelegramSendLog({
+          ts: tsMs,
+          username_lower: item.usernameLower,
+          node_id: item.nodeId,
+          node_name: item.nodeName,
+          alert_key: item.alertKey,
+          kind: item.kind,
+          summary: item.reason
+        });
+      }
+    }
     const activeAccounts = this.resolveActiveAccounts();
     this.applyDeliveryCallback(items, (row, item) => {
       if (item.kind === 'alert' && row.state === 'resolved' && row.pendingRecoveryOnAck) {

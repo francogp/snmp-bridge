@@ -11,7 +11,12 @@ import {
   type TopologyMoveOutcome
 } from '../shared/topologyMoveLog.ts';
 import type { LoadingState } from './loadingState.ts';
-import { createLogFilterSelect, createLogTabShell } from './logSettingsTabHelpers.ts';
+import {
+  createLogFilterSelect,
+  createLogTabLifecycle,
+  createLogTabShell,
+  mountStandardLogTabShell
+} from './logSettingsTabHelpers.ts';
 import { createDomEventBinder, hEl } from './svgDom.ts';
 import { createSortableHeaders, type TableSortDir } from './tableSort.ts';
 import type { ToastOptions } from './toast.ts';
@@ -88,7 +93,6 @@ export function createTopologyMovesSettingsTab(
   ]);
 
   let payload: TopologyMoveLogListPayload | null = null;
-  let loadingState: LoadingState = 'idle';
 
   const getQuery = (): TopologyMovesQuery => {
     const raw = outcomeSelect.value;
@@ -117,14 +121,6 @@ export function createTopologyMovesSettingsTab(
     onAfterClear: () => renderTable()
   });
 
-  shell.toolbar.append(
-    outcomeSelect,
-    shell.searchInput,
-    shell.countLabel,
-    shell.refreshBtn,
-    shell.clearBtn
-  );
-
   const sortState = createSortableHeaders<MoveSortKey>({
     headRow: shell.headRow,
     columns: MOVE_SORT_COLUMNS,
@@ -138,13 +134,7 @@ export function createTopologyMovesSettingsTab(
     onChange: () => renderTable()
   });
 
-  shell.root.append(
-    shell.loadingRegion.announcer,
-    shell.loadingRegion.syncSlot,
-    shell.toolbar,
-    shell.confirmBar,
-    shell.tableWrap
-  );
+  mountStandardLogTabShell(shell, outcomeSelect);
 
   const renderTable = (): void => {
     const activeKey = sortState.getKey() ?? 'ts';
@@ -183,38 +173,13 @@ export function createTopologyMovesSettingsTab(
   bind(outcomeSelect, 'change', () => opts.onRefresh?.(getQuery()));
   renderTable();
 
-  return {
-    element: shell.root,
-    update: (next) => {
+  return createLogTabLifecycle<TopologyMoveLogListPayload>(shell, cleanups, {
+    onUpdate: (next) => {
       payload = next;
-      if (loadingState !== 'idle') {
-        loadingState = 'idle';
-        shell.applyLoading('idle', true, next?.total ?? 0);
-      }
-      renderTable();
     },
-    setLoading: (state) => {
-      loadingState = state;
-      shell.applyLoading(state, payload !== null, payload?.total ?? 0);
-    },
-    setError: (message) => {
-      loadingState = 'idle';
-      shell.applyLoading('idle', payload !== null, payload?.total ?? 0);
-      shell.showRetryRow(message, payload !== null);
-    },
-    reset: () => {
-      shell.clearSearchTimer();
+    onRender: () => renderTable(),
+    onReset: () => {
       payload = null;
-      loadingState = 'idle';
-      shell.resetConfirm();
-      shell.applyLoading('idle', false, 0);
-      renderTable();
-    },
-    destroy: () => {
-      shell.clearSearchTimer();
-      shell.loadingRegion.destroy();
-      for (const fn of cleanups.splice(0)) fn();
-      shell.root.remove();
     }
-  };
+  });
 }

@@ -1,0 +1,126 @@
+// Option C (Hybrid) online/offline activity timeline styles inside the detail panel.
+.sb-dp-activity-slot {
+  margin-block-start: var(--sb-gap-md-plus);
+}
+
+.sb-activity-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-sm);
+  padding: var(--sb-gap-md) var(--sb-gap-md-plus);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-md);
+  background: var(--sb-panel);
+  font-size: var(--sb-font-size-xs);
+}
+
+.sb-activity-head {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sb-gap-xs);
+}
+
+.sb-activity-title {
+  color: var(--sb-text);
+  font-weight: var(--sb-font-weight-semibold);
+}
+
+.sb-activity-ranges {
+  display: inline-flex;
+  gap: var(--sb-gap-xs);
+  flex-shrink: 0;
+}
+
+.sb-activity-range-btn {
+  justify-content: center;
+  min-inline-size: 2.2rem;
+  font-variant-numeric: tabular-nums;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.sb-activity-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sb-gap-sm-plus) var(--sb-gap-lg);
+  padding-block-end: var(--sb-gap-sm);
+  border-block-end: 1px solid var(--sb-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-activity-kpi-lbl {
+  color: var(--sb-muted);
+}
+
+.sb-activity-kpi-val {
+  color: var(--sb-text);
+
+  &.is-ok {
+    color: var(--sb-green-text);
+  }
+}
+
+.sb-activity-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-xs);
+}
+
+.sb-activity-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sb-gap-md);
+}
+
+.sb-activity-day {
+  color: var(--sb-muted);
+  text-align: end;
+  flex: 0 0 3.1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-activity-track {
+  position: relative;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-xs);
+  background: color-mix(in oklch, var(--sb-border) 45%, transparent);
+  flex: 1 1 auto;
+  overflow: hidden;
+  block-size: 0.75rem;
+}
+
+.sb-activity-seg {
+  position: absolute;
+  inset-block: 0;
+  cursor: pointer;
+
+  &:hover {
+    opacity: 0.85;
+  }
+
+  &.is-up {
+    background: var(--sb-green);
+  }
+
+  &.is-down {
+    background: var(--sb-gray);
+  }
+}
+
+.sb-activity-axis {
+  display: flex;
+  justify-content: space-between;
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-2xs);
+  padding-inline-start: 3.6rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-activity-empty {
+  color: var(--sb-muted);
+  padding-block: var(--sb-gap-sm);
+}

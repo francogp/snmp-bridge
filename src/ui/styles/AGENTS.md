@@ -14,6 +14,7 @@ Frontend maintainers managing theme variables, spacing scale, typography, and re
 
 ## Key Files
 
+- [_activityTimeline.scss](_activityTimeline.scss) — Scoped styles for the Option C online/offline activity timeline inside the detail panel.
 - [_animations.scss](_animations.scss) — Shared canvas and alert halo animations (`sb-alert-halo-pulse` via `--sb-halo-duration`, selection aura, intruder hazard scroll, `.sb-svg.sb-motion-reduced` flood cap, and reduced-motion rules with `will-change: auto`).
 - [_controls.scss](_controls.scss) — Canonical Single Source of Truth for form controls (`.sb-input`, `.sb-select`, `.sb-btn*`, checkboxes/radios, and `@mixin control-surface`).
 - [_errors.scss](_errors.scss) — Scoped styles for the admin-only `Opciones → Errores` debug log tab.

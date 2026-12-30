@@ -6,6 +6,7 @@ import { gzip } from 'node:zlib';
 
 const gzipAsync = promisify(gzip);
 
+import type { ActivityState } from '../shared/activityIntervals.ts';
 import { canonicalEndpointId, isEligiblePhysicalMac } from '../shared/deviceIdentity.ts';
 import type { DeviceKind } from '../shared/deviceKinds.ts';
 import {
@@ -168,6 +169,7 @@ const WOL_GLOBAL_MAX_PER_WINDOW = 5;
 const WOL_GLOBAL_WINDOW_MS = 10_000;
 const ANCHOR_REFRESH_INTERVAL_SEC = 300;
 const SECONDS_PER_HOUR = 3600;
+const SECONDS_PER_DAY = 86_400;
 
 export type NodeMutationStatus =
   | typeof HTTP_BAD_REQUEST
@@ -284,6 +286,7 @@ export class BridgeState {
   private lastKnownNodes = new Map<string, TopologyNode>();
   private lastKnownLinks = new Map<string, TopologyLink>();
   private lastOnlineTs = new Map<string, number>();
+  private openActivityIntervals = new Map<string, { state: ActivityState; start_ts: number }>();
   private readonly lastKnownBand = new Map<string, WifiBand>();
   private readonly deletedDuringPoll = new Set<string>();
   private pollInFlight = false;
@@ -366,6 +369,7 @@ export class BridgeState {
   public start(): void {
     this.oui.loadFromDb();
     this.reloadPersistedState();
+    this.openActivityIntervals = this.db.loadOpenActivityIntervals();
     this.loadSnapshotFromDb();
     void this.oui.refreshIfStale();
     void this.pollAllOnce();
@@ -593,10 +597,12 @@ export class BridgeState {
     for (const id of dbOffline.keys()) check(id);
     for (const n of snapshotNodes) check(n.id);
     if (orphans.size > 0) {
+      const nowSec = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
       this.db.clearOfflineNodes([...orphans]);
       for (const id of orphans) {
         this.offlineNodes.delete(id);
         this.evictLastKnownNode(id);
+        this.closeAndEvictActivityInterval(id, nowSec);
       }
     }
     return orphans;
@@ -621,8 +627,10 @@ export class BridgeState {
     collect(this.topoEmptyStreak.keys());
     collect(this.lastParents.keys());
     const evictedList = [...toEvict];
+    const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
     this.db.clearOfflineNodes(evictedList);
     for (const id of evictedList) {
+      this.closeAndEvictActivityInterval(id, nowTs);
       this.offlineNodes.delete(id);
       this.evictLastKnownNode(id);
       this.lldpById.delete(id);
@@ -1718,6 +1726,7 @@ export class BridgeState {
     this.db.linkNodeIdentityWithMerge(nodeId, normMac, nowTs);
     this.telegramClient.cancelNode(secondaryId);
     this.telegramEvaluator.handleNodeMerged(secondaryId, nodeId);
+    this.closeAndEvictActivityInterval(secondaryId, nowTs);
     this.reloadNodeIdentities();
     this.nodeOverrides = this.db.getNodeOverrides();
     this.offlineNodes = this.db.getOfflineNodes();
@@ -1794,6 +1803,10 @@ export class BridgeState {
     deleteTelegramNodeData(this.db.getConnection(), nodeId);
     this.telegramClient.cancelNode(nodeId);
     this.telegramEvaluator.evictNode(nodeId);
+    this.closeAndEvictActivityInterval(
+      nodeId,
+      Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
+    );
     for (const [k, ident] of this.nodeIdentities) {
       if (ident.node_id === nodeId) this.nodeIdentities.delete(k);
     }
@@ -2195,8 +2208,12 @@ export class BridgeState {
       }
     }
     if (staleLinkedIds.length > 0) {
+      const nowSec = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
       this.db.clearOfflineNodes(staleLinkedIds);
-      for (const id of staleLinkedIds) this.offlineNodes.delete(id);
+      for (const id of staleLinkedIds) {
+        this.offlineNodes.delete(id);
+        this.closeAndEvictActivityInterval(id, nowSec);
+      }
     }
     this.rebuildPortAnchorsFromDb();
     for (const [id, off] of this.offlineNodes) {
@@ -2240,8 +2257,14 @@ export class BridgeState {
     this.db.rollupRawToHourly(nowTs, eff.retentionDays);
     await this.db.cleanupOldChunked(nowTs, eff.retentionDays, undefined, () => this.stopped);
     if (this.stopped) return;
+    const prevOfflineIds = [...this.offlineNodes.keys()];
     this.db.pruneExpiredOfflineNodes(eff.offlineRetentionHours, nowTs);
     this.offlineNodes = this.db.getOfflineNodes();
+    for (const id of prevOfflineIds) {
+      if (!this.offlineNodes.has(id) && !this.lastKnownNodes.has(id)) {
+        this.closeAndEvictActivityInterval(id, nowTs);
+      }
+    }
     const protectedMacs = new Set<string>();
     for (const ov of this.nodeOverrides.values()) {
       if (!isRetainedState(ov.saved, ov.alert_mode)) continue;
@@ -2261,6 +2284,7 @@ export class BridgeState {
       }
     }
     this.db.pruneExpiredAuthSessions(nowTs);
+    this.db.pruneClosedActivityIntervals(nowTs - this.s.activityRetentionDays * SECONDS_PER_DAY);
     pruneTelegramDeliveryState(this.db.getConnection(), nowTs - TELEGRAM_RESOLVED_TTL_SEC);
     this.telegramEvaluator.reloadDeliveryStateFromDb();
     this.historyVersion += 1;
@@ -2378,7 +2402,21 @@ export class BridgeState {
     if (reconnectedIds.length > 0) this.db.clearOfflineNodes(reconnectedIds);
     this.syncOfflineTransitions(liveConnectedIds, presentIds, nowTs);
     if (reason === 'poll') {
-      this.evaluatePollAlerts(payload, securityAnomalies, nowTs);
+      const health = buildCollectorHealthSnapshot({
+        nowTs,
+        nodes: payload.nodes,
+        lastKnownNodes: this.lastKnownNodes,
+        nodeIdentities: this.nodeIdentities,
+        printerData: this.printerData,
+        printerBackoffUntil: this.printerBackoffUntil,
+        devices: this.devices,
+        wifiStale:
+          this.s.tplinkEnabled && (this.wifiData.stale || this.wifiData.last_ok_ts === null),
+        nvrStale: this.s.nvrEnabled && (this.nvrData === null || this.nvrLastErr !== null),
+        printerStale: this.s.printerEnabled && Boolean(this.buildPrinterCollectorStatus()?.stale)
+      });
+      this.syncActivityIntervals(payload.nodes, health, nowTs);
+      this.evaluatePollAlerts(payload, securityAnomalies, health, nowTs);
     }
     this.topologyPayload = payload;
     this.topologyEtag = etag;
@@ -2389,9 +2427,57 @@ export class BridgeState {
     this.scheduleSnapshotSave();
   }
 
+  private closeAndEvictActivityInterval(nodeId: string, nowTs: number): void {
+    if (this.openActivityIntervals.has(nodeId)) {
+      this.db.closeOpenActivityInterval(nodeId, nowTs);
+      this.openActivityIntervals.delete(nodeId);
+    }
+  }
+
+  private isNodeFrozenByCollectorHealth(
+    node: TopologyNode,
+    health: ReturnType<typeof buildCollectorHealthSnapshot>
+  ): boolean {
+    if (health.failingManagedDeviceIds.has(node.id)) return true;
+    if (health.failingPrinterNodeIds.has(node.id)) return true;
+    if (health.wifiStale && node.type === 'wifi_client') return true;
+    if (health.nvrStale && node.type === 'camera') return true;
+    if (health.printerStale && 'printer' in node && node.printer !== undefined) return true;
+    return false;
+  }
+
+  private syncActivityIntervals(
+    nodes: readonly TopologyNode[],
+    health: ReturnType<typeof buildCollectorHealthSnapshot>,
+    nowTs: number
+  ): void {
+    const seenIds = new Set<string>();
+    for (const node of nodes) {
+      if (node.type === 'hub' || node.type === 'wan') continue;
+      seenIds.add(node.id);
+      if (this.deletedDuringPoll.has(node.id)) continue;
+      if (this.isNodeFrozenByCollectorHealth(node, health)) continue;
+      const nextState: ActivityState = isNodeLiveConnected(node) ? 'up' : 'down';
+      const prev = this.openActivityIntervals.get(node.id);
+      if (prev && prev.state === nextState) continue;
+      this.db.recordActivityTransition(node.id, nextState, nowTs);
+      this.openActivityIntervals.set(node.id, { state: nextState, start_ts: nowTs });
+    }
+    for (const [nodeId, prev] of this.openActivityIntervals) {
+      if (seenIds.has(nodeId)) continue;
+      if (this.deletedDuringPoll.has(nodeId)) continue;
+      if (prev.state !== 'up') continue;
+      if (health.failingManagedDeviceIds.has(nodeId)) continue;
+      if (health.failingPrinterNodeIds.has(nodeId)) continue;
+      this.db.recordActivityTransition(nodeId, 'down', nowTs);
+      this.openActivityIntervals.set(nodeId, { state: 'down', start_ts: nowTs });
+    }
+  }
+
   private evaluatePollAlerts(
     payload: TopologyPayload,
     securityAnomalies: readonly SecurityAnomalyEvent[],
+    health: ReturnType<typeof buildCollectorHealthSnapshot>,
     nowTs: number
   ): void {
     const critAnomalies: SecurityAnomalyEvent[] = this.pendingTelegramAnomalies.splice(0);
@@ -2405,18 +2491,6 @@ export class BridgeState {
       this.firstPollAllDone &&
       (!this.s.snmpDiscoveryEnabled || this.initialDiscoveryDone) &&
       (!this.s.printerEnabled || this.firstPrinterPollSettled);
-    const health = buildCollectorHealthSnapshot({
-      nowTs,
-      nodes: payload.nodes,
-      lastKnownNodes: this.lastKnownNodes,
-      nodeIdentities: this.nodeIdentities,
-      printerData: this.printerData,
-      printerBackoffUntil: this.printerBackoffUntil,
-      devices: this.devices,
-      wifiStale: this.s.tplinkEnabled && (this.wifiData.stale || this.wifiData.last_ok_ts === null),
-      nvrStale: this.s.nvrEnabled && (this.nvrData === null || this.nvrLastErr !== null),
-      printerStale: this.s.printerEnabled && Boolean(this.buildPrinterCollectorStatus()?.stale)
-    });
     this.telegramEvaluator.evaluate(
       payload.nodes,
       payload.links,

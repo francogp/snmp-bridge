@@ -15,6 +15,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 
 ## Key Files
 
+- [activityIntervals.ts](activityIntervals.ts) — Pure RLE online/offline activity interval contracts, window clipping, summary computation, and local-day `Temporal` slicing helpers.
 - [alertLabels.ts](alertLabels.ts) — Pure, DOM-free Spanish alert presentation label formatters shared between UI and server.
 - [alertRegistry.ts](alertRegistry.ts) — Dynamic Single Source of Truth alarm registry driving UI filters, Telegram toggles, bulk editors, and server validation.
 - [auth.ts](auth.ts) — Shared `AUTH_ROLES`, session/login payloads, credential bounds, and history range options (`24h`/`7d`/`30d`/`90d`).
@@ -37,6 +38,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [serialSanitizer.ts](serialSanitizer.ts) — OEM serial number and SMBIOS UUID sanitizer rejecting dummy vendor placeholders.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
 - [telegram.ts](telegram.ts) — Shared Telegram DTOs, validation bounds, `normalizeTelegramChatId()`, role-clamped cooldown helper, and `isTelegramMePayload()` guard (`can_edit_chat_id`, `protect_content`).
+- [telegramSendLog.ts](telegramSendLog.ts) — Shared DTOs, quota constants (`TELEGRAM_SEND_LOG_MAX_ROWS = 1_000`), and kind guard for the general Telegram send history log.
 - [users.ts](users.ts) — Shared managed-user DTOs (`ManagedUserSummary`, `UsersListPayload`, create/update/delete bodies), username regex, and runtime guards.
 - [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults (including descending `wifi_rssi` and `printer_supply`), `evalFanStatus()`, per-`DeviceKind` resolution, and fail-loud validation.
 - [topologyMoveLog.ts](topologyMoveLog.ts) — Shared topology-move diagnostic log DTOs, outcome union (`alert` | `batch` | `grace` | `frozen`), and quota constants (`TOPOLOGY_MOVE_LOG_MAX_ROWS = 1_000`).

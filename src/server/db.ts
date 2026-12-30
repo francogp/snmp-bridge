@@ -15,6 +15,15 @@ import { normalizeMac } from '../shared/mac.ts';
 import { asText, hasControlChar } from '../shared/normalize.ts';
 import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
 import { type AlertMode, isAlertMode, type PrinterHrStatus } from '../shared/types.ts';
+import {
+  ACTIVITY_INTERVALS_DROP_TABLES_SQL,
+  ACTIVITY_INTERVALS_SCHEMA_SQL,
+  closeOpenActivityInterval,
+  loadOpenActivityIntervals,
+  pruneClosedActivityIntervals,
+  queryActivityIntervals,
+  recordActivityTransition
+} from './activityIntervalDb.ts';
 import { ERROR_LOGS_DROP_TABLES_SQL, ERROR_LOGS_SCHEMA_SQL } from './errorLogDb.ts';
 import {
   type DbHistoryPayload,
@@ -38,6 +47,15 @@ import {
   TELEGRAM_SCHEMA_SQL
 } from './telegramDb.ts';
 import {
+  clearTelegramSendLogs,
+  type InsertTelegramSendLogInput,
+  insertTelegramSendLog,
+  type QueryTelegramSendLogsFilter,
+  queryTelegramSendLogs,
+  TELEGRAM_SEND_LOGS_DROP_TABLES_SQL,
+  TELEGRAM_SEND_LOGS_SCHEMA_SQL
+} from './telegramSendLogDb.ts';
+import {
   TOPOLOGY_MOVE_LOGS_DROP_TABLES_SQL,
   TOPOLOGY_MOVE_LOGS_SCHEMA_SQL
 } from './topologyMoveLogDb.ts';
@@ -57,7 +75,8 @@ const SCHEMA_V11 = 11;
 const SCHEMA_V12 = 12;
 const SCHEMA_V13 = 13;
 const SCHEMA_V14 = 14;
-export const SCHEMA_VERSION = 15;
+const SCHEMA_V15 = 15;
+export const SCHEMA_VERSION = 16;
 
 export interface PrinterSampleRow {
   readonly device: string;
@@ -124,6 +143,8 @@ ${USERS_DROP_TABLES_SQL}
 ${ERROR_LOGS_DROP_TABLES_SQL}
 ${TOPOLOGY_MOVE_LOGS_DROP_TABLES_SQL}
 ${SECURITY_ANOMALY_LOGS_DROP_TABLES_SQL}
+${ACTIVITY_INTERVALS_DROP_TABLES_SQL}
+${TELEGRAM_SEND_LOGS_DROP_TABLES_SQL}
 `;
 
 const LEGACY_ENDPOINT_PREFIXES = ['host:', 'arp:', 'wifi:'] as const;
@@ -475,6 +496,8 @@ ${USERS_SCHEMA_SQL}
 ${ERROR_LOGS_SCHEMA_SQL}
 ${TOPOLOGY_MOVE_LOGS_SCHEMA_SQL}
 ${SECURITY_ANOMALY_LOGS_SCHEMA_SQL}
+${ACTIVITY_INTERVALS_SCHEMA_SQL}
+${TELEGRAM_SEND_LOGS_SCHEMA_SQL}
 `;
 
 function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
@@ -577,7 +600,8 @@ export class MetricsDB {
         storedVersion === SCHEMA_V11 ||
         storedVersion === SCHEMA_V12 ||
         storedVersion === SCHEMA_V13 ||
-        storedVersion === SCHEMA_V14)
+        storedVersion === SCHEMA_V14 ||
+        storedVersion === SCHEMA_V15)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -603,7 +627,7 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14,
+    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -648,8 +672,11 @@ export class MetricsDB {
       if (storedVersion < SCHEMA_V14) {
         this.migrateV13ToV14(db);
       }
-      if (storedVersion < SCHEMA_VERSION) {
+      if (storedVersion < SCHEMA_V15) {
         this.migrateV14ToV15(db);
+      }
+      if (storedVersion < SCHEMA_VERSION) {
+        this.migrateV15ToV16(db);
       }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
@@ -810,6 +837,11 @@ export class MetricsDB {
       if (!g.port_flaps_1h) g.port_flaps_1h = { ...DEFAULT_THRESHOLDS.global.port_flaps_1h };
       this.writeUiThresholdsMeta(db, meta.cfg);
     }
+  }
+
+  private migrateV15ToV16(db: Database): void {
+    db.exec(ACTIVITY_INTERVALS_SCHEMA_SQL);
+    db.exec(TELEGRAM_SEND_LOGS_SCHEMA_SQL);
   }
 
   private migrateV10ToV11(db: Database): void {
@@ -1957,6 +1989,46 @@ export class MetricsDB {
 
   public clearSecurityAnomalyLogs(): number {
     return clearSecurityAnomalyLogs(this.requireConn());
+  }
+
+  public loadOpenActivityIntervals(): ReturnType<typeof loadOpenActivityIntervals> {
+    return loadOpenActivityIntervals(this.requireConn());
+  }
+
+  public recordActivityTransition(nodeId: string, state: 'up' | 'down', nowTs: number): void {
+    recordActivityTransition(this.requireConn(), nodeId, state, nowTs);
+  }
+
+  public closeOpenActivityInterval(nodeId: string, nowTs: number): number {
+    return closeOpenActivityInterval(this.requireConn(), nodeId, nowTs);
+  }
+
+  public queryActivityIntervals(
+    nodeId: string,
+    fromTs: number,
+    toTs: number
+  ): ReturnType<typeof queryActivityIntervals> {
+    return queryActivityIntervals(this.requireConn(), nodeId, fromTs, toTs);
+  }
+
+  public pruneClosedActivityIntervals(cutoffTs: number): number {
+    return pruneClosedActivityIntervals(this.requireConn(), cutoffTs);
+  }
+
+  public insertTelegramSendLog(entry: InsertTelegramSendLogInput, maxRows?: number): number {
+    return insertTelegramSendLog(this.requireConn(), entry, maxRows);
+  }
+
+  public queryTelegramSendLogs(
+    filter: QueryTelegramSendLogsFilter,
+    isAdmin: boolean,
+    maxRows?: number
+  ): ReturnType<typeof queryTelegramSendLogs> {
+    return queryTelegramSendLogs(this.requireConn(), filter, isAdmin, maxRows);
+  }
+
+  public clearTelegramSendLogs(): number {
+    return clearTelegramSendLogs(this.requireConn());
   }
 
   /** Returns the primary SQLite connection handle for inline read helpers and tests. */

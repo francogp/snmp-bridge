@@ -6,258 +6,57 @@ import { createHash } from 'node:crypto';
 import { buildIpMacPairs } from '../shared/deviceIdentity.ts';
 import { normalizeTopologyPortKey } from '../shared/format.ts';
 import { resolveNearestRouterIntruders } from '../shared/intruder.ts';
-import {
-  type DhcpConflictEntry,
-  type IpMacObservation,
-  detectIpConflicts
-} from '../shared/ipConflicts.ts';
+import { detectIpConflicts } from '../shared/ipConflicts.ts';
 import { mergeLinkQuality, recalcUplinkEndpointQuality } from '../shared/linkQuality.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
 import { DEFAULT_THRESHOLDS, type ThresholdsConfig } from '../shared/thresholds.ts';
 import {
-  type CollectorStatus,
-  type DiscoveryProgress,
   type IpMacPair,
   isRetainedState,
-  type MeshAp,
-  type MeshClient,
   type PortQualityMetrics,
   type TopologyLink,
   type TopologyNode,
   type TopologyPayload
 } from '../shared/types.ts';
-import type { Settings } from './config.ts';
-import type {
-  CameraHistoryEntry,
-  DbNodeIdentity,
-  DbNodeOverride,
-  DbOfflineNode,
-  DbPortAnchor
-} from './db.ts';
-import type { DhcpLeaseEntry } from './dhcpClient.ts';
+import type { DbPortAnchor } from './db.ts';
 import { collapseLaaFdbDuplicates, seedExplicitLinkedMacs } from './mloCorrelation.ts';
-import type { NvrPayload } from './nvrClient.ts';
-import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
-import type { ManagedDevice } from './pollerUtils.ts';
-import type { OuiResolver } from './portClassifier.ts';
-import type { RouterWifiClient } from './routerWifi.ts';
-import { detectMacSpoofAnomalies, type MacFlapTrackerState } from './securityAnomalyDetector.ts';
-import type { LldpNeighbor } from './snmpTypes.ts';
+import { detectMacSpoofAnomalies } from './securityAnomalyDetector.ts';
+import { appendAnchoredHosts, appendArpFallbackHosts } from './topologyAnchoredHosts.ts';
+import { collectLanArp } from './topologyAssembly.ts';
 import {
-  collectLanArp,
+  buildIpOwnershipIndices,
+  collectInvalidatedAnchorMacs,
+  enrichAndPersistParentMap,
+  seedInitialPlacedMacs
+} from './topologyBuilderHelpers.ts';
+import {
   collectManualLinkedMacsByNodeId,
-  createNodePusher,
-  enrichHypervisorAndUplinkPorts,
   resolveEndpointNodeId
-} from './topologyAssembly.ts';
-import {
-  appendAnchoredHosts,
-  appendArpFallbackHosts,
-  appendNvrNodes,
-  appendRouterNodes,
-  appendSwitchNodes,
-  appendWifiNodes,
-  extractHostFromSetting,
-  type HostBuildCtx,
-  iterActiveAccessPorts,
-  MAX_STALE_MISSES,
-  type PortLinkCtx
-} from './topologyNodes.ts';
+} from './topologyEndpointHelpers.ts';
+import { enrichHypervisorAndUplinkPorts } from './topologyHypervisorEnrich.ts';
+import { createNodePusher } from './topologyNodeMerge.ts';
+import type { HostBuildCtx } from './topologyNodes.ts';
+import { MAX_STALE_MISSES } from './topologyNodeUtils.ts';
+import { iterActiveAccessPorts, type PortLinkCtx } from './topologyPortLookup.ts';
 import { applyPrinterEnrichment } from './topologyPrinter.ts';
 import { appendRetainedOfflineNodes } from './topologyRetained.ts';
-import {
-  buildUniqueNameToId,
-  inferMultiDeviceTree,
-  type ParentTuple,
-  type TreeDeviceInput,
-  WAN_NAME_RE
-} from './topologyTree.ts';
+import { appendRouterNodes } from './topologyRouterNodes.ts';
+import { appendSwitchNodes } from './topologySwitchNodes.ts';
+import { inferMultiDeviceTree, type TreeDeviceInput } from './topologyTree.ts';
+import { buildUniqueNameToId, WAN_NAME_RE } from './topologyTreeLabels.ts';
+import { appendNvrNodes, appendWifiNodes } from './topologyWifiNvrNodes.ts';
 export { inferMultiDeviceTree, type TreeDeviceInput, WAN_NAME_RE };
 
 const ETAG_HEX_LEN = 16;
 const MS_PER_SECOND = 1000;
 
-export interface TopologyBuildInput {
-  readonly settings: Settings;
-  readonly devices: ReadonlyMap<string, ManagedDevice>;
-  readonly lldpById: ReadonlyMap<string, readonly LldpNeighbor[]>;
-  readonly lastParents: Map<string, readonly [string, string | null, string | null]>;
-  readonly oui: OuiResolver;
-  readonly nvrData: NvrPayload | null;
-  readonly nvrLastErr: string | null;
-  readonly cameraHistory?: ReadonlyMap<string, CameraHistoryEntry>;
-  readonly wifiData: {
-    readonly aps: readonly MeshAp[];
-    readonly clients: readonly MeshClient[];
-    readonly stale: boolean;
-  };
-  readonly dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>;
-  readonly routerWifiClients?: ReadonlyMap<string, RouterWifiClient>;
-  readonly hostSnmpStats?: ReadonlyMap<string, Record<string, unknown>>;
-  readonly winHostData?: ReadonlyMap<string, Record<string, unknown>>;
-  readonly printerData?: ReadonlyMap<string, PrinterDataEntry>;
-  readonly printerCollectorStatus?: CollectorStatus;
-  readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
-  readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
-  readonly portAnchors?: ReadonlyMap<string, DbPortAnchor>;
-  readonly dhcpConflicts?: readonly DhcpConflictEntry[];
-  readonly ipMacHistory?: ReadonlyMap<string, readonly IpMacObservation[]>;
-  readonly lastKnownNodes?: ReadonlyMap<string, TopologyNode>;
-  readonly lastKnownLinks?: ReadonlyMap<string, TopologyLink>;
-  readonly offlineNodes?: ReadonlyMap<string, DbOfflineNode>;
-  readonly lastOnlineTs?: ReadonlyMap<string, number>;
-  readonly offlineRetentionHours?: number;
-  readonly thresholdsConfig?: ThresholdsConfig;
-  readonly nowTs?: number;
-  readonly localArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
-  readonly freshLocalArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
-  readonly initialDiscoveryDone?: boolean;
-  readonly discovery?: DiscoveryProgress;
-  readonly macFlapState?: MacFlapTrackerState;
-  readonly failingManagedDeviceIds?: ReadonlySet<string>;
-}
-
-function isAnchorPortHijacked(
-  sw: ManagedDevice,
-  mac: string,
-  ifIndex: number,
-  managedMacs: ReadonlySet<string>
-): boolean {
-  if (sw.last_ok_ts === null || sw.miss_count >= MAX_STALE_MISSES) return false;
-  const isPortUp =
-    sw.role === 'router'
-      ? sw.metrics?.interfaces?.find((it) => it.if_index === ifIndex)?.status === 'up'
-      : sw.metrics?.ports?.find((p) => p.if_index === ifIndex)?.status === 'up';
-  if (!isPortUp) return false;
-  const otherMacs = new Set<string>();
-  let hasSelf = false;
-  for (const row of sw.topo?.fdb ?? []) {
-    if (row.if_index !== ifIndex || managedMacs.has(row.mac)) continue;
-    if (row.mac === mac) {
-      hasSelf = true;
-      continue;
-    }
-    otherMacs.add(row.mac);
-  }
-  return !hasSelf && otherMacs.size === 1;
-}
-
-function collectInvalidatedAnchorMacs(
-  input: TopologyBuildInput,
-  managedMacs: ReadonlySet<string>,
-  anchorDeletes: Set<string>
-): Set<string> {
-  const invalidated = new Set<string>();
-  if (!input.portAnchors?.size || input.wifiData.stale) return invalidated;
-
-  const activeWifiMacs = new Set<string>();
-  for (const cl of input.wifiData.clients) {
-    const m = normalizeMac(cl.mac);
-    if (m) activeWifiMacs.add(m);
-  }
-  for (const m of input.routerWifiClients?.keys() ?? []) {
-    const nm = normalizeMac(m);
-    if (nm) activeWifiMacs.add(nm);
-  }
-
-  for (const [rawMac, anchor] of input.portAnchors) {
-    const mac = normalizeMac(rawMac);
-    if (!mac) continue;
-    const sw = input.devices.get(anchor.switch_id);
-    if (
-      activeWifiMacs.has(mac) ||
-      (sw && isAnchorPortHijacked(sw, mac, anchor.if_index, managedMacs))
-    ) {
-      invalidated.add(mac);
-      anchorDeletes.add(mac);
-    }
-  }
-  return invalidated;
-}
+import { type TopologyBuildInput } from './topologyBuildTypes.ts';
+export type { TopologyBuildInput };
 
 export interface PortAnchorMutations {
   readonly upserts: DbPortAnchor[];
   readonly deletes: string[];
-}
-
-function seedInitialPlacedMacs(
-  input: TopologyBuildInput,
-  managedMacs: ReadonlySet<string>,
-  lanArpByIp: ReadonlyMap<string, string>
-): { placedMacs: Set<string>; apMacs: Set<string> } {
-  const placedMacs = new Set<string>(managedMacs);
-  const nvrHostKey = extractHostFromSetting(input.settings.nvrHost);
-  if (input.nvrData && nvrHostKey) {
-    const nvrMac = lanArpByIp.get(nvrHostKey);
-    if (nvrMac) placedMacs.add(nvrMac);
-  }
-  const apMacs = new Set<string>();
-  for (const ap of input.wifiData.aps) {
-    const apMac = normalizeMac(ap.mac) ?? (ap.ip ? (lanArpByIp.get(ap.ip) ?? null) : null);
-    if (apMac) {
-      apMacs.add(apMac);
-      placedMacs.add(apMac);
-    }
-  }
-  return { placedMacs, apMacs };
-}
-
-function enrichAndPersistParentMap(
-  routers: readonly ManagedDevice[],
-  switches: readonly ManagedDevice[],
-  lanArpByIp: ReadonlyMap<string, string>,
-  input: TopologyBuildInput
-): {
-  managedMacs: Set<string>;
-  parentMap: Map<string, ParentTuple>;
-  depthMap: Map<string, number>;
-} {
-  const managedMacs = new Set<string>();
-  for (const d of [...routers, ...switches]) {
-    const arpMac = lanArpByIp.get(d.ip);
-    if (arpMac) d.macs.add(arpMac);
-    for (const m of d.macs) managedMacs.add(m);
-  }
-  const { parentMap, depthMap } = inferMultiDeviceTree(
-    routers,
-    switches,
-    input.lldpById,
-    input.lastParents
-  );
-  for (const [sid, [pid, pp, cp, ev]] of parentMap) {
-    if (ev !== 'wan_arp') input.lastParents.set(sid, [pid, pp, cp]);
-  }
-  return { managedMacs, parentMap, depthMap };
-}
-
-function buildIpOwnershipIndices(
-  devices: Iterable<ManagedDevice>,
-  dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>,
-  nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>
-): {
-  readonly managedIpToId: Map<string, string>;
-  readonly dhcpOwnerNodesByIp: Map<string, Set<string>>;
-} {
-  const managedIpToId = new Map<string, string>();
-  for (const dev of devices) {
-    if (dev.ip) managedIpToId.set(dev.ip, dev.id);
-    for (const altIp of dev.alt_ips ?? []) {
-      if (altIp) managedIpToId.set(altIp, dev.id);
-    }
-  }
-  const dhcpOwnerNodesByIp = new Map<string, Set<string>>();
-  for (const [mac, lease] of dhcpLeases) {
-    if (!lease.ip || lease.disabled || lease.invalid) continue;
-    const ownerId = resolveEndpointNodeId(mac, nodeIdentities);
-    let set = dhcpOwnerNodesByIp.get(lease.ip);
-    if (!set) {
-      set = new Set<string>();
-      dhcpOwnerNodesByIp.set(lease.ip, set);
-    }
-    set.add(ownerId);
-  }
-  return { managedIpToId, dhcpOwnerNodesByIp };
 }
 
 export function buildTopologyPayload(input: TopologyBuildInput): {

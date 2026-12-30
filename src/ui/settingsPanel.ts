@@ -11,6 +11,7 @@ import type {
   TelegramTestResult,
   UserTelegramSettingsPatch
 } from '../shared/telegram.ts';
+import type { TelegramSendLogListPayload } from '../shared/telegramSendLog.ts';
 import {
   METRIC_APPLICABILITY_BY_KIND,
   RUNTIME_SETTING_BOUNDS,
@@ -52,13 +53,21 @@ import {
   syncLoadingShell
 } from './loadingState.ts';
 import { hEl } from './svgDom.ts';
+import type { TelegramLogsQuery } from './telegramLogsApi.ts';
+import { createTelegramLogsSettingsTab } from './telegramLogsSettingsTab.ts';
 import { createTelegramSettingsTab } from './telegramSettingsTab.ts';
 import type { ToastOptions } from './toast.ts';
 import type { TopologyMovesQuery } from './topologyMovesApi.ts';
 import { createTopologyMovesSettingsTab } from './topologyMovesSettingsTab.ts';
 import { createUsersSettingsTab } from './usersSettingsTab.ts';
 
-export type SettingsSubTab = 'general' | 'users' | 'telegram' | 'errors' | 'moves';
+export type SettingsSubTab =
+  | 'general'
+  | 'users'
+  | 'telegram'
+  | 'errors'
+  | 'moves'
+  | 'telegram_logs';
 
 interface SettingsTabDescriptor {
   readonly key: SettingsSubTab;
@@ -83,6 +92,10 @@ export interface SettingsPanelOptions {
   readonly onMovesRefresh?: (query: TopologyMovesQuery) => void;
   readonly onMovesClear?: () => Promise<boolean>;
   readonly onMovesRetry?: () => void;
+  readonly onTelegramLogsOpen?: (query: TelegramLogsQuery) => void;
+  readonly onTelegramLogsRefresh?: (query: TelegramLogsQuery) => void;
+  readonly onTelegramLogsClear?: () => Promise<boolean>;
+  readonly onTelegramLogsRetry?: () => void;
   readonly onUsersOpen?: () => void;
   readonly onUsersCreate?: (body: CreateUserBody) => Promise<UsersListPayload>;
   readonly onUsersUpdate?: (body: UpdateUserBody) => Promise<UsersListPayload>;
@@ -127,6 +140,10 @@ export interface SettingsPanelHandle {
   readonly setMovesLoading: (state: LoadingState) => void;
   readonly setMovesError: (message: string) => void;
   readonly resetMovesState: () => void;
+  readonly updateTelegramLogs: (payload: TelegramSendLogListPayload | null) => void;
+  readonly setTelegramLogsLoading: (state: LoadingState) => void;
+  readonly setTelegramLogsError: (message: string) => void;
+  readonly resetTelegramLogsState: () => void;
   readonly destroy: () => void;
 }
 
@@ -577,7 +594,20 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   movesTabBtn.setAttribute('role', 'tab');
   movesTabBtn.setAttribute('aria-controls', 'sb-settings-moves-panel');
   movesTabBtn.setAttribute('aria-selected', 'false');
-  subtabsBar.append(generalTabBtn, usersTabBtn, telegramTabBtn, errorsTabBtn, movesTabBtn);
+  const telegramLogsTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'Envíos');
+  telegramLogsTabBtn.type = 'button';
+  telegramLogsTabBtn.id = 'sb-settings-subtab-telegram-logs';
+  telegramLogsTabBtn.setAttribute('role', 'tab');
+  telegramLogsTabBtn.setAttribute('aria-controls', 'sb-settings-telegram-logs-panel');
+  telegramLogsTabBtn.setAttribute('aria-selected', 'false');
+  subtabsBar.append(
+    generalTabBtn,
+    usersTabBtn,
+    telegramTabBtn,
+    errorsTabBtn,
+    movesTabBtn,
+    telegramLogsTabBtn
+  );
 
   const generalWrap = hEl('div', 'sb-settings-general-wrap');
   generalWrap.id = 'sb-settings-general-panel';
@@ -698,6 +728,26 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     return movesTab;
   };
 
+  const telegramLogsWrap = hEl('div', 'sb-settings-errors-wrap');
+  telegramLogsWrap.id = 'sb-settings-telegram-logs-panel';
+  telegramLogsWrap.setAttribute('role', 'tabpanel');
+  telegramLogsWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-telegram-logs');
+  telegramLogsWrap.hidden = true;
+  let telegramLogsTab: ReturnType<typeof createTelegramLogsSettingsTab> | null = null;
+  const ensureTelegramLogsTab = (): ReturnType<typeof createTelegramLogsSettingsTab> => {
+    if (!telegramLogsTab) {
+      telegramLogsTab = createTelegramLogsSettingsTab({
+        isAdmin: isAdminRole,
+        onRefresh: options.onTelegramLogsRefresh,
+        onClear: options.onTelegramLogsClear,
+        onNotify: options.onNotify,
+        onRetry: options.onTelegramLogsRetry ?? (() => options.onTelegramLogsOpen?.({}))
+      });
+      telegramLogsWrap.appendChild(telegramLogsTab.element);
+    }
+    return telegramLogsTab;
+  };
+
   let isAdminRole = true;
   let isAuthenticated = true;
   let activeSubTab: SettingsSubTab = 'general';
@@ -763,6 +813,19 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       setLoading: (state) => ensureMovesTab().setLoading(state),
       reset: () => movesTab?.reset(),
       destroy: () => movesTab?.destroy()
+    },
+    {
+      key: 'telegram_logs',
+      tabBtn: telegramLogsTabBtn,
+      panelEl: telegramLogsWrap,
+      isVisible: () => isAuthenticated,
+      ensureMounted: () => {
+        ensureTelegramLogsTab();
+      },
+      onOpen: () => options.onTelegramLogsOpen?.({}),
+      setLoading: (state) => ensureTelegramLogsTab().setLoading(state),
+      reset: () => telegramLogsTab?.reset(),
+      destroy: () => telegramLogsTab?.destroy()
     }
   ];
 
@@ -1376,6 +1439,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     },
     setRole: (isAdmin) => {
       isAdminRole = isAdmin;
+      telegramLogsTab?.setRole(isAdmin);
       applySubTab(activeSubTab, false);
     },
     setAuthenticated: (authenticated) => {
@@ -1429,6 +1493,18 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     },
     resetMovesState: () => {
       movesTab?.reset();
+    },
+    updateTelegramLogs: (payload) => {
+      ensureTelegramLogsTab().update(payload);
+    },
+    setTelegramLogsLoading: (state) => {
+      ensureTelegramLogsTab().setLoading(state);
+    },
+    setTelegramLogsError: (message) => {
+      ensureTelegramLogsTab().setError(message);
+    },
+    resetTelegramLogsState: () => {
+      telegramLogsTab?.reset();
     },
     destroy: () => {
       for (const fn of cleanups) fn();

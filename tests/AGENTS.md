@@ -16,6 +16,7 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 
 ## Key Files
 
+- [activity-intervals.test.ts](activity-intervals.test.ts) — Unit and SQLite tests for RLE online/offline activity clipping, summary computation, day slicing, atomic transitions, and pruning.
 - [auth.test.ts](auth.test.ts) — Unit/integration tests for auth config validation, SQLite `v5 → v6` migration, hourly rollups, chunked abortable cleanup, and `AuthService` sliding sessions/revocation.
 - [db-migration-v4.test.ts](db-migration-v4.test.ts) — SQLite `v3 → v4 → v5 → v6 → v7` migration, `node_identities`, and snapshot compatibility tests.
 - [db-migration-v7.test.ts](db-migration-v7.test.ts) — SQLite `v6 → v7` `printer_samples` migration, `ui_thresholds_v1` backfill, and retention tests.
@@ -25,6 +26,10 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [db-migration-v12.test.ts](db-migration-v12.test.ts) — SQLite `v11 → v12` additive `error_logs` migration, `700`/`300` quota pruning, LIKE escaping, redaction, and Markdown formatter tests.
 - [db-migration-v14.test.ts](db-migration-v14.test.ts) — SQLite `v13 → v14` additive `security_anomaly_logs` + `notify_security_anomaly` migration, row pruning, and `pruneTelegramDeliveryState` tests.
 - [db-migration-v15.test.ts](db-migration-v15.test.ts) — SQLite `v14 → v15` additive optical/error columns + `meta.ui_thresholds_v1` backfill and history query tests.
+- [db-migration-v16.test.ts](db-migration-v16.test.ts) — SQLite `v15 → v16` additive `node_activity_intervals` and `telegram_send_logs` migration, constraint, and reopen tests.
+- [synthetic-limits-perf.test.ts](synthetic-limits-perf.test.ts) — Synthetic 1000+ element scale, query latency, UI rendering, and limit/retention cleanup tests for activity intervals and Telegram send logs.
+- [telegram-send-logs.test.ts](telegram-send-logs.test.ts) — SQLite and `TelegramEvaluator.onDeliveryConfirmed()` tests for general Telegram send history logging and pruning.
+- [ui-activity-timeline.test.ts](ui-activity-timeline.test.ts) — JSDOM tests for `mountActivityTimeline()` Option C KPIs, HTML tooltip bars, retention range gating, and error states.
 - [link-quality.test.ts](link-quality.test.ts) — Unit tests for `evaluatePortQuality`, `mergeLinkQuality`, uplink `100M` scoping, and `getNodeAlerts` `link_quality` emission.
 - [server-users-http.test.ts](server-users-http.test.ts) — HTTP integration tests for `/topology/admin/users` RBAC, uniqueness, self-lockout protection, reset, ban revocation, and cascade delete.
 - [server-errors-http.test.ts](server-errors-http.test.ts) — HTTP integration tests for `/topology/errors` and `/topology/admin/errors` explicit `resolvedUser` auth guard, body cap, and rate limiting.

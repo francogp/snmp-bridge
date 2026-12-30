@@ -224,3 +224,80 @@ export function createLogTabShell(opts: LogTabShellOptions): LogTabShell {
     }
   };
 }
+
+export function mountStandardLogTabShell(shell: LogTabShell, filterSelect: HTMLElement): void {
+  shell.toolbar.append(
+    filterSelect,
+    shell.searchInput,
+    shell.countLabel,
+    shell.refreshBtn,
+    shell.clearBtn
+  );
+  shell.root.append(
+    shell.loadingRegion.announcer,
+    shell.loadingRegion.syncSlot,
+    shell.toolbar,
+    shell.confirmBar,
+    shell.tableWrap
+  );
+}
+
+export interface LogTabLifecycleMethods<TPayload extends { readonly total: number }> {
+  readonly element: HTMLElement;
+  readonly update: (next: TPayload | null) => void;
+  readonly setLoading: (state: LoadingState) => void;
+  readonly setError: (message: string) => void;
+  readonly reset: () => void;
+  readonly destroy: () => void;
+}
+
+export interface LogTabLifecycleHooks<TPayload extends { readonly total: number }> {
+  readonly onUpdate: (next: TPayload | null) => void;
+  readonly onRender: () => void;
+  readonly onReset?: () => void;
+}
+
+export function createLogTabLifecycle<TPayload extends { readonly total: number }>(
+  shell: LogTabShell,
+  cleanups: Array<() => void>,
+  hooks: LogTabLifecycleHooks<TPayload>
+): LogTabLifecycleMethods<TPayload> {
+  let payload: TPayload | null = null;
+  let loadingState: LoadingState = 'idle';
+  return {
+    element: shell.root,
+    update: (next) => {
+      payload = next;
+      hooks.onUpdate(next);
+      if (loadingState !== 'idle') {
+        loadingState = 'idle';
+        shell.applyLoading('idle', true, next?.total ?? 0);
+      }
+      hooks.onRender();
+    },
+    setLoading: (state) => {
+      loadingState = state;
+      shell.applyLoading(state, payload !== null, payload?.total ?? 0);
+    },
+    setError: (message) => {
+      loadingState = 'idle';
+      shell.applyLoading('idle', payload !== null, payload?.total ?? 0);
+      shell.showRetryRow(message, payload !== null);
+    },
+    reset: () => {
+      shell.clearSearchTimer();
+      payload = null;
+      loadingState = 'idle';
+      shell.resetConfirm();
+      shell.applyLoading('idle', false, 0);
+      hooks.onReset?.();
+      hooks.onRender();
+    },
+    destroy: () => {
+      shell.clearSearchTimer();
+      shell.loadingRegion.destroy();
+      for (const fn of cleanups.splice(0)) fn();
+      shell.root.remove();
+    }
+  };
+}

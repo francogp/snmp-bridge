@@ -47,6 +47,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 
 ## Key Files
 
+- [activityTimeline.ts](activityTimeline.ts) — Option C (Hybrid) node online/offline activity timeline with KPIs, range selector, and HTML flex day bars using `globalTooltip.ts`.
 - [alertsPanel.ts](alertsPanel.ts) — Collapsible right-hand active alerts sidebar with persisted severity and category filters.
 - [asyncPanel.ts](asyncPanel.ts) — Generic inheritable async panel controller (`fetchSeq`, query-aware `inFlight` dedup, caching, `setData`, `HttpError` 401 handling, and Hybrid Mode C transitions).
 - [detailFieldExtra.ts](detailFieldExtra.ts) — Supplemental hub, virtualization, disk, metric, and timestamp field builders for node details.
@@ -99,6 +100,8 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [svgDom.ts](svgDom.ts) — Shared SVG and HTML DOM element creation helpers.
 - [tableSort.ts](tableSort.ts) — Shared accessible sortable table header helper (`aria-sort` + rotating caret icon).
 - [telegramApi.ts](telegramApi.ts) — Pure HTTP client helpers for `/topology/me/telegram*` endpoints and exported `readErrorDetail()`.
+- [telegramLogsApi.ts](telegramLogsApi.ts) — Pure HTTP client helpers for `/topology/telegram-logs` and `/topology/admin/telegram-logs`.
+- [telegramLogsSettingsTab.ts](telegramLogsSettingsTab.ts) — Authenticated `Opciones → Envíos` general Telegram send history tab (admin full view + `Limpiar`; viewer read-only own history).
 - [telegramSettingsTab.ts](telegramSettingsTab.ts) — Settings sub-tab for per-user Telegram account configuration (read-only Chat ID for `viewer`) and bulk device alert editing.
 - [toast.ts](toast.ts) — Global accessible bottom-left toast host using Top Layer `popover="manual"`, persistent `aria-live` siblings, pause-on-hover/focus, and FIFO max `4`.
 - [topologyMovesApi.ts](topologyMovesApi.ts) — Pure HTTP client helpers for `/topology/admin/topology-moves`.

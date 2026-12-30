@@ -6,8 +6,12 @@ import { normalizeMac } from '../shared/mac.ts';
 import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
 import type { DbNodeIdentity, DbNodeOverride } from './db.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
-import { collectManualLinkedMacsByNodeId, resolveEndpointNodeId } from './topologyAssembly.ts';
-import { MAX_STALE_MISSES, type ActiveAccessPort } from './topologyNodes.ts';
+import {
+  collectManualLinkedMacsByNodeId,
+  resolveEndpointNodeId
+} from './topologyEndpointHelpers.ts';
+import { MAX_STALE_MISSES } from './topologyNodeUtils.ts';
+import type { ActiveAccessPort } from './topologyPortLookup.ts';
 
 const MAC_FLAP_WINDOW_MS = 300_000;
 const MAC_FLAP_THRESHOLD = 4;

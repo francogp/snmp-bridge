@@ -2,7 +2,7 @@ import { defineAuditConfig } from '@francogp/auditor';
 
 export default defineAuditConfig({
   name: 'snmp-bridge',
-  auditorVersion: '10.27.10-build.20261229-165154',
+  auditorVersion: '10.27.11-build.20261230-004816',
   paths: {
     enabled: true,
     srcRoots: ['src'],
@@ -276,7 +276,8 @@ export default defineAuditConfig({
     viz: {
       enabled: true,
       outputPath: 'scratch/fallow_map.html'
-    }
+    },
+    minSplitTargetLines: 300
   },
   constants: {
     enabled: true,

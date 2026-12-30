@@ -1,8 +1,24 @@
 /**
  * Leaf FDB grouping and uplink-port predicates shared by router, switch, and port lookup modules.
  */
+import { isWirelessInterfaceName } from '../shared/linkQuality.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
+import { IF_TYPE_IEEE80211 } from './snmpOids.ts';
+import type { SnmpInterfaceMetric } from './snmpTypes.ts';
 import { resolvePortLabelManagedDeviceId } from './topologyTreeLabels.ts';
+
+export function resolveRouterPortLabels(
+  iface: SnmpInterfaceMetric | undefined,
+  ifName: string
+): { readonly label: string; readonly display: string } {
+  const isWireless = iface?.if_type === IF_TYPE_IEEE80211 || isWirelessInterfaceName(ifName);
+  const rawAlias = isWireless ? '' : (iface?.alias?.trim() ?? '');
+  const customAlias = rawAlias && rawAlias.toLowerCase() !== ifName.toLowerCase() ? rawAlias : '';
+  return {
+    label: customAlias || ifName,
+    display: customAlias ? `${ifName} (${customAlias})` : ifName
+  };
+}
 
 export function isUplinkPort(
   sw: ManagedDevice,

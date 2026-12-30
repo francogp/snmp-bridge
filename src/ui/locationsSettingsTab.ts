@@ -37,7 +37,13 @@ export interface LocationsSettingsTabHandle {
 }
 
 function nodeSortLabel(node: TopologyNode): string {
-  return node.router_name?.trim() || node.name.trim() || node.id;
+  return (
+    node.custom_name?.trim() ||
+    node.host_name?.trim() ||
+    node.name.trim() ||
+    node.router_comment?.trim() ||
+    node.id
+  );
 }
 
 function countDirectChildren(locations: readonly LocationRecord[], parentId: number): number {

@@ -3,6 +3,7 @@
  * Shared between topology assembly (server) and UI/tests with zero DOM or side effects.
  */
 import { normName } from './normalize.ts';
+import { isRouterFallbackLinkLabel } from './routerFallbackLabels.ts';
 import {
   isRetainedOfflineSource,
   type LabelDriftInfo,
@@ -36,6 +37,13 @@ export function isLabelDriftEligibleType(type: TopologyNode['type']): boolean {
   return type === 'router' || type === 'switch' || type === 'ap' || type === 'host';
 }
 
+export function formatLabelDriftText(drift: LabelDriftInfo): string {
+  if (!drift.parent_tag) {
+    return `Puerto sin etiqueta (esperado: ${drift.host_name})`;
+  }
+  return `Etiqueta desincronizada (${drift.parent_tag} ≠ ${drift.host_name})`;
+}
+
 export function resolveNodeLabelDrift(
   node: TopologyNode,
   parentLink?: TopologyLink,
@@ -47,15 +55,24 @@ export function resolveNodeLabelDrift(
   if (node.status === 'down' || isRetainedOfflineSource(node.source)) {
     return null;
   }
+  if (!parentNode || (parentNode.type !== 'switch' && parentNode.type !== 'router')) {
+    return null;
+  }
+  if (parentLink?.band === '2.4G' || parentLink?.band === '5G' || parentLink?.band === '6G') {
+    return null;
+  }
+  if (isRouterFallbackLinkLabel(parentLink?.label)) {
+    return null;
+  }
   const hostName = node.host_name?.trim() ?? '';
   if (!hostName) return null;
   const parentTag = resolveParentTag(node, parentLink);
-  if (!parentTag) return null;
+  if (!parentTag) {
+    return { parent_tag: null, host_name: hostName };
+  }
   const normTag = normName(parentTag);
   if (normTag === normName(hostName)) return null;
-  if (parentNode) {
-    if (parentNode.host_name && normTag === normName(parentNode.host_name)) return null;
-    if (normTag === normName(parentNode.name)) return null;
-  }
+  if (parentNode.host_name && normTag === normName(parentNode.host_name)) return null;
+  if (normTag === normName(parentNode.name)) return null;
   return { parent_tag: parentTag, host_name: hostName };
 }

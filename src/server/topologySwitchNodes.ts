@@ -300,7 +300,7 @@ export function appendSwitchNodes(
       name: primaryName,
       host_name: sw.name,
       custom_name: customNm,
-      router_name: firstNonEmpty(lease?.comment),
+      router_comment: firstNonEmpty(lease?.comment),
       ...(lease?.disabled ? { arp_disabled: true } : {}),
       type: 'switch',
       ip: sw.ip,

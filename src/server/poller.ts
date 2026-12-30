@@ -2416,7 +2416,7 @@ export class BridgeState {
     const printerLabels: Array<[string, string]> = [];
     for (const n of this.topologyPayload.nodes) {
       if ('printer' in n && n.printer) {
-        printerLabels.push([n.id, n.router_name || n.custom_name || n.host_name || n.name]);
+        printerLabels.push([n.id, n.custom_name || n.host_name || n.router_comment || n.name]);
       }
     }
     return {

@@ -12,6 +12,7 @@ import {
 import { type AlertCategory, type AlertLevel, hasValidRssi } from './alertRegistry.ts';
 import { type AlertIconKey, resolveDeviceKind } from './deviceKindResolver.ts';
 import { fullestDisk } from './diskFormat.ts';
+import { formatLabelDriftText } from './labelDrift.ts';
 import { formatLinkQualitySummary, isWirelessInterfaceName } from './linkQuality.ts';
 import {
   DEFAULT_THRESHOLDS,
@@ -623,7 +624,7 @@ function pushLabelDriftAlert(node: TopologyNode, isCritical: boolean, alerts: No
   alerts.push({
     icon: 'labelDrift',
     level: isCritical ? 'crit' : 'warn',
-    label: `Etiqueta desincronizada (${drift.parent_tag} ≠ ${drift.host_name})`,
+    label: formatLabelDriftText(drift),
     category: 'label_drift',
     signalKey: 'label_drift'
   });

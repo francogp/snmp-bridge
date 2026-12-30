@@ -248,12 +248,12 @@ describe('RouterOS static ARP comments and name priority', () => {
       nowTs: 1700000010
     });
     const printer = res.payload.nodes.find((n) => n.id === `dev:${mac}`);
-    expect(printer?.name).toBe('ADMIN | 0 | Cajeros | Brother HL-L6415DW | CEVT-001317');
+    expect(printer?.name).toBe('CEVT-001317');
     expect(printer?.ip).toBe('192.168.1.151');
     expect(printer?.arp_disabled).toBe(true);
   });
 
-  it('applies name priority: custom > router > switch port label > device hostname > ip', () => {
+  it('applies name priority: custom > switch port label > device hostname > lease.hostname > lease.comment > ip', () => {
     const mac = '58:DB:09:9E:4F:FE';
     const ip = '192.168.0.193';
     const router = makeRouter(mac, ip);
@@ -302,9 +302,7 @@ describe('RouterOS static ARP comments and name priority', () => {
         }
       ])
     });
-    expect(withRouter.payload.nodes.find((n) => n.id === `dev:${mac}`)?.name).toBe(
-      'ADMIN | 0 | Caja | TURNOS | Totem'
-    );
+    expect(withRouter.payload.nodes.find((n) => n.id === `dev:${mac}`)?.name).toBe('SWITCH-TAG');
 
     // 2. Without router entry, switch port label beats device Linux hostname
     const withSwitch = buildTopologyPayload(baseInput);
@@ -417,13 +415,11 @@ describe('RouterOS static ARP comments and name priority', () => {
       localArpRows: [],
       nowTs: 1700000010
     });
-    expect(res.payload.nodes.find((n) => n.id === 'router')?.name).toBe('RTR-FROM-ROUTER');
+    expect(res.payload.nodes.find((n) => n.id === 'router')?.name).toBe('ADMINISTRACION');
     const swNode = res.payload.nodes.find((n) => n.id === sw.id);
-    expect(swNode?.name).toBe('SW-FROM-ROUTER');
+    expect(swNode?.name).toBe('TRAMITES-001376');
     expect(swNode?.arp_disabled).toBe(true);
-    expect(res.payload.nodes.find((n) => n.type === 'ap')?.name).toBe('AP-FROM-ROUTER');
-    expect(res.payload.nodes.find((n) => n.type === 'wifi_client')?.name).toBe(
-      'CLIENT-FROM-ROUTER'
-    );
+    expect(res.payload.nodes.find((n) => n.type === 'ap')?.name).toBe('AP-RAW');
+    expect(res.payload.nodes.find((n) => n.type === 'wifi_client')?.name).toBe('WIFI-RAW');
   });
 });

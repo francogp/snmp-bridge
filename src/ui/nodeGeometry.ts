@@ -1,6 +1,7 @@
 /**
  * Node bounding box sizing helpers for the SVG topology UI.
  */
+import { formatLabelDriftText } from '../shared/labelDrift.ts';
 import type { TopologyNode } from '../shared/types.ts';
 import { iconStripeWidth } from './deviceIcons.ts';
 import { nodeGauges } from './gauges.ts';
@@ -50,7 +51,7 @@ export function collectTrustEarSegments(n: TopologyNode): TrustEarSegment[] {
   if (n.ignore_label_drift && n.label_drift) {
     segments.push({
       key: 'label_drift_ignored',
-      label: `Etiqueta desincronizada ignorada (${n.label_drift.parent_tag} ≠ ${n.label_drift.host_name})`
+      label: `${formatLabelDriftText(n.label_drift)} (ignorada)`
     });
   }
   return segments;

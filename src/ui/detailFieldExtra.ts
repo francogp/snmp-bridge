@@ -3,6 +3,7 @@
  */
 import { cleanDiskName, fmtGb, fullestDisk } from '../shared/diskFormat.ts';
 import { fmtUptime } from '../shared/format.ts';
+import { formatLabelDriftText } from '../shared/labelDrift.ts';
 import { normName } from '../shared/normalize.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import { VM_VENDOR_LABELS } from '../shared/vmVendor.ts';
@@ -289,20 +290,16 @@ export function pushIdentityFields(node: TopologyNode, push: FieldPusher): void 
     push('Nombre del equipo', node.host_name, true);
   }
   if (node.label_drift) {
-    push(
-      'Etiqueta puerto',
-      `${node.label_drift.parent_tag} (desincronizado con ${node.label_drift.host_name})`,
-      true
-    );
+    push('Etiqueta puerto', formatLabelDriftText(node.label_drift), true);
   }
   if (node.custom_name) push('Nombre local', node.custom_name, true);
   if (node.location_path) push('Ubicación', node.location_path, true);
   if (
-    node.router_name &&
-    normName(node.router_name) !== curName &&
-    normName(node.router_name) !== normName(node.host_name)
+    node.router_comment &&
+    normName(node.router_comment) !== curName &&
+    normName(node.router_comment) !== normName(node.host_name)
   ) {
-    push('Nombre en router', node.router_name, true);
+    push('Nombre en router', node.router_comment, true);
   }
   if (node.type === 'hub') pushHubFields(node, push);
   if (node.is_hypervisor) push('Rol', 'Hipervisor (SNMP)', true);

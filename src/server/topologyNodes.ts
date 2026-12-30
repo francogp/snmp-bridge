@@ -200,7 +200,7 @@ export function buildHostNode(
     zone: isPub ? 'public' : undefined,
     host_name: hostNm,
     custom_name: customNm,
-    router_name: routerNm,
+    router_comment: routerNm,
     parent_tag: opts.parentTag ?? null,
     ...extractHostTelemetry(opts.stats)
   };

@@ -7,8 +7,8 @@ import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 interface MergedNicMeta {
   readonly names: string[];
   readonly nameKeys: Set<string>;
-  readonly routerNames: string[];
-  readonly routerNameKeys: Set<string>;
+  readonly routerComments: string[];
+  readonly routerCommentKeys: Set<string>;
 }
 
 function addUniqueText(
@@ -29,26 +29,27 @@ function recordNicMeta(map: Map<string, MergedNicMeta>, node: TopologyNode): voi
   if (!node.ip) return;
   let entry = map.get(node.ip);
   if (!entry) {
-    entry = { names: [], nameKeys: new Set(), routerNames: [], routerNameKeys: new Set() };
+    entry = { names: [], nameKeys: new Set(), routerComments: [], routerCommentKeys: new Set() };
     map.set(node.ip, entry);
   }
   addUniqueText(entry.names, entry.nameKeys, node.name, node.ip);
-  addUniqueText(entry.routerNames, entry.routerNameKeys, node.router_name, node.ip);
+  addUniqueText(entry.routerComments, entry.routerCommentKeys, node.router_comment, node.ip);
 }
 
 function resolveMergedNicLabels(
   n: TopologyNode,
   nicMetaByIp: ReadonlyMap<string, MergedNicMeta>
-): { readonly name?: string; readonly router_name?: string } {
+): { readonly name?: string; readonly router_comment?: string } {
   if (!n.is_hypervisor || !n.ip) return {};
   const nicMeta = nicMetaByIp.get(n.ip);
   if (!nicMeta) return {};
   const mergedName = !n.custom_name && nicMeta.names.length > 0 ? nicMeta.names.join(' · ') : '';
-  const mergedRouterName = nicMeta.routerNames.length > 0 ? nicMeta.routerNames.join(' · ') : '';
+  const mergedRouterComment =
+    nicMeta.routerComments.length > 0 ? nicMeta.routerComments.join(' · ') : '';
   return {
     ...(mergedName && mergedName !== n.name ? { name: mergedName } : {}),
-    ...(mergedRouterName && mergedRouterName !== (n.router_name ?? '')
-      ? { router_name: mergedRouterName }
+    ...(mergedRouterComment && mergedRouterComment !== (n.router_comment ?? '')
+      ? { router_comment: mergedRouterComment }
       : {})
   };
 }
@@ -81,7 +82,7 @@ function enrichNodeWithHypervisorMeta(
     !hvId &&
     !hvName &&
     !nicLabels.name &&
-    !nicLabels.router_name
+    !nicLabels.router_comment
   ) {
     return n;
   }

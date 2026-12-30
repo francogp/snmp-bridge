@@ -3,7 +3,7 @@
  */
 import { normalizeMac } from '../shared/mac.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
-import { groupFdbByPort, isUplinkPort } from './topologyFdbUtils.ts';
+import { groupFdbByPort, isUplinkPort, resolveRouterPortLabels } from './topologyFdbUtils.ts';
 import { firstNonEmpty } from './topologyNodeUtils.ts';
 import { WAN_NAME_RE } from './topologyTreeLabels.ts';
 
@@ -69,19 +69,22 @@ function buildRouterAccessPortMeta(
   const iface = lookup.ifacesByIf.get(ifIdx);
   if (iface && iface.status !== 'up') return null;
   const ifName = firstNonEmpty(iface?.name);
-  if (isUplinkPort(lookup.router, macsOnPort, managedMacs, managedNameToId, ifName, apMacs)) {
+  const resolved = ifName ? resolveRouterPortLabels(iface, ifName) : undefined;
+  const display = resolved?.display ?? ifName;
+  if (isUplinkPort(lookup.router, macsOnPort, managedMacs, managedNameToId, display, apMacs)) {
     return null;
   }
   if (ifName && (/\bbridge\b/i.test(ifName) || WAN_NAME_RE.test(ifName))) return null;
-  const portInfo: ActivePortMeta | undefined = ifName
-    ? {
-        port: ifName,
-        label: ifName,
-        display: ifName,
-        status: iface?.status ?? 'up',
-        speed_mbps: iface?.speed_mbps && iface.speed_mbps > 0 ? iface.speed_mbps : null
-      }
-    : undefined;
+  const portInfo: ActivePortMeta | undefined =
+    ifName && resolved
+      ? {
+          port: ifName,
+          label: resolved.label,
+          display: resolved.display,
+          status: iface?.status ?? 'up',
+          speed_mbps: iface?.speed_mbps && iface.speed_mbps > 0 ? iface.speed_mbps : null
+        }
+      : undefined;
   return { sw: lookup.router, ifIdx, macsOnPort, portInfo };
 }
 
@@ -177,7 +180,7 @@ export function resolveDevicePortLink(
         linkCtx.managedNameToId
       );
       if (entry?.portInfo) {
-        return { source: router.id, label: entry.portInfo.port };
+        return { source: router.id, label: entry.portInfo.display };
       }
     }
   }

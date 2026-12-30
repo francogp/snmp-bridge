@@ -45,10 +45,10 @@ export function resolveCanonicalNodeName(opts: {
   return (
     firstNonEmpty(
       opts.customName,
-      opts.lease?.comment,
-      opts.lease?.hostname,
       opts.parentTag,
       opts.deviceName,
+      opts.lease?.hostname,
+      opts.lease?.comment,
       opts.ip,
       opts.mac
     ) ?? opts.id

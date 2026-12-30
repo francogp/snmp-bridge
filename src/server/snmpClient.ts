@@ -76,6 +76,7 @@ import {
   IF_TYPE_IEEE80211,
   IF_TYPE_ISO_CSMACD,
   OID_DOT3_STATS_DUPLEX_STATUS,
+  OID_IF_ALIAS,
   OID_IF_DESCR,
   OID_IF_HC_IN_OCTETS,
   OID_IF_HC_OUT_OCTETS,
@@ -1098,23 +1099,30 @@ export class SnmpClient {
       false
     );
 
-    const [names, statuses, speeds, { inM, outM }, qMaps, ifTypeRows] = await Promise.all([
-      this.walk(v, d, h, OID_IF_NAME),
-      this.walk(v, d, h, OID_IF_OPER_STATUS),
-      this.walk(v, d, h, OID_IF_HIGH_SPEED),
-      this.walkOctetMaps(v, d, h, false),
-      this.collectInterfaceQualityMaps(v, d, h, sysDescr),
-      this.safeWalkRows(v, d, h, OID_IF_TYPE)
-    ]);
+    const [names, statuses, speeds, { inM, outM }, qMaps, ifTypeRows, aliasRows] =
+      await Promise.all([
+        this.walk(v, d, h, OID_IF_NAME),
+        this.walk(v, d, h, OID_IF_OPER_STATUS),
+        this.walk(v, d, h, OID_IF_HIGH_SPEED),
+        this.walkOctetMaps(v, d, h, false),
+        this.collectInterfaceQualityMaps(v, d, h, sysDescr),
+        this.safeWalkRows(v, d, h, OID_IF_TYPE),
+        this.safeWalkRows(v, d, h, OID_IF_ALIAS)
+      ]);
 
     const statusM = rowsToMap(statuses, parseIntVal);
     const speedM = rowsToMap(speeds, parseIntVal);
     const ifTypeM = rowsToMap(ifTypeRows, parseIntVal);
+    const aliasM = rowsToMap(aliasRows, (raw) => decodeSnmpText(raw) || null);
     const interfaces: SnmpInterfaceMetric[] = names.map(([k, rawName]) => {
       const idx = oidTail(k);
+      const ifName = unquote(rawName);
+      const rawAlias = aliasM.get(idx)?.trim() ?? '';
+      const alias = rawAlias && rawAlias.toLowerCase() !== ifName.toLowerCase() ? rawAlias : null;
       return {
         if_index: Number.parseInt(idx, 10),
-        name: unquote(rawName),
+        name: ifName,
+        ...(alias ? { alias } : {}),
         if_type: ifTypeM.get(idx) ?? null,
         ...readInterfaceRowFields(idx, statusM, speedM, inM, outM),
         ...buildPortQualityFields(idx, qMaps)

@@ -442,7 +442,7 @@ export interface PrinterHistoryPoint {
 }
 
 export interface LabelDriftInfo {
-  readonly parent_tag: string;
+  readonly parent_tag: string | null;
   readonly host_name: string;
 }
 
@@ -472,7 +472,7 @@ export interface BaseTopologyNode {
   readonly zone?: NodeZone;
   readonly host_name?: string | null;
   readonly custom_name?: string | null;
-  readonly router_name?: string | null;
+  readonly router_comment?: string | null;
   readonly parent_tag?: string | null;
   readonly label_drift?: LabelDriftInfo | null;
   readonly ignore_label_drift?: boolean;

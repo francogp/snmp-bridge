@@ -4,10 +4,16 @@ import { loadSettings, parseCidr } from '../src/server/config.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../src/server/portClassifier.ts';
 import { createMacFlapTrackerState } from '../src/server/securityAnomalyDetector.ts';
+import { IF_TYPE_IEEE80211 } from '../src/server/snmpOids.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 import { buildHostStatsIpsByMac, linuxHostname } from '../src/server/topologyHostStats.ts';
+import { resolveDevicePortLink } from '../src/server/topologyPortLookup.ts';
 import { TELEGRAM_NODE_ALERT_REGISTRY } from '../src/shared/alertRegistry.ts';
-import { extractPortCustomLabel, resolveNodeLabelDrift } from '../src/shared/labelDrift.ts';
+import {
+  extractPortCustomLabel,
+  formatLabelDriftText,
+  resolveNodeLabelDrift
+} from '../src/shared/labelDrift.ts';
 import { getNodeAlerts } from '../src/shared/nodeAlerts.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
 import { buildNodeFields } from '../src/ui/detailFields.ts';
@@ -89,15 +95,15 @@ describe('resolveNodeLabelDrift', () => {
     ).toBeNull();
   });
 
-  it('returns null when parentTag or host_name is missing/generic', () => {
+  it('flags missing/generic parentTag when host_name is set and returns null when host_name is missing or link is wireless/fallback/orphan', () => {
     const parent = makeNode({ id: 'sw0', name: 'PLANTA-001008' });
-    expect(
-      resolveNodeLabelDrift(
-        makeNode({ id: 'r1', type: 'router', name: 'TEL-001383', host_name: 'TEL-001383' }),
-        { source: parent.id, target: 'r1', label: 'GigabitEthernet4', status: 'up' },
-        parent
-      )
-    ).toBeNull();
+    const missingDrift = resolveNodeLabelDrift(
+      makeNode({ id: 'r1', type: 'router', name: 'TEL-001383', host_name: 'TEL-001383' }),
+      { source: parent.id, target: 'r1', label: 'GigabitEthernet4', status: 'up' },
+      parent
+    );
+    expect(missingDrift).toEqual({ parent_tag: null, host_name: 'TEL-001383' });
+    expect(formatLabelDriftText(missingDrift!)).toBe('Puerto sin etiqueta (esperado: TEL-001383)');
     expect(
       resolveNodeLabelDrift(
         makeNode({
@@ -111,6 +117,92 @@ describe('resolveNodeLabelDrift', () => {
         parent
       )
     ).toBeNull();
+    // Anti-false-positive guards: wireless band, router fallback label ('SNMPv3'), and orphan node
+    const routerParent = makeNode({ id: 'r0', type: 'router', name: 'MikroTik-Franco' });
+    expect(
+      resolveNodeLabelDrift(
+        makeNode({ id: 'h-wifi', type: 'host', name: 'NB', host_name: 'NB-FRANCO' }),
+        { source: routerParent.id, target: 'h-wifi', label: '5G', band: '5G', status: 'up' },
+        routerParent
+      )
+    ).toBeNull();
+    expect(
+      resolveNodeLabelDrift(
+        makeNode({ id: 'h-fb', type: 'host', name: 'NAS', host_name: 'FRANCO-NAS' }),
+        { source: routerParent.id, target: 'h-fb', label: 'SNMPv3', status: 'up' },
+        routerParent
+      )
+    ).toBeNull();
+    expect(
+      resolveNodeLabelDrift(
+        makeNode({ id: 'h-we', type: 'host', name: 'PC', host_name: 'PC-FRANCO' }),
+        { source: routerParent.id, target: 'h-we', label: 'win_exporter', status: 'up' },
+        routerParent
+      )
+    ).toBeNull();
+    expect(
+      resolveNodeLabelDrift(
+        makeNode({ id: 'h-orphan', type: 'host', name: 'ORPHAN', host_name: 'ORPHAN' })
+      )
+    ).toBeNull();
+  });
+
+  it('propagates router interface alias as display/parent_tag while ignoring wireless ports', () => {
+    const router: ManagedDevice = {
+      id: 'router',
+      ip: '192.168.88.1',
+      name: 'MikroTik-Franco',
+      role: 'router',
+      version: '3',
+      sys_descr: 'RouterOS hAP ax3',
+      macs: new Set(['08:55:31:34:13:46']),
+      metrics: {
+        interfaces: [
+          {
+            if_index: 6,
+            name: 'ether4-LAN',
+            alias: 'AP-LIVING',
+            if_type: 6,
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          },
+          {
+            if_index: 11,
+            name: 'wlan1',
+            alias: 'WIFI-CASA',
+            if_type: IF_TYPE_IEEE80211,
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        arp: [
+          { if_index: 6, ip: '192.168.88.4', mac: '68:7F:F0:21:8F:FC' },
+          { if_index: 11, ip: '192.168.88.245', mac: '08:B3:39:19:27:89' }
+        ],
+        fdb: [],
+        default_wan_if_indices: []
+      },
+      last_ok_ts: 1_700_000_000,
+      miss_count: 0
+    };
+    const linkCtx = {
+      routers: [router],
+      switches: [],
+      managedMacs: new Set<string>(),
+      managedNameToId: new Map<string, string>(),
+      depthMap: new Map<string, number>(),
+      defaultParentId: 'router'
+    };
+    const wiredLink = resolveDevicePortLink('68:7F:F0:21:8F:FC', linkCtx);
+    expect(wiredLink).toEqual({ source: 'router', label: 'ether4-LAN (AP-LIVING)' });
+    const wifiLink = resolveDevicePortLink('08:B3:39:19:27:89', linkCtx);
+    expect(wifiLink).toEqual({ source: 'router', label: 'wlan1' });
   });
 
   it('suppresses false positive when link label matches parent node name (child uplink label)', () => {

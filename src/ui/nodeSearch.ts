@@ -26,7 +26,7 @@ export function buildSearchHaystack(node: TopologyNode, incomingLink?: TopologyL
     node.name,
     node.host_name,
     node.custom_name,
-    node.router_name,
+    node.router_comment,
     node.location_name,
     node.location_path,
     node.ip,

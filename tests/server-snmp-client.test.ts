@@ -19,6 +19,7 @@ import {
   OID_HR_STORAGE_SIZE,
   OID_HR_STORAGE_TYPE,
   OID_HR_STORAGE_USED,
+  OID_IF_ALIAS,
   OID_IF_DESCR,
   OID_IF_HC_IN_OCTETS,
   OID_IF_HC_OUT_OCTETS,
@@ -70,6 +71,7 @@ const RESPONSES = new Map<string, string>([
   [OID_HR_STORAGE_SIZE, `${OID_HR_STORAGE_SIZE}.1 1000\n${OID_HR_STORAGE_SIZE}.2 10000`],
   [OID_HR_STORAGE_USED, `${OID_HR_STORAGE_USED}.1 400\n${OID_HR_STORAGE_USED}.2 5000`],
   [OID_IF_NAME, `${OID_IF_NAME}.1 "ether1"\n${OID_IF_NAME}.2 "ether2"`],
+  [OID_IF_ALIAS, `${OID_IF_ALIAS}.1 "ISP1-WAN"\n${OID_IF_ALIAS}.2 "ETHER2"`],
   [OID_IF_DESCR, `${OID_IF_DESCR}.1 "WAN"\n${OID_IF_DESCR}.2 "LAN"`],
   [OID_IF_OPER_STATUS, `${OID_IF_OPER_STATUS}.1 1\n${OID_IF_OPER_STATUS}.2 2`],
   [OID_IF_HIGH_SPEED, `${OID_IF_HIGH_SPEED}.1 1000\n${OID_IF_HIGH_SPEED}.2 100`],
@@ -162,6 +164,8 @@ describe('server/snmpClient', () => {
       const rMetrics = await client.collectRouterMetrics('192.168.88.1');
       expect(rMetrics.cpu_pct).toBe(16);
       expect(rMetrics.interfaces).toHaveLength(2);
+      expect(rMetrics.interfaces[0]?.alias).toBe('ISP1-WAN');
+      expect(rMetrics.interfaces[1]?.alias).toBeUndefined();
       expect(rMetrics.temp_c).toBe(45);
 
       const rTopo = await client.collectRouterTopo('192.168.88.1');

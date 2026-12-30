@@ -35,6 +35,7 @@ export const OID_IF_OUT_ERRORS = '.1.3.6.1.2.1.2.2.1.20';
 export const OID_DOT3_STATS_DUPLEX_STATUS = '.1.3.6.1.2.1.10.7.2.1.19';
 export const OID_MT_OPTICAL_BASE = '.1.3.6.1.4.1.14988.1.1.19.1.1';
 export const OID_IF_NAME = '.1.3.6.1.2.1.31.1.1.1.1';
+export const OID_IF_ALIAS = '.1.3.6.1.2.1.31.1.1.1.18';
 export const OID_IF_HIGH_SPEED = '.1.3.6.1.2.1.31.1.1.1.15';
 export const OID_IF_HC_IN_OCTETS = '.1.3.6.1.2.1.31.1.1.1.6';
 export const OID_IF_HC_OUT_OCTETS = '.1.3.6.1.2.1.31.1.1.1.10';

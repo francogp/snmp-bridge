@@ -208,7 +208,11 @@ describe('server/topologyBuilder', () => {
     const camLink = payload.links.find((l) => l.target.startsWith('cam:'));
     expect(camLink?.status).toBe('up');
     expect(payload.nodes.some((n) => n.type === 'ap')).toBe(true);
-    expect(payload.nodes.some((n) => n.type === 'wifi_client' && n.name === 'MyPhone')).toBe(true);
+    expect(
+      payload.nodes.some(
+        (n) => n.type === 'wifi_client' && n.name === 'Phone' && n.router_comment === 'MyPhone'
+      )
+    ).toBe(true);
     db.close();
   });
 

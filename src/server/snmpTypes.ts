@@ -26,6 +26,7 @@ export interface LldpNeighbor {
 export interface SnmpInterfaceMetric {
   readonly if_index: number;
   readonly name: string;
+  readonly alias?: string | null;
   readonly if_type?: number | null;
   readonly status: 'up' | 'down';
   readonly speed_mbps: number;

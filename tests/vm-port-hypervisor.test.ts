@@ -864,7 +864,7 @@ describe('VM port and hypervisor identification', () => {
     expect(res.payload.links.find((l) => l.target === `dev:${hvMac2}`)).toBeUndefined();
     const hv = res.payload.nodes.find((n) => n.id === `dev:${hvMac1}`);
     expect(hv?.name).toBe('ESXi Oficina · CEVT-001034');
-    expect(hv?.router_name).toBe('ESXi Oficina · CEVT-001034');
+    expect(hv?.router_comment).toBe('ESXi Oficina · CEVT-001034');
   });
 
   it('skips WAN interfaces when scanning router FDB access ports', () => {

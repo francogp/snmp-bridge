@@ -329,7 +329,7 @@ function updateIdentityChips(chipsHost: HTMLElement, node: TopologyNode): void {
   chipsHost.textContent = '';
   const custom = node.custom_name?.trim() || '';
   const hostName = node.host_name?.trim() || '';
-  const routerName = node.router_name?.trim() || '';
+  const routerComment = node.router_comment?.trim() || '';
   const chips: Array<{ cls: string; text: string; title: string }> = [];
   if (custom) {
     chips.push({
@@ -345,10 +345,10 @@ function updateIdentityChips(chipsHost: HTMLElement, node: TopologyNode): void {
       title: 'Hostname informado por el propio equipo (SNMP / agente)'
     });
   }
-  if (routerName && routerName !== custom && routerName !== hostName) {
+  if (routerComment && routerComment !== custom && routerComment !== hostName) {
     chips.push({
       cls: 'sb-dp-name-chip',
-      text: `Router: ${routerName}`,
+      text: `Router: ${routerComment}`,
       title: 'Comentario DHCP / ARP configurado en el router; se edita ahí'
     });
   }
@@ -1215,7 +1215,7 @@ function computeDetailSignatures(
   const aliasSig = JSON.stringify([
     node.custom_name ?? '',
     node.host_name ?? '',
-    node.router_name ?? '',
+    node.router_comment ?? '',
     node.name
   ]);
   const locationSig = JSON.stringify([
@@ -1228,7 +1228,7 @@ function computeDetailSignatures(
   const chipsSig = JSON.stringify([
     node.custom_name?.trim() ?? '',
     node.host_name?.trim() ?? '',
-    node.router_name?.trim() ?? ''
+    node.router_comment?.trim() ?? ''
   ]);
   const hypervisorSig =
     node.type === 'host' ? JSON.stringify([node.hypervisor_name ?? '', node.vm_notes ?? '']) : '';

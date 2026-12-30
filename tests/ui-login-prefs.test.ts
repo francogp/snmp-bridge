@@ -416,8 +416,10 @@ describe('plugin auth lifecycle & history caching', () => {
     };
     const settingsPayload: SettingsApiPayload = {
       thresholds: DEFAULT_THRESHOLDS,
+      name_order: ['custom', 'router', 'host'],
       defaults: {
         thresholds: DEFAULT_THRESHOLDS,
+        name_order: ['custom', 'router', 'host'],
         runtime
       },
       runtime,

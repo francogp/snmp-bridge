@@ -61,11 +61,11 @@ describe('SQLite schema v11 -> v12 migration & error_logs', () => {
     const upgraded = openTempMetricsDb(dbPath);
     upgraded.open();
     const conn = upgraded.getConnection();
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBe(20);
     const ver = conn.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value?: string;
     };
-    expect(ver.value).toBe('19');
+    expect(ver.value).toBe('20');
 
     const delivery = conn
       .prepare(

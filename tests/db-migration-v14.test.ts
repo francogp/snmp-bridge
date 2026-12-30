@@ -51,12 +51,12 @@ describe('SQLite schema v13 -> v14 migration & security_anomaly_logs', () => {
     const db = new MetricsDB(dbPath, 7);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(19);
+      expect(SCHEMA_VERSION).toBe(20);
       const conn = db.getConnection();
       const ver = conn.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as {
         value: string;
       };
-      expect(ver.value).toBe('19');
+      expect(ver.value).toBe('20');
 
       const cols = conn.prepare('PRAGMA table_info(user_telegram_settings)').all() as Array<{
         name: string;

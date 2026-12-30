@@ -31,7 +31,7 @@ function withTempDbPath(fn: (dbPath: string) => void): void {
 
 describe('SQLite schema v3 -> v4 migration & node_identities', () => {
   it('exposes SCHEMA_VERSION = 12', () => {
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBe(20);
   });
 
   it('migrates v3 DB in-place merging host:/arp:/wifi: duplicates into dev:<MAC> and preserving meta/history', () => {
@@ -88,7 +88,7 @@ describe('SQLite schema v3 -> v4 migration & node_identities', () => {
       const db = new MetricsDB(dbPath, 7);
       db.open();
       openDbs.push(db);
-      expect(db.getMeta('schema_version')).toBe('19');
+      expect(db.getMeta('schema_version')).toBe('20');
       expect(db.getMeta('runtime_snapshot_v1')).toBeNull();
       expect(JSON.parse(db.getMeta('ui_thresholds_v1')!)).toMatchObject({
         global: {
@@ -173,7 +173,7 @@ describe('SQLite schema v3 -> v4 migration & node_identities', () => {
       const db = new MetricsDB(dbPath, 7);
       db.open();
       openDbs.push(db);
-      expect(db.getMeta('schema_version')).toBe('19');
+      expect(db.getMeta('schema_version')).toBe('20');
       expect(db.getNodeOverrides().get('dev:24:5E:BE:41:1C:DE')?.saved).toBe(true);
       db.close();
     });

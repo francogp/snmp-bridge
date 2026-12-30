@@ -17,6 +17,7 @@ import { gzip } from 'node:zlib';
 
 import { type AuthRole, MAX_AUTH_PASSWORD_LEN, MAX_AUTH_USERNAME_LEN } from '../shared/auth.ts';
 import { isDeviceKind } from '../shared/deviceKinds.ts';
+import { isNodeNamePreference } from '../shared/nodeDisplayName.ts';
 import { validateSettingsUpdatePatch } from '../shared/thresholds.ts';
 import { isAlertMode } from '../shared/types.ts';
 import { handleActivityRoute } from './activityRoutes.ts';
@@ -615,6 +616,10 @@ async function dispatchTopologyNodeMutation(
   }
   if (pathname === '/topology/node-custom-name' && method === 'PUT') {
     await handleSetNodeCustomName(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/node-name-source' && method === 'PUT') {
+    await handleSetNodeNameSource(req, res, state);
     return true;
   }
   if (pathname === '/topology/node-hypervisor' && method === 'PUT') {
@@ -1234,6 +1239,24 @@ async function handleSetNodeCustomName(
     return;
   }
   sendNodeMutationResult(res, () => state.setNodeCustomName(parsed.validId, normalizedCustomName));
+}
+
+async function handleSetNodeNameSource(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  if (!passesJsonCsrfGates(req, res)) return;
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  const rawNameSource = parsed.body.name_source;
+  if (!isNodeNamePreference(rawNameSource)) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: "Expected { id: string, name_source: 'auto' | 'custom' | 'router' | 'host' }"
+    });
+    return;
+  }
+  sendNodeMutationResult(res, () => state.setNodeNameSource(parsed.validId, rawNameSource));
 }
 
 async function handleSetNodeHypervisor(

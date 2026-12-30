@@ -14,6 +14,7 @@ import type { DeviceKind } from '../shared/deviceKinds.ts';
 import type { ErrorLogListPayload } from '../shared/errorLog.ts';
 import { countUnsavedDescendantsForRouter } from '../shared/intruder.ts';
 import type { LocationRecord } from '../shared/locations.ts';
+import type { NodeNamePreference, NodeNameSource } from '../shared/nodeDisplayName.ts';
 import type {
   BulkTelegramBody,
   TelegramMePayload,
@@ -165,6 +166,7 @@ export function mountTopologyWidget(
   const fetchFn = options.fetcher ?? globalThis.fetch.bind(globalThis);
   let currentRefreshMs = options.refreshIntervalMs ?? DEFAULT_REFRESH_MS;
   let currentThresholdsConfig: ThresholdsConfig | undefined;
+  let currentNameOrder: readonly NodeNameSource[] | undefined;
   let settingsPayload: SettingsApiPayload | null = null;
   let cachedLocations: LocationRecord[] = [];
   let locationsLoaded = false;
@@ -1236,6 +1238,25 @@ export function mountTopologyWidget(
     return ok;
   };
 
+  const saveNodeNameSource = async (
+    nodeId: string,
+    nameSource: NodeNamePreference
+  ): Promise<boolean> => {
+    const ok = await runNodeMutation(
+      nodeId,
+      '/topology/node-name-source',
+      { id: nodeId, name_source: nameSource },
+      'updating node name source',
+      false
+    );
+    if (ok) {
+      toasts.show({ tone: 'ok', title: 'Origen del nombre actualizado' });
+    } else {
+      toasts.show({ tone: 'error', title: 'No se pudo cambiar el origen del nombre' });
+    }
+    return ok;
+  };
+
   const saveNodeIgnoreLabelDrift = async (nodeId: string, ignore: boolean): Promise<boolean> => {
     const ok = await runNodeMutation(
       nodeId,
@@ -1563,6 +1584,8 @@ export function mountTopologyWidget(
         wolState: wolStates.get(node.id),
         onSaveWolEnabled: admin ? saveNodeWolEnabled : undefined,
         onSaveIgnoreLabelDrift: admin ? saveNodeIgnoreLabelDrift : undefined,
+        onSaveNameSource: admin ? saveNodeNameSource : undefined,
+        nameOrder: currentNameOrder ?? lastData?.name_order,
         onSaveNodeLocation: admin ? saveNodeLocation : undefined,
         locations: cachedLocations,
         onWakeNode: admin ? handleWakeNode : undefined,
@@ -1626,6 +1649,12 @@ export function mountTopologyWidget(
   ): void => {
     settingsPayload = payload;
     currentThresholdsConfig = payload.thresholds;
+    const prevOrder = currentNameOrder;
+    const nextOrder = payload.name_order;
+    const orderChanged =
+      prevOrder !== undefined &&
+      (prevOrder.length !== nextOrder.length || prevOrder.some((v, i) => v !== nextOrder[i]));
+    currentNameOrder = nextOrder;
     const siteTitle = `Topología de Red - ${payload.runtime.site_name}`;
     titleWrap.textContent = siteTitle;
     if (!options.embed && globalThis.document) {
@@ -1642,7 +1671,25 @@ export function mountTopologyWidget(
       settingsPanelSyncedPayload = null;
     }
     syncHistoryRangeOptions(payload.runtime.retention_days);
-    if (!skipRender && lastData) renderGraph(lastData);
+    if (orderChanged) {
+      if (selectedNodeId && lastData) {
+        const selNode = lastNodeById.get(selectedNodeId);
+        if (selNode) {
+          const unsavedCount =
+            selNode.type === 'router'
+              ? countUnsavedDescendantsForRouter(
+                  lastData.nodes ?? [],
+                  lastData.links ?? [],
+                  selNode.id
+                )
+              : 0;
+          renderSelectedDetail(selNode, lastIncomingLink.get(selNode.id), unsavedCount);
+        }
+      }
+      void fetchTopology();
+    } else if (!skipRender && lastData) {
+      renderGraph(lastData);
+    }
   };
 
   const saveSettings = async (patch: SettingsUpdatePatch): Promise<SettingsApiPayload | null> => {

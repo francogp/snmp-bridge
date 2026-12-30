@@ -281,7 +281,12 @@ describe('ui/plugin interactions', () => {
     };
     const settingsPayload: SettingsApiPayload = {
       thresholds: DEFAULT_THRESHOLDS,
-      defaults: { thresholds: DEFAULT_THRESHOLDS, runtime: sampleRuntime },
+      name_order: ['custom', 'router', 'host'],
+      defaults: {
+        thresholds: DEFAULT_THRESHOLDS,
+        runtime: sampleRuntime,
+        name_order: ['custom', 'router', 'host']
+      },
       runtime: sampleRuntime,
       runtime_sources: {
         site_name: 'env',

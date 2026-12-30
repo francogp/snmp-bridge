@@ -54,6 +54,7 @@ Frontend maintainers managing SVG topology rendering, layout, gauges, detail ins
 - [detailFields.ts](detailFields.ts) — Pure node detail field builders for tooltips and the detail drawer.
 - [detailHypervisorEditor.ts](detailHypervisorEditor.ts) — Inline hypervisor host and VM notes editor section for the detail panel.
 - [detailLabels.ts](detailLabels.ts) — Pure, DOM-free Spanish presentation label formatters and technical `title` hint builders for domain values.
+- [detailNameSource.ts](detailNameSource.ts) — Per-node Option A radio selector for choosing `auto` / `custom` / `router` / `host` display names (interactive or disabled read-only).
 - [detailMacLinkEditor.ts](detailMacLinkEditor.ts) — Inline secondary MAC link/unlink editor for endpoint nodes (Wi-Fi 7 MLO / multi-NIC).
 - [detailPanel.ts](detailPanel.ts) — Interactive node detail drawer rendering metadata and alerts.
 - [detailTables.ts](detailTables.ts) — Detail panel table section builders for drives, cameras, ports, interfaces, and storage.

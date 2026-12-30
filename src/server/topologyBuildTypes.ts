@@ -4,6 +4,7 @@
  */
 import type { DhcpConflictEntry, IpMacObservation } from '../shared/ipConflicts.ts';
 import type { LocationMeta } from '../shared/locations.ts';
+import type { NodeNameSource } from '../shared/nodeDisplayName.ts';
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type {
   CollectorStatus,
@@ -64,6 +65,7 @@ export interface TopologyBuildInput {
   readonly lastOnlineTs?: ReadonlyMap<string, number>;
   readonly offlineRetentionHours?: number;
   readonly thresholdsConfig?: ThresholdsConfig;
+  readonly nameOrder?: readonly NodeNameSource[];
   readonly nowTs?: number;
   readonly localArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;
   readonly freshLocalArpRows?: ReadonlyArray<{ readonly ip: string; readonly mac: string }>;

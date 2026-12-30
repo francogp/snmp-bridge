@@ -98,8 +98,10 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     });
     panel.update({
       thresholds: DEFAULT_THRESHOLDS,
+      name_order: ['custom', 'router', 'host'],
       defaults: {
         thresholds: DEFAULT_THRESHOLDS,
+        name_order: ['custom', 'router', 'host'],
         runtime: {
           site_name: 'Homelab',
           topology_ui_refresh_seconds: 30,
@@ -481,8 +483,10 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
 
     const baseSettings = {
       thresholds: DEFAULT_THRESHOLDS,
+      name_order: ['custom', 'router', 'host'] as const,
       defaults: {
         thresholds: DEFAULT_THRESHOLDS,
+        name_order: ['custom', 'router', 'host'] as const,
         runtime: {
           site_name: 'Homelab',
           topology_ui_refresh_seconds: 30,

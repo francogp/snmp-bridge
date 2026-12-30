@@ -19,6 +19,13 @@ import { isLabelDriftEligibleType } from '../shared/labelDrift.ts';
 import { evaluatePortQuality, isWirelessInterfaceName } from '../shared/linkQuality.ts';
 import { buildLocationMetaMap, type LocationRecord } from '../shared/locations.ts';
 import { normalizeMac } from '../shared/mac.ts';
+import {
+  DEFAULT_NODE_NAME_ORDER,
+  isValidNodeNameOrder,
+  NODE_NAME_ORDER_META_KEY,
+  type NodeNamePreference,
+  type NodeNameSource
+} from '../shared/nodeDisplayName.ts';
 import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
 import {
   DEFAULT_THRESHOLDS,
@@ -337,6 +344,7 @@ export class BridgeState {
   private snapshotTimer: NodeJS.Timeout | null = null;
   private thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS;
   private runtimeOverrides: RuntimeSettingsOverrides = {};
+  private nameOrder: readonly NodeNameSource[] = DEFAULT_NODE_NAME_ORDER;
   private static readonly THRESHOLDS_META_KEY = 'ui_thresholds_v1';
   private static readonly RUNTIME_SETTINGS_META_KEY = 'runtime_settings_v1';
   private snapshotDirty = false;
@@ -1669,6 +1677,15 @@ export class BridgeState {
     );
   }
 
+  public setNodeNameSource(
+    nodeId: string,
+    nameSource: NodeNamePreference
+  ): { topology: TopologyPayload; etag: string } {
+    return this.applyExistingNodeMutation(nodeId, (nowTs) =>
+      this.db.setNodeNameSource(nodeId, nameSource, nowTs)
+    );
+  }
+
   public setNodeHypervisor(
     nodeId: string,
     hypervisorName: string | null,
@@ -2181,28 +2198,35 @@ export class BridgeState {
   }
 
   public getSettingsPayload(): SettingsApiPayload {
-    return buildSettingsApiPayload(this.s, this.thresholdsConfig, this.runtimeOverrides);
+    return buildSettingsApiPayload(
+      this.s,
+      this.thresholdsConfig,
+      this.runtimeOverrides,
+      this.nameOrder
+    );
   }
 
   public applySettingsPatch(patch: SettingsUpdatePatch): SettingsApiPayload {
     const prevCleanupHour = this.getEffectiveRuntimeSettings().dbCleanupHour;
-    const { nextThresholds, nextRuntime, entries } = computeNextSettingsState(
+    const { nextThresholds, nextRuntime, nextNameOrder, entries } = computeNextSettingsState(
       this.thresholdsConfig,
       this.runtimeOverrides,
       patch,
       BridgeState.THRESHOLDS_META_KEY,
-      BridgeState.RUNTIME_SETTINGS_META_KEY
+      BridgeState.RUNTIME_SETTINGS_META_KEY,
+      this.nameOrder
     );
     // Commit to SQLite BEFORE updating in-memory state so failures never diverge.
     this.db.setMetaBatch(entries);
     this.thresholdsConfig = nextThresholds;
     this.runtimeOverrides = nextRuntime;
+    this.nameOrder = nextNameOrder;
     const nextCleanupHour = this.getEffectiveRuntimeSettings().dbCleanupHour;
     if (this.cleanupTimer !== null && nextCleanupHour !== prevCleanupHour) {
       this.rescheduleDailyCleanup();
     }
     this.telegramClient.setSiteName(this.getEffectiveRuntimeSettings().siteName);
-    if (patch.runtime?.offline_retention_hours !== undefined) {
+    if (patch.runtime?.offline_retention_hours !== undefined || patch.name_order !== undefined) {
       this.rebuildTopology();
     }
     return this.getSettingsPayload();
@@ -2338,6 +2362,21 @@ export class BridgeState {
     if (rawRuntime !== null) {
       this.runtimeOverrides = validateRuntimeSettingsOverrides(JSON.parse(rawRuntime));
     }
+    const rawNameOrder = this.db.getMeta(NODE_NAME_ORDER_META_KEY);
+    if (rawNameOrder !== null) {
+      try {
+        const parsedOrder: unknown = JSON.parse(rawNameOrder);
+        if (isValidNodeNameOrder(parsedOrder)) {
+          this.nameOrder = [...parsedOrder];
+        } else {
+          console.warn('[db] Invalid meta.ui_name_order_v1; falling back to default');
+          this.nameOrder = DEFAULT_NODE_NAME_ORDER;
+        }
+      } catch {
+        console.warn('[db] Invalid meta.ui_name_order_v1; falling back to default');
+        this.nameOrder = DEFAULT_NODE_NAME_ORDER;
+      }
+    }
     this.cameraHistory = this.db.getCameraHistory();
     this.telegramClient.setSiteName(this.getEffectiveRuntimeSettings().siteName);
     this.telegramEvaluator.hydrateFromDb();
@@ -2416,7 +2455,7 @@ export class BridgeState {
     const printerLabels: Array<[string, string]> = [];
     for (const n of this.topologyPayload.nodes) {
       if ('printer' in n && n.printer) {
-        printerLabels.push([n.id, n.custom_name || n.host_name || n.router_comment || n.name]);
+        printerLabels.push([n.id, n.name]);
       }
     }
     return {
@@ -2482,6 +2521,7 @@ export class BridgeState {
       freshLocalArpRows: localArpRowsParam ?? this.lastFreshLocalArpRows,
       initialDiscoveryDone: this.initialDiscoveryDone,
       thresholdsConfig: this.thresholdsConfig,
+      nameOrder: this.nameOrder,
       discovery: {
         active: this.discoveryInFlight,
         done: this.discoveryDone,

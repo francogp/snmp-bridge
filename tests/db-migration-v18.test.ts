@@ -42,8 +42,8 @@ describe('DB migration v17 -> v18 (locations tree)', () => {
       seedLegacyV17Db(dbPath);
       const metricsDb = new MetricsDB(dbPath, 30);
       metricsDb.open();
-      expect(SCHEMA_VERSION).toBe(19);
-      expect(metricsDb.getMeta('schema_version')).toBe('19');
+      expect(SCHEMA_VERSION).toBe(20);
+      expect(metricsDb.getMeta('schema_version')).toBe('20');
       const ov = metricsDb.getNodeOverrides().get('dev:AA:BB:CC:DD:EE:01');
       expect(ov?.display_name).toBe('Legacy Host');
       expect(ov?.location_id).toBeNull();

@@ -2815,3 +2815,118 @@
   background: var(--sb-red-bg);
   color: var(--sb-red-text);
 }
+
+.sb-dp-name-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-sm-plus);
+  margin-block: var(--sb-gap-sm-plus);
+}
+
+.sb-ns-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sb-gap-xs);
+}
+
+.sb-ns-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sb-gap-md);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+  padding-block: var(--sb-gap-sm);
+  padding-inline: var(--sb-gap-md);
+  cursor: pointer;
+
+  &.is-active {
+    background: color-mix(in oklch, var(--sb-blue) 12%, transparent);
+    border-color: var(--sb-blue);
+  }
+
+  &.is-readonly {
+    cursor: default;
+  }
+
+  &.is-empty {
+    opacity: 0.55;
+    cursor: default;
+  }
+}
+
+.sb-ns-radio {
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--sb-blue);
+}
+
+.sb-ns-text {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.sb-ns-label {
+  font-size: var(--sb-font-size-xs);
+  font-weight: var(--sb-font-weight-semibold);
+}
+
+.sb-ns-val {
+  color: var(--sb-muted);
+  font-size: var(--sb-font-size-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-name-order-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sb-gap-md);
+  margin-block-end: var(--sb-gap-md-plus);
+}
+
+.sb-name-order-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sb-gap-sm-plus);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+  padding-block: var(--sb-gap-sm-plus);
+  padding-inline: var(--sb-gap-md);
+}
+
+.sb-name-order-rank {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  border-radius: var(--sb-radius-pill);
+  background: var(--sb-blue);
+  color: var(--sb-bg);
+  font-size: var(--sb-font-size-xs);
+  font-weight: var(--sb-font-weight-semibold);
+  min-inline-size: 18px;
+  block-size: 18px;
+}
+
+.sb-name-order-label {
+  font-size: var(--sb-font-size-xs);
+  font-weight: var(--sb-font-weight-semibold);
+}
+
+.sb-name-order-move {
+  padding: 0;
+  min-inline-size: 24px;
+  block-size: 24px;
+}
+
+.sb-name-order-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sb-gap-sm-plus);
+}
+
+.sb-name-order-preset.is-active {
+  background: color-mix(in oklch, var(--sb-blue) 16%, transparent);
+  border-color: var(--sb-blue);
+}

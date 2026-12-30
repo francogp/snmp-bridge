@@ -16,7 +16,7 @@ import { makeFakeOui } from './helpers/topologyArbitraries.ts';
 
 describe('SQLite schema v4 -> v5 migration & port_anchors', () => {
   it('exposes SCHEMA_VERSION = 12 and MAX_AUTO_ANCHOR_AGE_SEC = 7 days', () => {
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBe(20);
     expect(MAX_AUTO_ANCHOR_AGE_SEC).toBe(7 * 86_400);
   });
 
@@ -67,7 +67,7 @@ describe('SQLite schema v4 -> v5 migration & port_anchors', () => {
       const db = new MetricsDB(dbPath, 7);
       db.open();
       try {
-        expect(db.getMeta('schema_version')).toBe('19');
+        expect(db.getMeta('schema_version')).toBe('20');
         const ov = db.getNodeOverrides().get('dev:24:5E:BE:41:1C:DE');
         expect(ov?.saved).toBe(true);
         expect(ov?.wol_enabled).toBe(false);

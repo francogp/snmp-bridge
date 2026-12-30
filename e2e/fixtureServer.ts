@@ -69,8 +69,10 @@ export function startTopologyFixtureServer(
   const handleTelegram = createFixtureTelegramHandler(readFixtureJsonBody);
   const buildSettingsPayload = (): SettingsApiPayload => ({
     thresholds: currentThresholds,
+    name_order: ['custom', 'router', 'host'],
     defaults: {
       thresholds: DEFAULT_THRESHOLDS,
+      name_order: ['custom', 'router', 'host'],
       runtime: {
         site_name: 'Homelab',
         topology_ui_refresh_seconds: 30,

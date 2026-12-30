@@ -4,6 +4,7 @@
  * Intentionally free of any UI or server imports.
  */
 import { type DeviceKind, isDeviceKind } from './deviceKinds.ts';
+import { isValidNodeNameOrder, type NodeNameSource } from './nodeDisplayName.ts';
 
 export interface ThresholdPair {
   readonly warn: number;
@@ -70,15 +71,18 @@ export interface SettingsUpdatePatch {
     readonly by_kind?: Partial<Record<DeviceKind, ThresholdsKindPatch | null>>;
   };
   readonly runtime?: RuntimeSettingsPatch;
+  readonly name_order?: readonly NodeNameSource[];
 }
 
 export type SettingSource = 'default' | 'env' | 'db';
 
 export interface SettingsApiPayload {
   readonly thresholds: ThresholdsConfig;
+  readonly name_order: readonly NodeNameSource[];
   readonly defaults: {
     readonly thresholds: ThresholdsConfig;
     readonly runtime: RuntimeSettingsValues;
+    readonly name_order: readonly NodeNameSource[];
   };
   readonly runtime: RuntimeSettingsValues;
   readonly runtime_sources: Record<RuntimeSettingKey, SettingSource>;
@@ -526,16 +530,24 @@ export function validateSettingsUpdatePatch(raw: unknown): SettingsUpdatePatch {
     throw new Error('Settings patch must be a plain JSON object');
   }
   for (const key of Object.keys(raw)) {
-    if (key !== 'thresholds' && key !== 'runtime') {
+    if (key !== 'thresholds' && key !== 'runtime' && key !== 'name_order') {
       throw new Error(`Unknown top-level key '${key}' in settings patch`);
     }
   }
   const thresholdsPatch =
     raw.thresholds !== undefined ? validateThresholdsPatch(raw.thresholds) : undefined;
   const runtimePatch = raw.runtime !== undefined ? validateRuntimePatch(raw.runtime) : undefined;
+  let nameOrderPatch: readonly NodeNameSource[] | undefined;
+  if (raw.name_order !== undefined) {
+    if (!isValidNodeNameOrder(raw.name_order)) {
+      throw new Error("name_order must be a permutation of ['custom', 'router', 'host']");
+    }
+    nameOrderPatch = [...raw.name_order];
+  }
   return {
     ...(thresholdsPatch !== undefined ? { thresholds: thresholdsPatch } : {}),
-    ...(runtimePatch !== undefined ? { runtime: runtimePatch } : {})
+    ...(runtimePatch !== undefined ? { runtime: runtimePatch } : {}),
+    ...(nameOrderPatch !== undefined ? { name_order: nameOrderPatch } : {})
   };
 }
 

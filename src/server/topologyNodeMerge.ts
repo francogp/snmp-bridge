@@ -5,6 +5,11 @@ import { buildIpMacPairs } from '../shared/deviceIdentity.ts';
 import { isDeviceKind } from '../shared/deviceKinds.ts';
 import type { LocationMeta } from '../shared/locations.ts';
 import { mergeLinkedMacs, normalizeMac } from '../shared/mac.ts';
+import {
+  DEFAULT_NODE_NAME_ORDER,
+  type NodeNameSource,
+  resolveDisplayNodeName
+} from '../shared/nodeDisplayName.ts';
 import type { IpMacPair, TopologyNode } from '../shared/types.ts';
 import { detectVmNicVendor } from '../shared/vmVendor.ts';
 import type { DbNodeOverride } from './db.ts';
@@ -40,25 +45,10 @@ function collectSeedPairs(node: TopologyNode): IpMacPair[] {
   return out;
 }
 
-function enrichNodeForPush(
+function resolveOverrideVendorFields(
   node: TopologyNode,
-  nodeOverrides: ReadonlyMap<string, DbNodeOverride> | undefined,
-  locationMetaMap: ReadonlyMap<number, LocationMeta> | undefined,
   oui: OuiResolver
-): TopologyNode {
-  const ov = nodeOverrides?.get(node.id);
-  const locMeta =
-    ov?.location_id !== null && ov?.location_id !== undefined
-      ? locationMetaMap?.get(ov.location_id)
-      : undefined;
-  const customName = ov?.display_name?.trim() || undefined;
-  const saved = ov?.saved === true;
-  const alertMode = ov?.alert_mode ?? 'normal';
-  const wolEnabled = ov?.wol_enabled === true;
-  const ignoreLabelDrift = ov?.ignore_label_drift === true;
-  const isRouter = node.type === 'router';
-  const detectIntruders = isRouter ? ov?.detect_intruders === true : false;
-  const iconKind = ov?.icon_kind && isDeviceKind(ov.icon_kind) ? ov.icon_kind : undefined;
+): { readonly vendor?: string | null; readonly vm_nic_vendor?: TopologyNode['vm_nic_vendor'] } {
   const resolvedVendor =
     node.vendor ?? (node.mac ? (oui.lookup(node.mac) ?? undefined) : undefined);
   const addVendor = resolvedVendor !== undefined && resolvedVendor !== node.vendor;
@@ -68,16 +58,37 @@ function enrichNodeForPush(
       ? detectVmNicVendor(resolvedVendor, node.mac)
       : 'unknown');
   const addVmVendor = vmNicVendor !== 'unknown' && node.vm_nic_vendor !== vmNicVendor;
+  return {
+    ...(addVendor ? { vendor: resolvedVendor } : {}),
+    ...(addVmVendor ? { vm_nic_vendor: vmNicVendor } : {})
+  };
+}
+
+function enrichNodeForPush(
+  node: TopologyNode,
+  nodeOverrides: ReadonlyMap<string, DbNodeOverride> | undefined,
+  locationMetaMap: ReadonlyMap<number, LocationMeta> | undefined,
+  oui: OuiResolver,
+  nameOrder: readonly NodeNameSource[]
+): TopologyNode {
+  const ov = nodeOverrides?.get(node.id);
+  const locMeta =
+    ov?.location_id !== null && ov?.location_id !== undefined
+      ? locationMetaMap?.get(ov.location_id)
+      : undefined;
+  const customName = ov?.display_name?.trim() || undefined;
+  const nameSource = ov?.name_source && ov.name_source !== 'auto' ? ov.name_source : undefined;
+  const iconKind = ov?.icon_kind && isDeviceKind(ov.icon_kind) ? ov.icon_kind : undefined;
   const hypervisorName = ov?.hypervisor_name?.trim() || undefined;
   const vmNotes = ov?.notes?.trim() || undefined;
-  const hostName = node.host_name ?? node.name;
-  return {
+  const enriched: TopologyNode = {
     ...node,
-    ...(customName ? { name: customName, custom_name: customName, host_name: hostName } : {}),
-    saved,
-    alert_mode: alertMode,
-    ...(wolEnabled ? { wol_enabled: true } : {}),
-    ...(ignoreLabelDrift ? { ignore_label_drift: true } : {}),
+    ...(customName ? { custom_name: customName } : {}),
+    ...(nameSource ? { name_source: nameSource } : {}),
+    saved: ov?.saved === true,
+    alert_mode: ov?.alert_mode ?? 'normal',
+    ...(ov?.wol_enabled === true ? { wol_enabled: true } : {}),
+    ...(ov?.ignore_label_drift === true ? { ignore_label_drift: true } : {}),
     ...(locMeta
       ? {
           location_id: locMeta.id,
@@ -86,12 +97,15 @@ function enrichNodeForPush(
           location_path: locMeta.path
         }
       : {}),
-    ...(isRouter ? { detect_intruders: detectIntruders } : {}),
+    ...(node.type === 'router' ? { detect_intruders: ov?.detect_intruders === true } : {}),
     ...(iconKind ? { icon_kind: iconKind } : {}),
-    ...(addVendor ? { vendor: resolvedVendor } : {}),
-    ...(addVmVendor ? { vm_nic_vendor: vmNicVendor } : {}),
+    ...resolveOverrideVendorFields(node, oui),
     ...(hypervisorName ? { hypervisor_name: hypervisorName } : {}),
     ...(vmNotes ? { vm_notes: vmNotes } : {})
+  };
+  return {
+    ...enriched,
+    name: resolveDisplayNodeName(enriched, nameOrder)
   };
 }
 
@@ -109,6 +123,8 @@ type FallbackMetricFields = Pick<
   | 'serial_number'
   | 'sys_descr'
   | 'host_name'
+  | 'router_comment'
+  | 'name_source'
   | 'cpu_pct'
   | 'mem_used_pct'
   | 'temp_c'
@@ -133,6 +149,8 @@ function mergeFallbackMetrics(winner: TopologyNode, loser: TopologyNode): Fallba
   const serial = pickFallback(winner.serial_number, loser.serial_number);
   const sysDescr = pickFallback(winner.sys_descr, loser.sys_descr);
   const hostName = pickHostName(winner, loser);
+  const routerComment = pickFallback(winner.router_comment, loser.router_comment);
+  const nameSource = pickFallback(winner.name_source, loser.name_source);
   const cpu = pickFallback(winner.cpu_pct, loser.cpu_pct);
   const mem = pickFallback(winner.mem_used_pct, loser.mem_used_pct);
   const temp = pickFallback(winner.temp_c, loser.temp_c);
@@ -145,6 +163,8 @@ function mergeFallbackMetrics(winner: TopologyNode, loser: TopologyNode): Fallba
     ...(serial !== undefined ? { serial_number: serial } : {}),
     ...(sysDescr !== undefined ? { sys_descr: sysDescr } : {}),
     ...(hostName !== undefined ? { host_name: hostName } : {}),
+    ...(routerComment !== undefined ? { router_comment: routerComment } : {}),
+    ...(nameSource !== undefined ? { name_source: nameSource } : {}),
     ...(cpu !== undefined ? { cpu_pct: cpu } : {}),
     ...(mem !== undefined ? { mem_used_pct: mem } : {}),
     ...(temp !== undefined ? { temp_c: temp } : {}),
@@ -181,7 +201,8 @@ function mergeAllIps(winner: TopologyNode, loser: TopologyNode): readonly string
 
 function mergeNodes(
   existing: TopologyNode,
-  incoming: TopologyNode
+  incoming: TopologyNode,
+  nameOrder: readonly NodeNameSource[]
 ): { node: TopologyNode; promoted: boolean } {
   const exPrimary = isPrimaryMacMatch(existing);
   const inPrimary = isPrimaryMacMatch(incoming);
@@ -216,7 +237,10 @@ function mergeNodes(
     ...(mergedLinked ? { linked_macs: mergedLinked } : {}),
     ...mergeFallbackMetrics(winner, loser)
   };
-  return { node: merged, promoted };
+  return {
+    node: { ...merged, name: resolveDisplayNodeName(merged, nameOrder) },
+    promoted
+  };
 }
 
 export function createNodePusher(
@@ -224,15 +248,16 @@ export function createNodePusher(
   nodes: TopologyNode[],
   nodeOverrides: ReadonlyMap<string, DbNodeOverride> | undefined,
   oui: OuiResolver,
-  locationMetaMap?: ReadonlyMap<number, LocationMeta>
+  locationMetaMap?: ReadonlyMap<number, LocationMeta>,
+  nameOrder: readonly NodeNameSource[] = DEFAULT_NODE_NAME_ORDER
 ): (node: TopologyNode) => boolean {
   const indexById = new Map<string, number>();
   return (node: TopologyNode): boolean => {
-    const enriched = enrichNodeForPush(node, nodeOverrides, locationMetaMap, oui);
+    const enriched = enrichNodeForPush(node, nodeOverrides, locationMetaMap, oui, nameOrder);
     if (seen.has(node.id)) {
       const idx = indexById.get(node.id);
       if (idx !== undefined && nodes[idx]) {
-        const merged = mergeNodes(nodes[idx], enriched);
+        const merged = mergeNodes(nodes[idx], enriched, nameOrder);
         nodes[idx] = merged.node;
         return merged.promoted;
       }

@@ -4,6 +4,11 @@
 import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import {
+  DEFAULT_NODE_NAME_ORDER,
+  type NodeNameSource,
+  resolveDisplayNodeName
+} from '../shared/nodeDisplayName.ts';
+import {
   isRetainedState,
   isTopologyNodeType,
   isWifiBand,
@@ -28,6 +33,7 @@ export interface RetainedNodesInput {
   readonly lastKnownLinks?: ReadonlyMap<string, TopologyLink>;
   readonly offlineNodes?: ReadonlyMap<string, DbOfflineNode>;
   readonly offlineRetentionHours?: number;
+  readonly nameOrder?: readonly NodeNameSource[];
   readonly nowTs?: number;
 }
 
@@ -47,32 +53,36 @@ function collectNormalizedMacs(nodes: readonly TopologyNode[]): Set<string> {
 function buildRetainedOfflineEntry(
   nodeId: string,
   off: DbOfflineNode,
-  ov: DbNodeOverride | undefined
+  ov: DbNodeOverride | undefined,
+  nameOrder: readonly NodeNameSource[]
 ): TopologyNode | null {
   if (!isTopologyNodeType(off.node_type)) return null;
   const custom = ov?.display_name?.trim();
-  const displayName = (custom || off.name).trim();
-  if (!displayName) {
+  const hostName = off.name.trim();
+  if (!custom && !hostName) {
     throw new Error(`Retained offline node '${nodeId}' is missing a display name snapshot`);
   }
-  const saved = ov?.saved === true;
-  const alertMode = ov?.alert_mode ?? 'normal';
-  const base = {
+  const nameSource = ov?.name_source && ov.name_source !== 'auto' ? ov.name_source : undefined;
+  const baseDraft = {
     id: nodeId,
     type: off.node_type,
-    name: displayName,
-    ...(custom ? { custom_name: custom, host_name: off.name } : {}),
+    name: custom || hostName,
+    ...(custom ? { custom_name: custom } : {}),
+    ...(hostName ? { host_name: hostName } : {}),
+    ...(nameSource ? { name_source: nameSource } : {}),
     ...(off.ip ? { ip: off.ip } : {}),
     ...(off.mac ? { mac: off.mac } : {}),
     ...(off.vendor ? { vendor: off.vendor } : {}),
     ...(ov?.icon_kind && isDeviceKind(ov.icon_kind) ? { icon_kind: ov.icon_kind } : {}),
-    saved,
-    alert_mode: alertMode,
+    saved: ov?.saved === true,
+    alert_mode: ov?.alert_mode ?? 'normal',
     ...(ov?.wol_enabled === true ? { wol_enabled: true } : {}),
     ...(ov?.ignore_label_drift === true ? { ignore_label_drift: true } : {}),
     status: 'down' as const,
-    source: alertMode === 'critical' ? 'critical_retained' : 'offline_retained'
+    source: (ov?.alert_mode ?? 'normal') === 'critical' ? 'critical_retained' : 'offline_retained'
   };
+  const displayName = resolveDisplayNodeName(baseDraft, nameOrder);
+  const base = { ...baseDraft, name: displayName };
   const band = isWifiBand(off.last_band) && off.last_band !== 'unknown' ? off.last_band : undefined;
   if (off.node_type === 'router') {
     return { ...base, type: 'router', detect_intruders: ov?.detect_intruders === true };
@@ -92,6 +102,7 @@ interface RetainedResolveContext {
   readonly cutoff: number;
   readonly seen: ReadonlySet<string>;
   readonly seenMacs: ReadonlySet<string>;
+  readonly nameOrder: readonly NodeNameSource[];
 }
 
 function resolveRetainedOfflineNode(
@@ -106,7 +117,7 @@ function resolveRetainedOfflineNode(
   if (!retained && (ctx.retentionHours <= 0 || off.offline_since_ts < ctx.cutoff)) return null;
   const offMac = normalizeMac(off.mac);
   if (offMac && ctx.seenMacs.has(offMac)) return null;
-  const node = buildRetainedOfflineEntry(nodeId, off, ov);
+  const node = buildRetainedOfflineEntry(nodeId, off, ov, ctx.nameOrder);
   return node ? { node, mac: offMac } : null;
 }
 
@@ -193,7 +204,8 @@ export function appendRetainedOfflineNodes(
     retentionHours,
     cutoff,
     seen,
-    seenMacs
+    seenMacs,
+    nameOrder: input.nameOrder ?? DEFAULT_NODE_NAME_ORDER
   };
   const added: DbOfflineNode[] = [];
   for (const [nodeId, off] of input.offlineNodes) {

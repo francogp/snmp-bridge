@@ -2,6 +2,11 @@
  * Runtime settings and thresholds resolution helpers extracted from BridgeState.
  */
 import {
+  DEFAULT_NODE_NAME_ORDER,
+  NODE_NAME_ORDER_META_KEY,
+  type NodeNameSource
+} from '../shared/nodeDisplayName.ts';
+import {
   applyThresholdsPatch,
   DEFAULT_THRESHOLDS,
   type RuntimeSettingKey,
@@ -38,7 +43,8 @@ export function resolveEffectiveRuntimeSettings(
 export function buildSettingsApiPayload(
   s: Settings,
   thresholdsConfig: ThresholdsConfig,
-  overrides: RuntimeSettingsOverrides
+  overrides: RuntimeSettingsOverrides,
+  nameOrder: readonly NodeNameSource[] = DEFAULT_NODE_NAME_ORDER
 ): SettingsApiPayload {
   const eff = resolveEffectiveRuntimeSettings(s, overrides);
   const defaultsRuntime: RuntimeSettingsValues = {
@@ -71,9 +77,11 @@ export function buildSettingsApiPayload(
   };
   return {
     thresholds: thresholdsConfig,
+    name_order: nameOrder,
     defaults: {
       thresholds: DEFAULT_THRESHOLDS,
-      runtime: defaultsRuntime
+      runtime: defaultsRuntime,
+      name_order: DEFAULT_NODE_NAME_ORDER
     },
     runtime,
     runtime_sources: runtimeSources
@@ -85,10 +93,12 @@ export function computeNextSettingsState(
   overrides: RuntimeSettingsOverrides,
   patch: SettingsUpdatePatch,
   thresholdsMetaKey: string,
-  runtimeMetaKey: string
+  runtimeMetaKey: string,
+  currentNameOrder: readonly NodeNameSource[] = DEFAULT_NODE_NAME_ORDER
 ): {
   nextThresholds: ThresholdsConfig;
   nextRuntime: RuntimeSettingsOverrides;
+  nextNameOrder: readonly NodeNameSource[];
   entries: Array<readonly [string, string | null]>;
 } {
   const nextThresholds = patch.thresholds
@@ -115,5 +125,9 @@ export function computeNextSettingsState(
       Object.keys(nextRuntime).length > 0 ? JSON.stringify(nextRuntime) : null
     ]);
   }
-  return { nextThresholds, nextRuntime, entries };
+  const nextNameOrder = patch.name_order ? [...patch.name_order] : currentNameOrder;
+  if (patch.name_order) {
+    entries.push([NODE_NAME_ORDER_META_KEY, JSON.stringify(nextNameOrder)]);
+  }
+  return { nextThresholds, nextRuntime, nextNameOrder, entries };
 }

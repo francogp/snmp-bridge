@@ -3,6 +3,7 @@
  */
 
 import type { DeviceKind } from './deviceKinds.ts';
+import type { NodeNamePreference, NodeNameSource } from './nodeDisplayName.ts';
 
 export type NodeStatus = 'up' | 'down' | 'stale' | 'arp';
 export type NodeZone = 'lan' | 'public';
@@ -473,6 +474,7 @@ export interface BaseTopologyNode {
   readonly host_name?: string | null;
   readonly custom_name?: string | null;
   readonly router_comment?: string | null;
+  readonly name_source?: NodeNamePreference;
   readonly parent_tag?: string | null;
   readonly label_drift?: LabelDriftInfo | null;
   readonly ignore_label_drift?: boolean;
@@ -674,6 +676,7 @@ export interface TopologyPayload {
   readonly nodes: readonly TopologyNode[];
   readonly links: readonly TopologyLink[];
   readonly collectors?: CollectorsMap;
+  readonly name_order?: readonly NodeNameSource[];
   readonly generated_at?: number;
 }
 

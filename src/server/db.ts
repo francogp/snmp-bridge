@@ -17,6 +17,7 @@ import {
   wouldCreateLocationCycle
 } from '../shared/locations.ts';
 import { normalizeMac } from '../shared/mac.ts';
+import { isNodeNamePreference, type NodeNamePreference } from '../shared/nodeDisplayName.ts';
 import { asText, hasControlChar } from '../shared/normalize.ts';
 import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
 import { type AlertMode, isAlertMode, type PrinterHrStatus } from '../shared/types.ts';
@@ -84,7 +85,8 @@ const SCHEMA_V15 = 15;
 const SCHEMA_V16 = 16;
 const SCHEMA_V17 = 17;
 const SCHEMA_V18 = 18;
-export const SCHEMA_VERSION = 19;
+const SCHEMA_V19 = 19;
+export const SCHEMA_VERSION = 20;
 
 export type LocationMutationErrorCode = 'conflict' | 'not_found' | 'invalid';
 
@@ -267,8 +269,20 @@ function canWriteNullableOverride(db: Database, nodeId: string, allNull: boolean
   return existing !== undefined;
 }
 
+function pickFirstExplicitNameSource(
+  sorted: ReadonlyArray<Record<string, unknown>>
+): NodeNamePreference {
+  for (const r of sorted) {
+    if (r.name_source === null || r.name_source === undefined) continue;
+    const src = parseNameSource(r.name_source);
+    if (src !== 'auto') return src;
+  }
+  return 'auto';
+}
+
 function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
   display_name: string | null;
+  name_source: NodeNamePreference;
   node_kind: string | null;
   icon_kind: string | null;
   hypervisor_name: string | null;
@@ -290,18 +304,14 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
   let maxUpdated = 0;
   let locationId: number | null = null;
   for (const r of sorted) {
-    if (locationId === null) {
-      const candidate = intOrNull(r.location_id);
-      if (candidate !== null) locationId = candidate;
-    }
+    locationId ??= intOrNull(r.location_id);
     if (Number(r.saved ?? 0) === 1) saved = 1;
     if (Number(r.detect_intruders ?? 0) === 1) detectIntruders = 1;
     if (Number(r.wol_enabled ?? 0) === 1) wolEnabled = 1;
     if (Number(r.ignore_label_drift ?? 0) === 1) ignoreLabelDrift = 1;
     const mode = parseAlertMode(r.alert_mode);
     if (alertModeRank(mode) > alertModeRank(bestMode)) bestMode = mode;
-    const upd = Number(r.updated_at ?? 0);
-    if (upd > maxUpdated) maxUpdated = upd;
+    maxUpdated = Math.max(maxUpdated, Number(r.updated_at ?? 0));
   }
   if (saved === 0) {
     detectIntruders = 0;
@@ -309,6 +319,7 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
   }
   return {
     display_name: pickFirstNonEmpty(sorted, 'display_name'),
+    name_source: pickFirstExplicitNameSource(sorted),
     node_kind: pickFirstNonEmpty(sorted, 'node_kind'),
     icon_kind: pickFirstNonEmpty(sorted, 'icon_kind'),
     hypervisor_name: pickFirstNonEmpty(sorted, 'hypervisor_name'),
@@ -326,6 +337,11 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
 function parseAlertMode(raw: unknown): AlertMode {
   if (isAlertMode(raw)) return raw;
   throw new Error(`Invalid alert_mode in node_overrides: ${String(raw)}`);
+}
+
+function parseNameSource(raw: unknown): NodeNamePreference {
+  if (isNodeNamePreference(raw)) return raw;
+  throw new Error(`Invalid name_source in node_overrides: ${JSON.stringify(raw)}`);
 }
 
 export type InterfaceSampleRow = readonly [
@@ -372,6 +388,7 @@ export interface DbOfflineNode {
 export interface DbNodeOverride {
   readonly node_id: string;
   readonly display_name: string | null;
+  readonly name_source?: NodeNamePreference;
   readonly node_kind: string | null;
   readonly icon_kind: DeviceKind | null;
   readonly hypervisor_name: string | null;
@@ -458,6 +475,7 @@ ${LOCATIONS_SCHEMA_SQL}
 CREATE TABLE IF NOT EXISTS node_overrides (
   node_id TEXT PRIMARY KEY,
   display_name TEXT,
+  name_source TEXT NOT NULL DEFAULT 'auto' CHECK (name_source IN ('auto', 'custom', 'router', 'host')),
   node_kind TEXT,
   icon_kind TEXT,
   hypervisor_name TEXT,
@@ -587,6 +605,7 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
   return {
     node_id: r.node_id,
     display_name: strOrNull(r.display_name),
+    name_source: parseNameSource(r.name_source),
     node_kind: strOrNull(r.node_kind),
     icon_kind: isDeviceKind(r.icon_kind) ? r.icon_kind : null,
     hypervisor_name: strOrNull(r.hypervisor_name),
@@ -601,7 +620,7 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
   };
 }
 
-const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, location_id, saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at
+const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, name_source, node_kind, icon_kind, hypervisor_name, notes, location_id, saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at
   FROM node_overrides`;
 
 function strOrNull(v: unknown): string | null {
@@ -686,7 +705,8 @@ export class MetricsDB {
         storedVersion === SCHEMA_V15 ||
         storedVersion === SCHEMA_V16 ||
         storedVersion === SCHEMA_V17 ||
-        storedVersion === SCHEMA_V18)
+        storedVersion === SCHEMA_V18 ||
+        storedVersion === SCHEMA_V19)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -712,7 +732,7 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18,
+    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -769,8 +789,11 @@ export class MetricsDB {
       if (storedVersion < SCHEMA_V18) {
         this.migrateV17ToV18(db);
       }
-      if (storedVersion < SCHEMA_VERSION) {
+      if (storedVersion < SCHEMA_V19) {
         this.migrateV18ToV19(db);
+      }
+      if (storedVersion < SCHEMA_VERSION) {
+        this.migrateV19ToV20(db);
       }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
@@ -959,6 +982,15 @@ export class MetricsDB {
     const cols = db.prepare('PRAGMA table_info(locations)').all() as Array<{ name?: string }>;
     if (!cols.some((c) => c.name === 'sort_order')) {
       db.exec('ALTER TABLE locations ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;');
+    }
+  }
+
+  private migrateV19ToV20(db: Database): void {
+    const cols = db.prepare('PRAGMA table_info(node_overrides)').all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === 'name_source')) {
+      db.exec(
+        "ALTER TABLE node_overrides ADD COLUMN name_source TEXT NOT NULL DEFAULT 'auto' CHECK (name_source IN ('auto', 'custom', 'router', 'host'));"
+      );
     }
   }
 
@@ -1506,6 +1538,26 @@ export class MetricsDB {
          display_name = excluded.display_name,
          updated_at = excluded.updated_at`,
       [normalized, updatedAt]
+    );
+  }
+
+  public setNodeNameSource(
+    nodeId: string,
+    nameSource: NodeNamePreference,
+    updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): DbNodeOverride | null {
+    if (!isNodeNamePreference(nameSource)) {
+      throw new Error(`Invalid name_source: ${String(nameSource)}`);
+    }
+    return this.upsertNullableNodeOverride(
+      nodeId,
+      nameSource === 'auto',
+      `INSERT INTO node_overrides (node_id, name_source, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         name_source = excluded.name_source,
+         updated_at = excluded.updated_at`,
+      [nameSource, updatedAt]
     );
   }
 
@@ -2146,12 +2198,13 @@ export class MetricsDB {
         const merged = mergeOverrideRows(rowsToMerge);
         db.prepare(
           `INSERT OR REPLACE INTO node_overrides
-           (node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, location_id,
+           (node_id, display_name, name_source, node_kind, icon_kind, hypervisor_name, notes, location_id,
             saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           validTargetId,
           merged.display_name,
+          merged.name_source,
           merged.node_kind,
           merged.icon_kind,
           merged.hypervisor_name,

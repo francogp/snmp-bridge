@@ -11,6 +11,7 @@ import {
 } from '../shared/deviceKinds.ts';
 import { isLabelDriftEligibleType } from '../shared/labelDrift.ts';
 import { flattenLocationOptions, type LocationRecord } from '../shared/locations.ts';
+import { DEFAULT_NODE_NAME_ORDER, type NodeNameSource } from '../shared/nodeDisplayName.ts';
 import type { TelegramMePayload, TelegramNodeAlertModeMap } from '../shared/telegram.ts';
 import {
   DEFAULT_THRESHOLDS,
@@ -39,6 +40,7 @@ import {
   type LinkNodeMacHandler,
   type UnlinkNodeMacHandler
 } from './detailMacLinkEditor.ts';
+import { appendNameSourceSelector, type SaveNameSourceHandler } from './detailNameSource.ts';
 import { appendDetailSections } from './detailTables.ts';
 import { createDetailTelegramEditor, type DetailTelegramHandle } from './detailTelegramEditor.ts';
 import { createFaIconSvg, FA_ALERT_ICONS, FA_DEVICE_ICONS, FA_UI_ICONS } from './deviceIcons.ts';
@@ -151,6 +153,8 @@ export interface DetailPanelOptions {
   readonly wolState?: WolUiState;
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
   readonly onSaveIgnoreLabelDrift?: SaveIgnoreLabelDriftHandler;
+  readonly onSaveNameSource?: SaveNameSourceHandler;
+  readonly nameOrder?: readonly NodeNameSource[];
   readonly onSaveNodeLocation?: SaveNodeLocationHandler;
   readonly locations?: readonly LocationRecord[];
   readonly onWakeNode?: WakeNodeHandler;
@@ -177,6 +181,7 @@ interface DetailPanelSession {
   chipsSig: string;
   globalSig: string;
   aliasSig: string;
+  nameSourceSig: string;
   locationSig: string;
   hypervisorSig: string;
   macLinkSig: string;
@@ -190,6 +195,7 @@ interface DetailPanelSession {
   alertControlsHost: HTMLElement;
   telegramHost: HTMLElement;
   aliasHost: HTMLElement;
+  nameSourceHost: HTMLElement;
   locationHost: HTMLElement;
   hypervisorHost: HTMLElement;
   macLinkHost: HTMLElement;
@@ -203,6 +209,7 @@ interface DetailPanelSession {
   alertHandle: AlertModeHandle | null;
   telegramHandle: DetailTelegramHandle | null;
   aliasCleanup: (() => void) | null;
+  nameSourceCleanup: (() => void) | null;
   locationCleanup: (() => void) | null;
   hypervisorCleanup: (() => void) | null;
   macLinkCleanup: (() => void) | null;
@@ -1152,6 +1159,7 @@ interface DetailSignatures {
   readonly chipsSig: string;
   readonly globalSig: string;
   readonly aliasSig: string;
+  readonly nameSourceSig: string;
   readonly locationSig: string;
   readonly hypervisorSig: string;
   readonly macLinkSig: string;
@@ -1174,6 +1182,8 @@ interface DetailCallbacks {
   readonly onUnlinkNodeMac?: UnlinkNodeMacHandler;
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
   readonly onSaveIgnoreLabelDrift?: SaveIgnoreLabelDriftHandler;
+  readonly onSaveNameSource?: SaveNameSourceHandler;
+  readonly nameOrder?: readonly NodeNameSource[];
   readonly onSaveNodeLocation?: SaveNodeLocationHandler;
   readonly locations?: readonly LocationRecord[];
   readonly onWakeNode?: WakeNodeHandler;
@@ -1205,7 +1215,9 @@ function computeDetailSignatures(
   unsavedDescendantCount: number,
   thresholdsConfig?: ThresholdsConfig,
   wolState?: WolUiState,
-  locations: readonly LocationRecord[] = []
+  locations: readonly LocationRecord[] = [],
+  nameOrder: readonly NodeNameSource[] = DEFAULT_NODE_NAME_ORDER,
+  readOnly = false
 ): DetailSignatures {
   const titleText = node.name.trim().length > 0 ? node.name : node.id;
   if (titleText.trim().length === 0) {
@@ -1217,6 +1229,18 @@ function computeDetailSignatures(
     node.host_name ?? '',
     node.router_comment ?? '',
     node.name
+  ]);
+  const nameSourceSig = JSON.stringify([
+    node.name_source ?? 'auto',
+    nameOrder,
+    node.custom_name?.trim() ?? '',
+    node.router_comment?.trim() ?? '',
+    node.host_name?.trim() ?? '',
+    node.parent_tag?.trim() ?? '',
+    node.ip?.trim() ?? '',
+    node.mac?.trim() ?? '',
+    node.id,
+    readOnly
   ]);
   const locationSig = JSON.stringify([
     node.location_id ?? null,
@@ -1249,6 +1273,7 @@ function computeDetailSignatures(
     node.type === 'router' ? Boolean(node.detect_intruders) : false,
     unsavedDescendantCount,
     aliasSig,
+    nameSourceSig,
     locationSig,
     hypervisorSig,
     macLinkSig,
@@ -1263,6 +1288,7 @@ function computeDetailSignatures(
     chipsSig,
     globalSig,
     aliasSig,
+    nameSourceSig,
     locationSig,
     hypervisorSig,
     macLinkSig,
@@ -1399,6 +1425,25 @@ function updateDetailSession(
       }
     );
   }
+  syncSlot(
+    true,
+    existing.nameSourceSig,
+    sigs.nameSourceSig,
+    existing.nameSourceHost,
+    existing.nameSourceCleanup,
+    () =>
+      appendNameSourceSelector(
+        existing.nameSourceHost,
+        node,
+        cbs.nameOrder ?? DEFAULT_NODE_NAME_ORDER,
+        cbs.onSaveNameSource,
+        existing.readOnly
+      ),
+    (c) => {
+      existing.nameSourceCleanup = c;
+      existing.nameSourceSig = sigs.nameSourceSig;
+    }
+  );
   const onSaveNodeLocation = cbs.onSaveNodeLocation;
   if (onSaveNodeLocation) {
     syncSlot(
@@ -1550,6 +1595,8 @@ function resolveEffectiveDetailCallbacks(
     onUnlinkNodeMac: readOnly ? undefined : onUnlinkNodeMac,
     onSaveWolEnabled: readOnly ? undefined : panelOptions?.onSaveWolEnabled,
     onSaveIgnoreLabelDrift: readOnly ? undefined : panelOptions?.onSaveIgnoreLabelDrift,
+    onSaveNameSource: readOnly ? undefined : panelOptions?.onSaveNameSource,
+    nameOrder: panelOptions?.nameOrder ?? DEFAULT_NODE_NAME_ORDER,
     onSaveNodeLocation: readOnly ? undefined : panelOptions?.onSaveNodeLocation,
     locations: panelOptions?.locations,
     onWakeNode: readOnly ? undefined : panelOptions?.onWakeNode,
@@ -1614,7 +1661,9 @@ export function renderDetailPanel(
     unsavedDescendantCount,
     thresholdsConfig,
     wolState,
-    panelOptions?.locations
+    panelOptions?.locations,
+    effCbs.nameOrder,
+    readOnly
   );
   const existing = panelSessions.get(panel);
   if (
@@ -1658,6 +1707,7 @@ export function renderDetailPanel(
   const alertControlsHost = hEl('div', 'sb-dp-alerts-slot');
   const telegramHost = hEl('div', 'sb-dp-telegram-slot');
   const aliasHost = hEl('div', 'sb-dp-alias-slot');
+  const nameSourceHost = hEl('div', 'sb-dp-name-source-slot');
   const locationHost = hEl('div', 'sb-dp-location-slot');
   const hypervisorHost = hEl('div', 'sb-dp-hypervisor-slot');
   const macLinkHost = hEl('div', 'sb-dp-maclink-slot');
@@ -1675,6 +1725,7 @@ export function renderDetailPanel(
     alertControlsHost,
     telegramHost,
     aliasHost,
+    nameSourceHost,
     locationHost,
     hypervisorHost,
     macLinkHost,
@@ -1709,6 +1760,13 @@ export function renderDetailPanel(
   const aliasCleanup = effSaveCustomName
     ? appendAliasEditor(aliasHost, node, effSaveCustomName, effSaveIgnoreLabelDrift)
     : null;
+  const nameSourceCleanup = appendNameSourceSelector(
+    nameSourceHost,
+    node,
+    effCbs.nameOrder ?? DEFAULT_NODE_NAME_ORDER,
+    effCbs.onSaveNameSource,
+    readOnly
+  );
   const effSaveNodeLocation = readOnly ? undefined : panelOptions?.onSaveNodeLocation;
   const locationCleanup =
     effSaveNodeLocation && node.type !== 'wan'
@@ -1751,6 +1809,7 @@ export function renderDetailPanel(
     chipsSig: sigs.chipsSig,
     globalSig: sigs.globalSig,
     aliasSig: sigs.aliasSig,
+    nameSourceSig: sigs.nameSourceSig,
     locationSig: sigs.locationSig,
     hypervisorSig: sigs.hypervisorSig,
     macLinkSig: sigs.macLinkSig,
@@ -1764,6 +1823,7 @@ export function renderDetailPanel(
     alertControlsHost,
     telegramHost,
     aliasHost,
+    nameSourceHost,
     locationHost,
     hypervisorHost,
     macLinkHost,
@@ -1777,6 +1837,7 @@ export function renderDetailPanel(
     alertHandle,
     telegramHandle,
     aliasCleanup,
+    nameSourceCleanup,
     locationCleanup,
     hypervisorCleanup,
     macLinkCleanup,
@@ -1790,6 +1851,7 @@ export function renderDetailPanel(
     session.alertHandle?.cleanup();
     session.telegramHandle?.cleanup();
     session.aliasCleanup?.();
+    session.nameSourceCleanup?.();
     session.locationCleanup?.();
     session.hypervisorCleanup?.();
     session.macLinkCleanup?.();

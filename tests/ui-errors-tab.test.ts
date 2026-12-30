@@ -191,7 +191,12 @@ describe('Opciones -> Errores tab', () => {
     };
     panel.update({
       thresholds: DEFAULT_THRESHOLDS,
-      defaults: { thresholds: DEFAULT_THRESHOLDS, runtime: sampleRuntime },
+      name_order: ['custom', 'router', 'host'],
+      defaults: {
+        thresholds: DEFAULT_THRESHOLDS,
+        runtime: sampleRuntime,
+        name_order: ['custom', 'router', 'host']
+      },
       runtime: sampleRuntime,
       runtime_sources: {
         site_name: 'env',

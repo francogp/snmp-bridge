@@ -208,9 +208,33 @@ describe('HTTP authentication and RBAC matrix', () => {
     const settingsRes = await fetch(`${baseUrl}/topology/settings`, {
       method: 'PUT',
       headers: { cookie: adminCookie, 'content-type': 'application/json' },
-      body: JSON.stringify({ runtime: { site_name: 'Elevated' } })
+      body: JSON.stringify({
+        runtime: { site_name: 'Elevated' },
+        name_order: ['router', 'host', 'custom']
+      })
     });
     expect(settingsRes.status).toBe(200);
+    const settingsJson = (await settingsRes.json()) as { name_order: string[] };
+    expect(settingsJson.name_order).toEqual(['router', 'host', 'custom']);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/topology/node-name-source`, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: 'router', name_source: 'host' })
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/topology/node-name-source`, {
+          method: 'PUT',
+          headers: { cookie: adminCookie, 'content-type': 'application/json' },
+          body: JSON.stringify({ id: 'router', name_source: 'invalid' })
+        })
+      ).status
+    ).toBe(400);
   });
 
   it('enforces login rate limiting with 429 and Retry-After', async () => {

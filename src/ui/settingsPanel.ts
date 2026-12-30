@@ -5,6 +5,7 @@
 import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, type DeviceKind } from '../shared/deviceKinds.ts';
 import type { ErrorLogListPayload } from '../shared/errorLog.ts';
 import type { LocationRecord } from '../shared/locations.ts';
+import { DEFAULT_NODE_NAME_ORDER, type NodeNameSource } from '../shared/nodeDisplayName.ts';
 import type {
   BulkTelegramBody,
   TelegramMePayload,
@@ -553,6 +554,32 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   );
   secRuntime.append(runtimeBody, runtimeNote);
 
+  const NAME_SOURCE_CHIP_LABELS: Readonly<Record<NodeNameSource, string>> = {
+    custom: 'Personalizado (Local)',
+    router: 'Router (DHCP / ARP)',
+    host: 'Equipo (hostname)'
+  };
+  const NAME_ORDER_PRESETS: ReadonlyArray<{
+    readonly label: string;
+    readonly order: readonly NodeNameSource[];
+  }> = [
+    { label: 'Local → Router → Equipo', order: ['custom', 'router', 'host'] },
+    { label: 'Local → Equipo → Router', order: ['custom', 'host', 'router'] },
+    { label: 'Router → Equipo → Local', order: ['router', 'host', 'custom'] }
+  ];
+  const secNameOrder = hEl('section', 'sb-settings-card');
+  secNameOrder.appendChild(hEl('h3', 'sb-settings-card-title', 'Prioridad de nombres en el mapa'));
+  secNameOrder.appendChild(
+    hEl(
+      'p',
+      'sb-settings-card-desc',
+      'Define el orden global cuando un nodo está en modo Automático. Se comparte entre todos los usuarios.'
+    )
+  );
+  const nameOrderList = hEl('div', 'sb-name-order-list');
+  const nameOrderPresetsWrap = hEl('div', 'sb-name-order-presets');
+  secNameOrder.append(nameOrderList, nameOrderPresetsWrap);
+
   // Action bar
   const actionsBar = hEl('div', 'sb-settings-actions');
   const dirtyLabel = hEl('span', 'sb-settings-dirty-label', 'Cargando configuración…');
@@ -667,7 +694,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     createSkeletonFormRow(2)
   );
   const generalBody = hEl('div', 'sb-settings-general-body');
-  generalBody.append(secGlobal, secKind, secRuntime, actionsBar, secBackup);
+  generalBody.append(secGlobal, secKind, secNameOrder, secRuntime, actionsBar, secBackup);
   generalWrap.append(
     generalLoadingRegion.announcer,
     generalLoadingRegion.syncSlot,
@@ -969,6 +996,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   let draftGlobal: Record<MetricKey, MetricThresholds[MetricKey]> | null = null;
   let draftByKind = new Map<DeviceKind, Map<MetricKey, MetricThresholds[MetricKey]>>();
   let draftRuntime: Record<RuntimeSettingKey, string | number> | null = null;
+  let draftNameOrder: NodeNameSource[] = [...DEFAULT_NODE_NAME_ORDER];
   let clearedRuntime = new Set<RuntimeSettingKey>();
   let selectedKind: DeviceKind = 'server';
   let dirty = false;
@@ -1030,11 +1058,16 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     return out;
   };
 
+  const sameNameOrder = (a: readonly NodeNameSource[], b: readonly NodeNameSource[]): boolean =>
+    a.length === b.length && a.every((v, i) => v === b[i]);
+
   const buildPatch = (): SettingsUpdatePatch => {
     if (!serverPayload || !draftGlobal || !draftRuntime) return {};
     const globalPatch = diffGlobalThresholds(serverPayload.thresholds.global, draftGlobal);
     const byKindPatch = diffKindThresholds(serverPayload.thresholds.by_kind);
     const runtimePatch = diffRuntimeSettings(serverPayload, draftRuntime);
+    const baseOrder = serverPayload.name_order;
+    const nameOrderChanged = !sameNameOrder(draftNameOrder, baseOrder);
     const thresholdsOut =
       Object.keys(globalPatch).length > 0 || Object.keys(byKindPatch).length > 0
         ? {
@@ -1048,7 +1081,8 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       ...(thresholdsOut ? { thresholds: thresholdsOut } : {}),
       ...(Object.keys(runtimePatch).length > 0
         ? { runtime: runtimePatch as RuntimeSettingsPatch }
-        : {})
+        : {}),
+      ...(nameOrderChanged ? { name_order: [...draftNameOrder] } : {})
     };
   };
 
@@ -1062,6 +1096,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       }
     }
     if (patch.runtime) count += Object.keys(patch.runtime).length;
+    if (patch.name_order) count += 1;
     return count;
   };
 
@@ -1449,17 +1484,86 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     }
   };
 
+  const renderNameOrderCard = (): void => {
+    nameOrderList.textContent = '';
+    nameOrderPresetsWrap.textContent = '';
+    const lastIdx = draftNameOrder.length - 1;
+    for (let i = 0; i < draftNameOrder.length; i += 1) {
+      const key = draftNameOrder[i];
+      if (!key) continue;
+      const chip = hEl('div', 'sb-name-order-chip');
+      const badge = hEl('span', 'sb-name-order-rank', String(i + 1));
+      const label = hEl('span', 'sb-name-order-label', NAME_SOURCE_CHIP_LABELS[key]);
+      const leftBtn = hEl('button', 'sb-btn sb-btn-icon sb-name-order-move', '←');
+      leftBtn.type = 'button';
+      leftBtn.disabled = i === 0;
+      leftBtn.setAttribute('aria-label', `Subir prioridad de ${NAME_SOURCE_CHIP_LABELS[key]}`);
+      leftBtn.addEventListener('click', () => {
+        if (i <= 0) return;
+        const next = [...draftNameOrder];
+        const prev = next[i - 1];
+        const cur = next[i];
+        if (!prev || !cur) return;
+        next[i - 1] = cur;
+        next[i] = prev;
+        draftNameOrder = next;
+        renderNameOrderCard();
+        syncActionBar();
+      });
+      const rightBtn = hEl('button', 'sb-btn sb-btn-icon sb-name-order-move', '→');
+      rightBtn.type = 'button';
+      rightBtn.disabled = i === lastIdx;
+      rightBtn.setAttribute('aria-label', `Bajar prioridad de ${NAME_SOURCE_CHIP_LABELS[key]}`);
+      rightBtn.addEventListener('click', () => {
+        if (i >= lastIdx) return;
+        const next = [...draftNameOrder];
+        const nextItem = next[i + 1];
+        const cur = next[i];
+        if (!nextItem || !cur) return;
+        next[i + 1] = cur;
+        next[i] = nextItem;
+        draftNameOrder = next;
+        renderNameOrderCard();
+        syncActionBar();
+      });
+      chip.append(badge, label, leftBtn, rightBtn);
+      nameOrderList.appendChild(chip);
+    }
+    for (const preset of NAME_ORDER_PRESETS) {
+      const btn = hEl('button', 'sb-btn sb-name-order-preset', preset.label);
+      btn.type = 'button';
+      if (sameNameOrder(draftNameOrder, preset.order)) btn.classList.add('is-active');
+      btn.addEventListener('click', () => {
+        draftNameOrder = [...preset.order];
+        renderNameOrderCard();
+        syncActionBar();
+      });
+      nameOrderPresetsWrap.appendChild(btn);
+    }
+    const resetBtn = hEl('button', 'sb-btn sb-name-order-reset', 'Restaurar defecto');
+    resetBtn.type = 'button';
+    resetBtn.disabled = sameNameOrder(draftNameOrder, DEFAULT_NODE_NAME_ORDER);
+    resetBtn.addEventListener('click', () => {
+      draftNameOrder = [...DEFAULT_NODE_NAME_ORDER];
+      renderNameOrderCard();
+      syncActionBar();
+    });
+    nameOrderPresetsWrap.appendChild(resetBtn);
+  };
+
   const loadFromPayload = (payload: SettingsApiPayload): void => {
     serverPayload = payload;
     const cloned = cloneThresholds(payload.thresholds);
     draftGlobal = cloned.global;
     draftByKind = cloned.byKind;
     draftRuntime = { ...payload.runtime };
+    draftNameOrder = [...payload.name_order];
     clearedRuntime = new Set<RuntimeSettingKey>();
     setValidation('');
     populateKindSelect();
     renderGlobalTable();
     renderKindTable();
+    renderNameOrderCard();
     renderRuntimeList();
     syncActionBar();
   };

@@ -101,11 +101,11 @@ describe('topology_move_logs persistence, v12->v13 migration & configurable quot
     upgraded.open();
     openedDbs.push(upgraded);
     const conn = upgraded.getConnection();
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBe(20);
     const ver = conn.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value?: string;
     };
-    expect(ver.value).toBe('19');
+    expect(ver.value).toBe('20');
     const kept = queryErrorLogs(conn);
     expect(kept.total).toBe(1);
     expect(kept.errors[0]?.message).toBe('keep-me');

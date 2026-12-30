@@ -49,12 +49,68 @@ export { inferMultiDeviceTree, type TreeDeviceInput, WAN_NAME_RE };
 const ETAG_HEX_LEN = 16;
 const MS_PER_SECOND = 1000;
 
+import type { ManagedDevice } from './pollerUtils.ts';
 import { type TopologyBuildInput } from './topologyBuildTypes.ts';
 export type { TopologyBuildInput };
 
 export interface PortAnchorMutations {
   readonly upserts: DbPortAnchor[];
   readonly deletes: string[];
+}
+
+function collectMacSpoofAnomalies(
+  macFlapState: NonNullable<TopologyBuildInput['macFlapState']>,
+  updatedNodes: readonly TopologyNode[],
+  enrichedLinks: readonly TopologyLink[],
+  switches: readonly ManagedDevice[],
+  routers: readonly ManagedDevice[],
+  depthMap: ReadonlyMap<string, number>,
+  managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
+  generatedAt: number,
+  input: TopologyBuildInput
+): SecurityAnomalyEvent[] {
+  const wifiClientMacs = new Set<string>();
+  const lanIpByMac = new Map<string, string>();
+  const apParentIds = new Set(
+    enrichedLinks.filter((l) => l.source.startsWith('ap:')).map((l) => l.target)
+  );
+  const uplinkPortKeys = collectUplinkPortKeys(updatedNodes);
+  for (const node of updatedNodes) {
+    const mac = normalizeMac(node.mac);
+    if (!mac) continue;
+    if (node.ip && !lanIpByMac.has(mac)) lanIpByMac.set(mac, node.ip);
+    if (('band' in node && node.band !== undefined) || apParentIds.has(node.id)) {
+      wifiClientMacs.add(mac);
+    }
+  }
+  const apMacs = new Set<string>(
+    updatedNodes
+      .filter((n) => n.type === 'ap')
+      .map((n) => normalizeMac(n.mac))
+      .filter((m): m is string => m !== null)
+  );
+  const nodeNamesById = new Map(updatedNodes.map((n) => [n.id, n.name]));
+  const accessPorts = iterActiveAccessPorts(
+    switches,
+    depthMap,
+    managedMacs,
+    managedNameToId,
+    routers,
+    apMacs
+  ).filter((p) => !uplinkPortKeys.has(`${p.sw.id}:${String(p.ifIdx)}`));
+  return detectMacSpoofAnomalies(macFlapState, {
+    nowTsMs: generatedAt * MS_PER_SECOND,
+    accessPorts,
+    managedMacs,
+    apMacs,
+    wifiClientMacs,
+    failingManagedDeviceIds: input.failingManagedDeviceIds ?? new Set(),
+    nodeIdentities: input.nodeIdentities ?? new Map(),
+    lanIpByMac,
+    nodeOverrides: input.nodeOverrides ?? new Map(),
+    nodeNamesById
+  });
 }
 
 export function buildTopologyPayload(input: TopologyBuildInput): {
@@ -89,7 +145,8 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     nodes,
     input.nodeOverrides,
     input.oui,
-    input.locationMetaMap
+    input.locationMetaMap,
+    input.nameOrder
   );
 
   const { managedIpToId, dhcpOwnerNodesByIp } = buildIpOwnershipIndices(
@@ -270,52 +327,20 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
 
   const generatedAt =
     input.nowTs ?? Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
-  const securityAnomalies: SecurityAnomalyEvent[] = [];
-  if (input.macFlapState) {
-    const wifiClientMacs = new Set<string>();
-    const lanIpByMac = new Map<string, string>();
-    const apParentIds = new Set(
-      enrichedLinks.filter((l) => l.source.startsWith('ap:')).map((l) => l.target)
-    );
-    const uplinkPortKeys = collectUplinkPortKeys(updatedNodes);
-    for (const node of updatedNodes) {
-      const mac = normalizeMac(node.mac);
-      if (!mac) continue;
-      if (node.ip && !lanIpByMac.has(mac)) lanIpByMac.set(mac, node.ip);
-      if (('band' in node && node.band !== undefined) || apParentIds.has(node.id)) {
-        wifiClientMacs.add(mac);
-      }
-    }
-    const apMacs = new Set<string>(
-      updatedNodes
-        .filter((n) => n.type === 'ap')
-        .map((n) => normalizeMac(n.mac))
-        .filter((m): m is string => m !== null)
-    );
-    const nodeNamesById = new Map(updatedNodes.map((n) => [n.id, n.name]));
-    const accessPorts = iterActiveAccessPorts(
-      switches,
-      depthMap,
-      managedMacs,
-      managedNameToId,
-      routers,
-      apMacs
-    ).filter((p) => !uplinkPortKeys.has(`${p.sw.id}:${String(p.ifIdx)}`));
-    securityAnomalies.push(
-      ...detectMacSpoofAnomalies(input.macFlapState, {
-        nowTsMs: generatedAt * MS_PER_SECOND,
-        accessPorts,
+  const securityAnomalies: SecurityAnomalyEvent[] = input.macFlapState
+    ? collectMacSpoofAnomalies(
+        input.macFlapState,
+        updatedNodes,
+        enrichedLinks,
+        switches,
+        routers,
+        depthMap,
         managedMacs,
-        apMacs,
-        wifiClientMacs,
-        failingManagedDeviceIds: input.failingManagedDeviceIds ?? new Set(),
-        nodeIdentities: input.nodeIdentities ?? new Map(),
-        lanIpByMac,
-        nodeOverrides: input.nodeOverrides ?? new Map(),
-        nodeNamesById
-      })
-    );
-  }
+        managedNameToId,
+        generatedAt,
+        input
+      )
+    : [];
 
   const nodesWithDrift = enrichLabelDrift(updatedNodes, enrichedLinks);
   const payload: TopologyPayload = {
@@ -327,6 +352,7 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
       ...(input.printerCollectorStatus ? { printer: input.printerCollectorStatus } : {}),
       ...(input.discovery ? { discovery: input.discovery } : {})
     },
+    ...(input.nameOrder ? { name_order: input.nameOrder } : {}),
     generated_at: generatedAt
   };
   const serialized = JSON.stringify(payload);

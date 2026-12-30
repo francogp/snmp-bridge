@@ -209,3 +209,52 @@ test('desktop viewport: legend starts expanded by default', async ({ browser }) 
   await expect(page.locator('.sb-legend')).not.toHaveClass(/sb-collapsed/);
   await ctx.close();
 });
+
+test('360px mobile viewport: settings subtabs scroll horizontally without text overlap', async ({
+  browser
+}) => {
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 844 }, hasTouch: true });
+  const page = await ctx.newPage();
+  await page.goto(`${fixture.url}/topology`);
+  await page.locator('.sb-svg .sb-layer-nodes > g').first().waitFor();
+  await page.click('#sb-tab-settings');
+  const bar = page.locator('.sb-settings-subtabs');
+  await bar.waitFor();
+  const metrics = await bar.evaluate((el) => {
+    const btns = [...el.querySelectorAll<HTMLButtonElement>('.sb-settings-subtab')].filter(
+      (b) => !b.hidden
+    );
+    const rects = btns.map((b) => b.getBoundingClientRect());
+    let hasOverlap = false;
+    for (let i = 0; i < rects.length - 1; i += 1) {
+      const prev = rects[i];
+      const next = rects[i + 1];
+      if (prev && next && prev.right > next.left + 1) hasOverlap = true;
+    }
+    return {
+      count: btns.length,
+      hasOverlap,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth
+    };
+  });
+  expect(metrics.count).toBeGreaterThanOrEqual(3);
+  expect(metrics.hasOverlap).toBe(false);
+  expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+
+  // Clicking the last visible tab scrolls it into view inside the bar
+  const lastTab = bar.locator('.sb-settings-subtab:visible').last();
+  await lastTab.click();
+  const lastVisible = await bar.evaluate((el) => {
+    const btns = [...el.querySelectorAll<HTMLButtonElement>('.sb-settings-subtab')].filter(
+      (b) => !b.hidden
+    );
+    const last = btns.at(-1);
+    if (!last) return false;
+    const barRect = el.getBoundingClientRect();
+    const lastRect = last.getBoundingClientRect();
+    return lastRect.left >= barRect.left - 1 && lastRect.right <= barRect.right + 1;
+  });
+  expect(lastVisible).toBe(true);
+  await ctx.close();
+});

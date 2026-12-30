@@ -118,14 +118,22 @@
 
 .sb-settings-subtabs {
   display: flex;
+  flex-wrap: nowrap;
   gap: var(--sb-gap-sm-plus);
-  margin-bottom: var(--sb-gap-lg);
-  padding-bottom: var(--sb-gap-md);
-  border-bottom: 1px solid var(--sb-border);
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  margin-block-end: var(--sb-gap-lg);
+  padding-block: var(--sb-gap-xs) var(--sb-gap-md);
+  padding-inline: var(--sb-gap-xs);
+  border-block-end: 1px solid var(--sb-border);
+  scrollbar-width: thin;
 }
 
 .sb-settings-subtab {
-  min-height: 36px;
+  min-block-size: 36px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .sb-tg-settings {

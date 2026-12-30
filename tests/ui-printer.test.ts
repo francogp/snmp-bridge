@@ -22,6 +22,7 @@ import {
 } from '../src/ui/detailLabels.ts';
 import { computeResetSafePageDelta, renderHistoryCharts } from '../src/ui/historyView.ts';
 import { nodeSize } from '../src/ui/nodeGeometry.ts';
+import { hasPrinterInkStrip } from '../src/ui/nodeSizeParts.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
 import { drawLinkLabel } from '../src/ui/rendererLinkLabels.ts';
 import { svgEl } from '../src/ui/svgDom.ts';
@@ -306,6 +307,43 @@ describe('UI printer integration', () => {
     expect(binaryPills).toHaveLength(4);
     expect(binarySvg.textContent).toContain('OK');
     expect(binarySvg.querySelector('.sb-printer-ink-icon')).not.toBeNull();
+
+    // Offline/ARP printer with ONLY printer_last_inks renders dimmed stale strip without "Listo"
+    const staleInksNode: TopologyNode = {
+      id: 'dev:30:C9:AB:6C:8B:5B',
+      name: 'Impresora Brother - CASA',
+      type: 'host',
+      status: 'arp',
+      source: 'arp_fallback',
+      icon_kind: 'printer',
+      printer_last_inks: {
+        supplies: [],
+        ink_ok_by_color: { black: true, yellow: true, cyan: true, magenta: false },
+        polled_at: 1_798_650_000
+      }
+    };
+    expect(hasPrinterInkStrip(staleInksNode)).toBe(true);
+    const staleSvg = renderStandaloneNodeCardSvg(staleInksNode, DEFAULT_THRESHOLDS);
+    expect(staleSvg.querySelector('.sb-printer-ink-strip.is-stale')).not.toBeNull();
+    expect(staleSvg.querySelectorAll('.sb-printer-ink-pill')).toHaveLength(4);
+    expect(staleSvg.textContent).toContain('OK');
+    expect(staleSvg.textContent).toContain('Agotado');
+    expect(staleSvg.textContent).not.toContain('Listo');
+    const firstTitle = staleSvg.querySelector('.sb-printer-ink-pill title')?.textContent ?? '';
+    expect(firstTitle).toMatch(/última lectura:\s+\d/);
+
+    // All-undefined ink_ok_by_color does NOT reserve empty ink strip height
+    const emptyInksNode: TopologyNode = {
+      ...staleInksNode,
+      printer_last_inks: {
+        supplies: [],
+        ink_ok_by_color: { black: undefined },
+        polled_at: 1_798_650_000
+      }
+    };
+    expect(hasPrinterInkStrip(emptyInksNode)).toBe(false);
+    const emptySvg = renderStandaloneNodeCardSvg(emptyInksNode, DEFAULT_THRESHOLDS);
+    expect(emptySvg.querySelector('.sb-printer-ink-strip')).toBeNull();
 
     const pctNode = makeHostNode(
       makePrinter({

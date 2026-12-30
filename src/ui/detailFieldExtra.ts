@@ -32,7 +32,7 @@ export type FieldPusher = (
 
 const DATE_FMT = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 'medium' });
 
-function formatTimestampEs(epochSec: number): string {
+export function formatTimestampEs(epochSec: number): string {
   return DATE_FMT.format(epochSec * 1000);
 }
 

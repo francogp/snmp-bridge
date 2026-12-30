@@ -10,6 +10,7 @@ import {
   type ThresholdsConfig
 } from '../shared/thresholds.ts';
 import {
+  type BrotherPrinterMetrics,
   PRINTER_PRIMARY_INK_COLORS,
   type PrinterInkColor,
   resolvePrinterTotalPages,
@@ -18,6 +19,7 @@ import {
   type WolUiState
 } from '../shared/types.ts';
 import { isNodeWolOnline } from '../shared/wol.ts';
+import { formatTimestampEs } from './detailFieldExtra.ts';
 import { formatHubKind, formatPrinterHrStatus } from './detailLabels.ts';
 import {
   createFaIconSvg,
@@ -852,12 +854,12 @@ function resolveCardInkLevel(
 }
 
 function mergeBrotherCardInks(
-  brother: NonNullable<TopologyNode['printer']>['brother'],
+  inkOkByColor: BrotherPrinterMetrics['ink_ok_by_color'] | undefined,
   byColor: Map<string, PrinterCardInkItem>
 ): void {
-  if (!brother) return;
+  if (!inkOkByColor) return;
   for (const color of PRINTER_PRIMARY_INK_COLORS) {
-    const ok = brother.ink_ok_by_color[color];
+    const ok = inkOkByColor[color];
     if (ok === undefined) continue;
     const existing = byColor.get(color);
     if (existing && ok) continue;
@@ -873,15 +875,24 @@ function mergeBrotherCardInks(
 function collectPrinterCardInks(
   node: TopologyNode,
   thresholdsConfig?: ThresholdsConfig
-): PrinterCardInkItem[] {
-  if (!('printer' in node) || !node.printer) return [];
-  const p = node.printer;
+): {
+  readonly items: PrinterCardInkItem[];
+  readonly isStale: boolean;
+  readonly polledAt: number | null;
+} {
+  const livePrinter = 'printer' in node ? node.printer : undefined;
+  const lastInks = node.printer_last_inks;
+  const supplies = livePrinter ? livePrinter.supplies : (lastInks?.supplies ?? []);
+  const inkOkByColor = livePrinter
+    ? livePrinter.brother?.ink_ok_by_color
+    : lastInks?.ink_ok_by_color;
+  if (!livePrinter && !lastInks) return { items: [], isStale: false, polledAt: null };
   const th = resolveThresholdsForKind(
     resolveDeviceKind(node),
     thresholdsConfig ?? DEFAULT_THRESHOLDS
   ).printer_supply;
   const byColor = new Map<string, PrinterCardInkItem>();
-  for (const s of p.supplies) {
+  for (const s of supplies) {
     if (s.supply_class !== 'consumed') continue;
     const key = s.color === 'other' ? `other:${String(s.index)}` : s.color;
     const item: PrinterCardInkItem = {
@@ -901,8 +912,12 @@ function collectPrinterCardInks(
       (item.levelPct !== null && (prev.levelPct === null || item.levelPct < prev.levelPct));
     if (shouldReplace) byColor.set(key, item);
   }
-  mergeBrotherCardInks(p.brother, byColor);
-  return [...byColor.values()].slice(0, INK_MAX_ITEMS);
+  mergeBrotherCardInks(inkOkByColor, byColor);
+  return {
+    items: [...byColor.values()].slice(0, INK_MAX_ITEMS),
+    isStale: !livePrinter,
+    polledAt: livePrinter ? livePrinter.polled_at : (lastInks?.polled_at ?? null)
+  };
 }
 
 function renderPrinterInkStrip(
@@ -913,7 +928,7 @@ function renderPrinterInkStrip(
   stripeW: number,
   thresholdsConfig?: ThresholdsConfig
 ): void {
-  const items = collectPrinterCardInks(node, thresholdsConfig);
+  const { items, isStale, polledAt } = collectPrinterCardInks(node, thresholdsConfig);
   if (items.length === 0) return;
   const multiIpH = ipChipRowHeight(node);
   const leftX = -w / DOUBLE + stripeW + GAUGE_PAD_X;
@@ -922,7 +937,10 @@ function renderPrinterInkStrip(
   const gapTotal = INK_PILL_GAP * (items.length - 1);
   const pillW = Math.max(INK_PILL_MIN_W, (availW - gapTotal) / items.length);
   const y = h / DOUBLE - IP_CHIP_BOTTOM_PAD - multiIpH - INK_PILL_H - INK_BOTTOM_GAP;
-  const stripG = svgEl('g', { class: 'sb-printer-ink-strip' });
+  const stripG = svgEl('g', {
+    class: isStale ? 'sb-printer-ink-strip is-stale' : 'sb-printer-ink-strip',
+    ...(isStale ? { opacity: '0.55' } : {})
+  });
 
   items.forEach((item, idx) => {
     const px = leftX + idx * (pillW + INK_PILL_GAP);
@@ -931,10 +949,16 @@ function renderPrinterInkStrip(
     const bgFill =
       item.level === 'crit' ? '#2c1215' : item.level === 'warn' ? '#2a1f0f' : '#14261c';
     const pillG = svgEl('g', { class: 'sb-printer-ink-pill' });
-    const titleVal =
+    const baseVal =
       item.levelPct !== null
         ? `${item.label}: ${String(item.levelPct)}%`
         : `${item.label}: ${item.level === 'crit' ? 'Agotado' : 'OK'}`;
+    const titleVal =
+      isStale && polledAt !== null
+        ? `${baseVal} (última lectura: ${formatTimestampEs(polledAt)})`
+        : isStale
+          ? `${baseVal} (última lectura)`
+          : baseVal;
     pillG.appendChild(svgEl('title', {}, titleVal));
     pillG.appendChild(
       svgEl('rect', {

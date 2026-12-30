@@ -8,6 +8,7 @@ import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type {
   CollectorStatus,
   DiscoveryProgress,
+  LastKnownPrinterInks,
   MeshAp,
   MeshClient,
   TopologyLink,
@@ -49,6 +50,7 @@ export interface TopologyBuildInput {
   readonly hostSnmpStats?: ReadonlyMap<string, Record<string, unknown>>;
   readonly winHostData?: ReadonlyMap<string, Record<string, unknown>>;
   readonly printerData?: ReadonlyMap<string, PrinterDataEntry>;
+  readonly lastPrinterInks?: ReadonlyMap<string, LastKnownPrinterInks>;
   readonly printerCollectorStatus?: CollectorStatus;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
   readonly locationMetaMap?: ReadonlyMap<number, LocationMeta>;

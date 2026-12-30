@@ -1,7 +1,7 @@
 /**
  * Internal width and auxiliary height calculators for topology node geometry.
  */
-import type { TopologyNode } from '../shared/types.ts';
+import type { PrinterPrimaryInkColor, TopologyNode } from '../shared/types.ts';
 import {
   isQueuesCollapsed,
   MAX_ROUTER_QUEUE_ROWS,
@@ -25,11 +25,23 @@ export function hasPrinterLine(node: TopologyNode): boolean {
   return 'printer' in node && Boolean(node.printer);
 }
 
+function hasDefinedInkOk(
+  inkOk: Readonly<Partial<Record<PrinterPrimaryInkColor, boolean>>> | undefined
+): boolean {
+  if (!inkOk) return false;
+  return Object.values(inkOk).some((v) => v !== undefined);
+}
+
 export function hasPrinterInkStrip(node: TopologyNode): boolean {
-  if (!('printer' in node) || !node.printer) return false;
-  const p = node.printer;
-  if (p.supplies.some((s) => s.supply_class === 'consumed')) return true;
-  return Boolean(p.brother && Object.keys(p.brother.ink_ok_by_color).length > 0);
+  if ('printer' in node && node.printer) {
+    const p = node.printer;
+    if (p.supplies.some((s) => s.supply_class === 'consumed')) return true;
+    if (hasDefinedInkOk(p.brother?.ink_ok_by_color)) return true;
+  }
+  const last = node.printer_last_inks;
+  if (!last) return false;
+  if (last.supplies.some((s) => s.supply_class === 'consumed')) return true;
+  return hasDefinedInkOk(last.ink_ok_by_color);
 }
 
 export function hasVmLine(node: TopologyNode): boolean {

@@ -341,6 +341,12 @@ export interface PrinterErrorLogEntry {
   readonly page: number | null;
 }
 
+export interface LastKnownPrinterInks {
+  readonly supplies: readonly PrinterSupply[];
+  readonly ink_ok_by_color?: Readonly<Partial<Record<PrinterPrimaryInkColor, boolean>>>;
+  readonly polled_at: number;
+}
+
 export function isReceptacleFull(supply: PrinterSupply): boolean {
   return (
     supply.supply_class === 'receptacle' &&
@@ -497,6 +503,7 @@ export interface BaseTopologyNode {
   readonly wol_enabled?: boolean;
   readonly wol_standby?: boolean;
   readonly printer?: PrinterTelemetry;
+  readonly printer_last_inks?: LastKnownPrinterInks;
 }
 
 export interface WanNode extends BaseTopologyNode {

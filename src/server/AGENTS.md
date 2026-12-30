@@ -127,6 +127,7 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [topologyMoveLogDb.ts](topologyMoveLogDb.ts) — SQLite persistence for `topology_move_logs` (schema v13) with configurable max row cap and atomic scalar-cutoff pruning.
 - [topologyMoveLogRoutes.ts](topologyMoveLogRoutes.ts) — Admin-only HTTP handlers for `/topology/admin/topology-moves` (`GET`/`DELETE` with CSRF).
 - [topologyNodeMerge.ts](topologyNodeMerge.ts) — Node override enrichment, deduplication merging, and pusher helpers for topology assembly.
+- [topologyHostStats.ts](topologyHostStats.ts) — Pure host SNMP/Windows-Exporter IP ownership index and `sys_name`-first Linux hostname extraction helpers.
 - [topologyNodes.ts](topologyNodes.ts) — Host IP ownership lookup, telemetry resolution, and host node builder.
 - [topologyNodeUtils.ts](topologyNodeUtils.ts) — Leaf topology node lookup, naming, setting-host extraction, and telemetry helpers.
 - [topologyPortLookup.ts](topologyPortLookup.ts) — Switch and router active access-port lookup and uplink classification helpers.

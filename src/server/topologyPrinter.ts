@@ -3,8 +3,45 @@
  */
 import { normalizeMac } from '../shared/mac.ts';
 import { formatRouterFallbackLinkLabel } from '../shared/routerFallbackLabels.ts';
-import type { TopologyLink, TopologyNode } from '../shared/types.ts';
+import type {
+  LastKnownPrinterInks,
+  PrinterTelemetry,
+  TopologyLink,
+  TopologyNode
+} from '../shared/types.ts';
 import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
+
+export function extractLastKnownPrinterInks(
+  telemetry: PrinterTelemetry
+): LastKnownPrinterInks | null {
+  const supplies = telemetry.supplies.filter((s) => s.supply_class === 'consumed');
+  const inkOk = telemetry.brother?.ink_ok_by_color;
+  const hasInkOk = Boolean(inkOk && Object.values(inkOk).some((v) => v !== undefined));
+  if (supplies.length === 0 && !hasInkOk) return null;
+  return {
+    supplies,
+    ...(hasInkOk ? { ink_ok_by_color: inkOk } : {}),
+    polled_at: telemetry.polled_at
+  };
+}
+
+function resolveLastKnownInksForNode(
+  node: TopologyNode,
+  lastPrinterInks: ReadonlyMap<string, LastKnownPrinterInks> | undefined,
+  liveCountByIp: ReadonlyMap<string, number>,
+  natIsolatedNodeIds?: ReadonlySet<string>
+): LastKnownPrinterInks | null {
+  if (!lastPrinterInks || lastPrinterInks.size === 0) return null;
+  const direct = lastPrinterInks.get(node.id);
+  if (direct) return direct;
+  const mac = normalizeMac(node.mac);
+  if (mac) return lastPrinterInks.get(`dev:${mac}`) ?? null;
+  if (!node.ip) return null;
+  if (natIsolatedNodeIds?.has(node.id) || (liveCountByIp.get(node.ip) ?? 0) > 1) {
+    return null;
+  }
+  return lastPrinterInks.get(node.ip) ?? null;
+}
 
 function mergePrinterSourceToken(
   currentSource: string | undefined,
@@ -64,9 +101,12 @@ export function applyPrinterEnrichment(
   links: readonly TopologyLink[],
   printerData: ReadonlyMap<string, PrinterDataEntry> | undefined,
   nowTs: number | null,
-  natIsolatedNodeIds?: ReadonlySet<string>
+  natIsolatedNodeIds?: ReadonlySet<string>,
+  lastPrinterInks?: ReadonlyMap<string, LastKnownPrinterInks>
 ): { nodes: TopologyNode[]; links: TopologyLink[] } {
-  if (!printerData || printerData.size === 0) {
+  const hasLive = Boolean(printerData && printerData.size > 0);
+  const hasLastInks = Boolean(lastPrinterInks && lastPrinterInks.size > 0);
+  if (!hasLive && !hasLastInks) {
     return { nodes: [...nodes], links: [...links] };
   }
   const liveCountByIp = new Map<string, number>();
@@ -74,16 +114,33 @@ export function applyPrinterEnrichment(
     if (isRetainedOrWol(n.source)) continue;
     if (n.ip) liveCountByIp.set(n.ip, (liveCountByIp.get(n.ip) ?? 0) + 1);
   }
+  const attachLastInksOnly = (node: TopologyNode): TopologyNode => {
+    const last = resolveLastKnownInksForNode(
+      node,
+      lastPrinterInks,
+      liveCountByIp,
+      natIsolatedNodeIds
+    );
+    return last ? { ...node, printer_last_inks: last } : node;
+  };
   const promotedLinks = new Map<string, { status: 'up'; label?: string }>();
   const outNodes = nodes.map((node) => {
     if (node.type !== 'host' && node.type !== 'wifi_client') return node;
-    if (isRetainedOrWol(node.source)) return node;
-    const best = selectBestPrinterEntry(node, printerData, liveCountByIp, natIsolatedNodeIds);
-    if (!best) return node;
+    if (isRetainedOrWol(node.source)) return attachLastInksOnly(node);
+    const best = printerData
+      ? selectBestPrinterEntry(node, printerData, liveCountByIp, natIsolatedNodeIds)
+      : null;
+    if (!best) return attachLastInksOnly(node);
     const ver = best.telemetry.snmp_version;
     const isArpFallback = node.source === 'arp_fallback';
     const isAnchoredArp = node.source === 'anchored+arp';
-    if ((isArpFallback || isAnchoredArp) && best.miss_count > 0) return node;
+    if ((isArpFallback || isAnchoredArp) && best.miss_count > 0) {
+      const fromLive = extractLastKnownPrinterInks(best.telemetry);
+      const last =
+        fromLive ??
+        resolveLastKnownInksForNode(node, lastPrinterInks, liveCountByIp, natIsolatedNodeIds);
+      return last ? { ...node, printer_last_inks: last } : node;
+    }
     const nextSource = mergePrinterSourceToken(node.source, node.type, ver);
     if (isArpFallback) {
       promotedLinks.set(node.id, {

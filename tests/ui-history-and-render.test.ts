@@ -96,6 +96,64 @@ describe('ui/historyView', () => {
     expect(panel.querySelectorAll('.sb-detail-charts .sb-chart-card')).toHaveLength(1);
   });
 
+  it('uses compact Option A headers with integer counter formatting and delta badge across sparklines', () => {
+    const tooltip = document.createElement('div');
+    const host = document.createElement('div');
+    document.body.append(host, tooltip);
+    const printerNode: TopologyNode = {
+      id: 'dev:30:C9:AB:6C:8B:5B',
+      name: 'Impresora Brother - CASA',
+      type: 'host',
+      status: 'up',
+      ip: '192.168.88.40'
+    };
+    const history = {
+      printers: {
+        'dev:30:C9:AB:6C:8B:5B': {
+          label: 'Impresora Brother - CASA',
+          points: [
+            {
+              ts: 1000,
+              hr_status: 'idle' as const,
+              total_pages: 3759,
+              color_pages: 100,
+              bw_pages: 3659,
+              scan_count: 611,
+              alert_count: 0,
+              supplies_pct: {}
+            },
+            {
+              ts: 2000,
+              hr_status: 'idle' as const,
+              total_pages: 3760,
+              color_pages: 100,
+              bw_pages: 3660,
+              scan_count: 611,
+              alert_count: 0,
+              supplies_pct: {}
+            }
+          ]
+        }
+      }
+    };
+    showTooltip(tooltip, host, { clientX: 50, clientY: 50 }, printerNode, undefined, history);
+    const sparklines = [...tooltip.querySelectorAll('.sb-tooltip-sparkline')];
+    expect(sparklines).toHaveLength(2);
+    expect(sparklines[0]?.querySelector('.sb-tooltip-sparkline-title')?.textContent).toBe(
+      'Páginas'
+    );
+    expect(sparklines[0]?.querySelector('.sb-tooltip-sparkline-badge')?.textContent).toBe('+1');
+    expect(sparklines[0]?.textContent).not.toContain('Delta en período');
+    expect(sparklines[0]?.textContent).not.toContain('.0');
+    expect(sparklines[1]?.querySelector('.sb-tooltip-sparkline-title')?.textContent).toBe(
+      'Escaneos'
+    );
+    expect(sparklines[1]?.querySelector('.sb-tooltip-sparkline-max')?.textContent).toBe('611 esc.');
+    expect(sparklines[1]?.textContent).not.toContain('611.0');
+    host.remove();
+    tooltip.remove();
+  });
+
   it('resolves chart titles from live topology nodes (including literal nvr key, IPs, switches, and WANs)', () => {
     const nodes: TopologyNode[] = [
       {

@@ -35,6 +35,7 @@ import {
   type CollectorStatus,
   isConfirmedOnlineNode,
   isRetainedOfflineSource,
+  type LastKnownPrinterInks,
   isRetainedState,
   isWifiBand,
   type LinkDuplexMode,
@@ -147,6 +148,7 @@ import type { SnmpClient } from './snmpClient.ts';
 import type { LldpNeighbor, SnmpSwitchPortMetric } from './snmpTypes.ts';
 import { fetchSwosOpticalMetrics } from './swosOpticalClient.ts';
 import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
+import { extractLastKnownPrinterInks } from './topologyPrinter.ts';
 import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from './topologySnapshot.ts';
 import { DEFAULT_WOL_UDP_PORT, resolveWolBroadcastAddr, sendWakeOnLanUdp } from './wolClient.ts';
 
@@ -255,6 +257,7 @@ export class BridgeState {
   public winHostData = new Map<string, Record<string, unknown>>();
   public winBackoffUntil = new Map<string, number>();
   public printerData = new Map<string, PrinterDataEntry>();
+  private lastPrinterInks = new Map<string, LastKnownPrinterInks>();
   private readonly printerBackoffUntil = new Map<string, number>();
   private readonly printerNegBackoffUntil = new Map<string, number>();
   private readonly printerNegFails = new Map<string, number>();
@@ -1543,6 +1546,7 @@ export class BridgeState {
         }
       });
       if (this.stopped) return;
+      this.syncLastPrinterInks();
       this.printerLastCollectedAt = res.collectedAt;
       this.printerLastError = res.lastError;
       this.firstPrinterPollSettled = true;
@@ -1792,6 +1796,11 @@ export class BridgeState {
       if (nodeMac) this.deletedPrinterKeys.add(nodeMac);
       if (nodeIp) this.deletedPrinterKeys.add(nodeIp);
     }
+    this.lastPrinterInks.delete(nodeId);
+    if (nodeMac) this.lastPrinterInks.delete(`dev:${nodeMac}`);
+    if (nodeIp) this.lastPrinterInks.delete(nodeIp);
+    for (const extraIp of liveNode?.all_ips ?? []) this.lastPrinterInks.delete(extraIp);
+    for (const extraIp of lastNode?.all_ips ?? []) this.lastPrinterInks.delete(extraIp);
     for (const [ip, entry] of this.printerData.entries()) {
       if ((nodeMac && entry.mac === nodeMac) || (nodeIp && ip === nodeIp)) {
         this.printerData.delete(ip);
@@ -2457,6 +2466,7 @@ export class BridgeState {
       hostSnmpStats: this.hostSnmpStats,
       winHostData: this.winHostData,
       printerData: this.printerData,
+      lastPrinterInks: this.lastPrinterInks,
       printerCollectorStatus: this.buildPrinterCollectorStatus(),
       nodeOverrides: this.nodeOverrides,
       locationMetaMap: buildLocationMetaMap(this.locations),
@@ -2702,6 +2712,26 @@ export class BridgeState {
     );
   }
 
+  private syncLastPrinterInks(): void {
+    for (const [ip, entry] of this.printerData) {
+      if (entry.miss_count !== 0) continue;
+      const inks = extractLastKnownPrinterInks(entry.telemetry);
+      if (!inks) continue;
+      if (entry.mac) this.lastPrinterInks.set(`dev:${entry.mac}`, inks);
+      else this.lastPrinterInks.set(ip, inks);
+    }
+  }
+
+  private seedLastPrinterInksFromNode(n: TopologyNode): void {
+    const seededInks = n.printer
+      ? extractLastKnownPrinterInks(n.printer)
+      : (n.printer_last_inks ?? null);
+    if (!seededInks) return;
+    const mac = n.mac ? normalizeMac(n.mac) : null;
+    this.lastPrinterInks.set(mac ? `dev:${mac}` : n.id, seededInks);
+    if (!mac && n.ip) this.lastPrinterInks.set(n.ip, seededInks);
+  }
+
   public loadSnapshotFromDb(): boolean {
     const raw = this.db.loadRuntimeSnapshot();
     const restored = parseRuntimeSnapshot(raw, this.getEffectiveRuntimeSettings().siteName);
@@ -2740,6 +2770,7 @@ export class BridgeState {
     const linkByTarget = new Map<string, TopologyLink>();
     for (const l of filteredTopology.links) linkByTarget.set(l.target, l);
     for (const n of filteredTopology.nodes) {
+      this.seedLastPrinterInksFromNode(n);
       if (n.type !== 'hub' && n.type !== 'wan') {
         this.lastActivityMeta.set(n.id, {
           type: n.type,

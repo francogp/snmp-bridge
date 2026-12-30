@@ -21,6 +21,7 @@ import * as routerQueues from '../src/server/routerQueues.ts';
 import * as routerWifi from '../src/server/routerWifi.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
+import { serializeRuntimeSnapshot } from '../src/server/topologySnapshot.ts';
 import type { PrinterTelemetry } from '../src/shared/types.ts';
 import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
@@ -245,7 +246,19 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
             ip: '192.0.2.40',
             mac: '02:11:22:33:44:40',
             serial: 'TEST-SN-0001',
-            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c'),
+            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c', {
+              brother: {
+                status_code: 10001,
+                ink_ok_by_color: { black: true, yellow: true, cyan: true, magenta: true },
+                page_counter: 3759,
+                pages_breakdown: null,
+                job_breakdown: null,
+                media_breakdown: null,
+                scan_counts: null,
+                refill_counts: null,
+                recent_errors: []
+              }
+            }),
             last_ok_ts: 1_700_000_000,
             miss_count: 0,
             error: null
@@ -303,7 +316,19 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
             ip: '192.0.2.40',
             mac: '02:11:22:33:44:40',
             serial: 'TEST-SN-0001',
-            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c'),
+            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c', {
+              brother: {
+                status_code: 10001,
+                ink_ok_by_color: { black: true, yellow: true, cyan: true, magenta: true },
+                page_counter: 3759,
+                pages_breakdown: null,
+                job_breakdown: null,
+                media_breakdown: null,
+                scan_counts: null,
+                refill_counts: null,
+                recent_errors: []
+              }
+            }),
             last_ok_ts: 1_700_000_000,
             miss_count: 1,
             error: 'timeout'
@@ -355,6 +380,7 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
       expect(arpNode?.status).toBe('arp');
       expect(arpNode?.source).toBe('arp_fallback');
       expect(arpNode?.printer).toBeUndefined();
+      expect(arpNode?.printer_last_inks?.ink_ok_by_color?.black).toBe(true);
       expect(arpNode?.last_seen_ts).toBeUndefined();
       expect(arpLink?.status).toBe('arp');
       expect(arpLink?.label).toBe('Pública / DMZ');
@@ -399,6 +425,7 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
       expect(anchoredNode?.status).toBe('arp');
       expect(anchoredNode?.source).toBe('anchored+arp');
       expect(anchoredNode?.printer).toBeUndefined();
+      expect(anchoredNode?.printer_last_inks?.ink_ok_by_color?.black).toBe(true);
       expect(anchoredNode?.last_seen_ts).toBeUndefined();
       expect(anchoredLink?.status).toBe('arp');
       expect(anchoredLink?.anchored).toBe(true);
@@ -427,7 +454,19 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
             ip: '192.0.2.40',
             mac: '02:11:22:33:44:40',
             serial: 'TEST-SN-0001',
-            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c'),
+            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c', {
+              brother: {
+                status_code: 10001,
+                ink_ok_by_color: { black: true, yellow: true, cyan: true, magenta: true },
+                page_counter: 3759,
+                pages_breakdown: null,
+                job_breakdown: null,
+                media_breakdown: null,
+                scan_counts: null,
+                refill_counts: null,
+                recent_errors: []
+              }
+            }),
             last_ok_ts: 1_700_000_050,
             miss_count: 0,
             error: null
@@ -460,6 +499,167 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
       expect(promotedLink?.status).toBe('up');
       expect(promotedLink?.label).toBe('ether4-LAN');
       expect(promotedLink?.anchored).toBe(true);
+
+      // Case 5: unrelated host with a different MAC reusing the printer's IP must NOT leak printer_last_inks
+      const recycledIpRouter: ManagedDevice = {
+        ...arpRouter,
+        topo: {
+          router_macs: ['02:11:22:33:44:01'],
+          arp: [{ if_index: 2, ip: '192.0.2.40', mac: '02:99:88:77:66:55' }],
+          fdb: [{ if_index: 2, mac: '02:99:88:77:66:55', bridge_port: 2, status: 3 }]
+        }
+      };
+      const leakedRes = buildTopologyPayload({
+        settings,
+        devices: new Map([['router', recycledIpRouter]]),
+        lldpById: new Map(),
+        lastParents: new Map(),
+        oui,
+        nvrData: null,
+        nvrLastErr: null,
+        wifiData: { aps: [], clients: [], stale: false },
+        dhcpLeases: new Map(),
+        printerData: new Map(),
+        lastPrinterInks: new Map([
+          [
+            'dev:02:11:22:33:44:40',
+            {
+              supplies: [],
+              ink_ok_by_color: { black: true },
+              polled_at: 1_700_000_000
+            }
+          ],
+          [
+            '192.0.2.40',
+            {
+              supplies: [],
+              ink_ok_by_color: { black: true },
+              polled_at: 1_700_000_000
+            }
+          ]
+        ]),
+        nowTs: 1_700_000_060
+      });
+      const intruderNode = leakedRes.payload.nodes.find((n) => n.id === 'dev:02:99:88:77:66:55');
+      expect(intruderNode?.printer).toBeUndefined();
+      expect(intruderNode?.printer_last_inks).toBeUndefined();
+
+      // Case 6: BridgeState end-to-end: MAX_PRINTER_MISSES drops live printer while keeping printer_last_inks,
+      // and deleteNode() purges lastPrinterInks cleanly.
+      const e2eInternal = state as unknown as {
+        lastPrinterInks: Map<string, unknown>;
+        syncLastPrinterInks: () => void;
+      };
+      state.printerData.set('192.0.2.40', {
+        ip: '192.0.2.40',
+        mac: '02:11:22:33:44:40',
+        serial: 'TEST-SN-0001',
+        telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c', {
+          brother: {
+            status_code: 10001,
+            ink_ok_by_color: { black: true, yellow: true, cyan: true, magenta: false },
+            page_counter: 3759,
+            pages_breakdown: null,
+            job_breakdown: null,
+            media_breakdown: null,
+            scan_counts: null,
+            refill_counts: null,
+            recent_errors: []
+          }
+        }),
+        last_ok_ts: 1_700_000_000,
+        miss_count: 0,
+        error: null
+      });
+      e2eInternal.syncLastPrinterInks();
+      expect(e2eInternal.lastPrinterInks.has('dev:02:11:22:33:44:40')).toBe(true);
+      // Simulate eviction after MAX_PRINTER_MISSES = 3
+      state.printerData.delete('192.0.2.40');
+      state.devices.set('router', arpRouter);
+      state.rebuildTopology(1_700_000_120, []);
+      const afterEvict = state
+        .getTopologyPayload()
+        .nodes.find((n) => n.id === 'dev:02:11:22:33:44:40');
+      expect(afterEvict?.printer).toBeUndefined();
+      expect(afterEvict?.printer_last_inks?.ink_ok_by_color?.magenta).toBe(false);
+
+      // deleteNode() must clear lastPrinterInks
+      state.deleteNode('dev:02:11:22:33:44:40');
+      expect(e2eInternal.lastPrinterInks.has('dev:02:11:22:33:44:40')).toBe(false);
+
+      // Case 7: loadSnapshotFromDb() seeds lastPrinterInks from both live n.printer and stale n.printer_last_inks
+      const liveSnapPrinter = makeSyntheticPrinterTelemetry('192.0.2.41', '2c', {
+        brother: {
+          status_code: 10001,
+          ink_ok_by_color: { black: true, yellow: true, cyan: false, magenta: true },
+          page_counter: 100,
+          pages_breakdown: null,
+          job_breakdown: null,
+          media_breakdown: null,
+          scan_counts: null,
+          refill_counts: null,
+          recent_errors: []
+        }
+      });
+      const rawSnap = serializeRuntimeSnapshot({
+        siteName: settings.siteName,
+        savedAt: 1_700_000_200,
+        devices: new Map(),
+        topology: {
+          nodes: [
+            {
+              id: 'dev:02:11:22:33:44:41',
+              name: 'Live Snap Printer',
+              ip: '192.0.2.41',
+              mac: '02:11:22:33:44:41',
+              type: 'host',
+              status: 'up',
+              source: 'arp',
+              icon_kind: 'printer',
+              printer: liveSnapPrinter
+            },
+            {
+              id: 'host:192.0.2.42',
+              name: 'Stale Snap Printer',
+              ip: '192.0.2.42',
+              mac: null,
+              type: 'host',
+              status: 'arp',
+              source: 'arp_fallback',
+              icon_kind: 'printer',
+              printer_last_inks: {
+                supplies: [],
+                ink_ok_by_color: { black: false, yellow: true, cyan: true, magenta: true },
+                polled_at: 1_700_000_100
+              }
+            }
+          ],
+          links: []
+        },
+        lastOnlineTs: new Map(),
+        dhcpLeases: new Map(),
+        routerQueuesRest: []
+      });
+      db.saveRuntimeSnapshot(rawSnap);
+      e2eInternal.lastPrinterInks.clear();
+      const restored = (
+        state as unknown as { loadSnapshotFromDb: () => boolean }
+      ).loadSnapshotFromDb();
+      expect(restored).toBe(true);
+      expect(
+        (
+          e2eInternal.lastPrinterInks.get('dev:02:11:22:33:44:41') as
+            | { ink_ok_by_color?: { cyan?: boolean } }
+            | undefined
+        )?.ink_ok_by_color?.cyan
+      ).toBe(false);
+      expect(
+        (
+          e2eInternal.lastPrinterInks.get('192.0.2.42') as
+            | { ink_ok_by_color?: { black?: boolean } }
+            | undefined
+        )?.ink_ok_by_color?.black
+      ).toBe(false);
     } finally {
       state.stop();
       db.close();

@@ -19,6 +19,20 @@ export interface ChartTitle {
   readonly primary: string;
   readonly secondary?: string;
   readonly subtitle?: string;
+  readonly badge?: string;
+}
+
+const INTEGER_CHART_UNITS = ['págs', 'esc.', 'alertas'] as const;
+
+function isIntegerChartUnit(unit: string): boolean {
+  return INTEGER_CHART_UNITS.some((entry) => entry === unit);
+}
+
+function formatChartValue(value: number, unit: string): string {
+  if (isIntegerChartUnit(unit)) {
+    return Math.round(value).toLocaleString('es-AR');
+  }
+  return value.toFixed(1);
 }
 
 interface ChartSeries<TPoint = HistoryPoint> {
@@ -169,8 +183,13 @@ function buildChartHeading(title: ChartTitle): HTMLElement {
     mainLine.appendChild(hEl('span', 'sb-chart-title-secondary', `(${title.secondary})`));
   }
   h3.appendChild(mainLine);
-  if (title.subtitle) {
-    h3.appendChild(hEl('div', 'sb-chart-title-subline', title.subtitle));
+  if (title.subtitle || title.badge) {
+    const sub = hEl('div', 'sb-chart-title-subline');
+    if (title.subtitle) sub.appendChild(document.createTextNode(title.subtitle));
+    if (title.badge) {
+      sub.appendChild(hEl('span', 'sb-chart-title-badge', title.badge));
+    }
+    h3.appendChild(sub);
   }
   return h3;
 }
@@ -557,10 +576,8 @@ function pushPrinterHistorySpecs(
       category: 'printer',
       title: {
         primary: label,
-        subtitle:
-          delta !== null
-            ? `Páginas · Delta en período: +${delta.toLocaleString('es-AR')} págs`
-            : 'Páginas'
+        subtitle: 'Páginas',
+        ...(delta !== null ? { badge: `+${delta.toLocaleString('es-AR')}` } : {})
       },
       points: pts,
       series: resolveSeriesValues(pts, [
@@ -684,7 +701,7 @@ function renderChartCard(spec: AnyChartSpec): HTMLElement {
     svgEl(
       'text',
       { x: CHART_LABEL_X, y: CHART_LABEL_Y, fill: '#71717a', 'font-size': CHART_LABEL_FONT },
-      `máx. ${maxVal.toFixed(1)} ${spec.unit}`
+      `máx. ${formatChartValue(maxVal, spec.unit)} ${spec.unit}`
     )
   );
   if (spec.thresholds) {
@@ -740,11 +757,21 @@ function renderSparklineCard(spec: AnyChartSpec): HTMLElement {
   const { minVal, maxVal, span } = resolveChartBounds(spec);
 
   const head = hEl('div', 'sb-tooltip-sparkline-head');
+  const titleText = spec.title.subtitle ?? spec.title.primary;
   const titleEl = hEl('strong', 'sb-tooltip-sparkline-title');
-  titleEl.textContent = spec.title.subtitle ?? spec.title.primary;
-  const maxEl = hEl('span', 'sb-tooltip-sparkline-max');
-  maxEl.textContent = `máx. ${maxVal.toFixed(1)} ${spec.unit}`;
-  head.append(titleEl, maxEl);
+  titleEl.textContent = titleText;
+  titleEl.title = spec.title.badge ? `${titleText} (${spec.title.badge})` : titleText;
+  head.appendChild(titleEl);
+  if (spec.title.badge) {
+    const badgeEl = hEl('span', 'sb-tooltip-sparkline-badge', spec.title.badge);
+    badgeEl.title = `Delta en período: ${spec.title.badge} ${spec.unit}`;
+    head.appendChild(badgeEl);
+  } else {
+    const maxEl = hEl('span', 'sb-tooltip-sparkline-max');
+    maxEl.textContent = `${formatChartValue(maxVal, spec.unit)} ${spec.unit}`;
+    maxEl.title = `máx. ${formatChartValue(maxVal, spec.unit)} ${spec.unit}`;
+    head.appendChild(maxEl);
+  }
 
   const svg = svgEl('svg', {
     class: 'sb-sparkline-svg',

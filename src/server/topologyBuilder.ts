@@ -237,7 +237,8 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     cleanLinks,
     input.printerData,
     input.nowTs ?? null,
-    natIsolatedNodeIds
+    natIsolatedNodeIds,
+    input.lastPrinterInks
   );
   const nodesById = new Map<string, TopologyNode>(enrichedWithPrinters.nodes.map((n) => [n.id, n]));
   const conflictsByNode = detectIpConflicts({

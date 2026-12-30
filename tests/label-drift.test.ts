@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
+import { loadSettings, parseCidr } from '../src/server/config.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../src/server/portClassifier.ts';
 import { createMacFlapTrackerState } from '../src/server/securityAnomalyDetector.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
+import { buildHostStatsIpsByMac, linuxHostname } from '../src/server/topologyHostStats.ts';
 import { TELEGRAM_NODE_ALERT_REGISTRY } from '../src/shared/alertRegistry.ts';
 import { extractPortCustomLabel, resolveNodeLabelDrift } from '../src/shared/labelDrift.ts';
 import { getNodeAlerts } from '../src/shared/nodeAlerts.ts';
@@ -31,6 +32,35 @@ describe('extractPortCustomLabel', () => {
     expect(extractPortCustomLabel('Port4 (Ether 2)')).toBeNull();
     expect(extractPortCustomLabel('SFP1 (Oficina-CEVT-WAN)')).toBe('Oficina-CEVT-WAN');
     expect(extractPortCustomLabel('gi5 (Port5) (OFITEC-000725)')).toBe('OFITEC-000725');
+  });
+});
+
+describe('topologyHostStats', () => {
+  it('prefers SNMP sys_name over sys_descr model tokens for QNAP hosts and indexes LAN IPs', () => {
+    expect(
+      linuxHostname({
+        sys_name: 'FRANCO-NAS',
+        sys_descr: 'Linux TS-X53D 5.2.11.3683'
+      })
+    ).toBe('FRANCO-NAS');
+    expect(
+      linuxHostname({
+        sys_name: '   ',
+        sys_descr: 'Linux ubuntu-srv 6.8.0'
+      })
+    ).toBe('ubuntu-srv');
+    expect(linuxHostname({ sys_descr: 'RouterOS' })).toBeNull();
+    expect(linuxHostname(undefined)).toBeNull();
+
+    const cidrs = [parseCidr('192.168.88.0/24')];
+    const index = buildHostStatsIpsByMac(
+      cidrs,
+      new Map([
+        ['192.168.88.200', { macs: ['24:5e:be:41:1c:de'] }],
+        ['10.0.0.5', { macs: ['24:5e:be:41:1c:de'] }]
+      ])
+    );
+    expect(index.get('24:5E:BE:41:1C:DE')).toEqual(['192.168.88.200']);
   });
 });
 

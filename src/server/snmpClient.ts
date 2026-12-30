@@ -1552,6 +1552,24 @@ export class SnmpClient {
     } catch {
       return null;
     }
+    let sysName: string | null = null;
+    try {
+      const rawName = unquote(
+        await this.getOne(
+          v,
+          d,
+          host,
+          OID_SYS_NAME,
+          [],
+          this.s.snmpDiscoveryTimeout,
+          this.s.snmpDiscoveryRetries,
+          this.discSem
+        )
+      ).trim();
+      sysName = rawName || null;
+    } catch {
+      // Optional
+    }
     let uptimeSec: number | null = null;
     let cpuPct: number | null = null;
     let memUsedPct: number | null = null;
@@ -1599,6 +1617,7 @@ export class SnmpClient {
     }
     return {
       sys_descr: sysDescr || null,
+      sys_name: sysName,
       uptime_sec: uptimeSec,
       cpu_pct: cpuPct,
       mem_used_pct: memUsedPct,

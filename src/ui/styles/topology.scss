@@ -197,7 +197,19 @@
 
 .sb-tabs {
   display: flex;
+  flex-wrap: nowrap;
   gap: var(--sb-gap-sm-plus);
+  max-inline-size: 100%;
+  padding-block: var(--sb-gap-xs);
+  padding-inline: var(--sb-gap-xs);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+
+  > button {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
 }
 
 .sb-toggle-opt {
@@ -1860,10 +1872,30 @@
 }
 
 .sb-chart-title-subline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sb-gap-xs);
   color: var(--sb-muted);
   font-size: var(--sb-font-size-rel-subline);
   font-weight: var(--sb-font-weight-regular);
   margin-top: var(--sb-gap-2xs);
+}
+
+.sb-chart-title-badge,
+.sb-tooltip-sparkline-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--sb-radius-sm);
+  background: color-mix(in sRGB, var(--sb-green) 16%, transparent);
+  color: var(--sb-green);
+  font-size: var(--sb-font-size-2xs);
+  font-weight: var(--sb-font-weight-semibold);
+  flex-shrink: 0;
+  padding-block: 0;
+  padding-inline: var(--sb-gap-sm);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .sb-chart-empty {
@@ -1913,20 +1945,26 @@
 .sb-tooltip-sparkline-head {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
-  gap: var(--sb-gap-md);
-  margin-bottom: var(--sb-gap-2xs);
+  align-items: center;
+  gap: var(--sb-gap-xs);
+  min-inline-size: 0;
+  margin-block-end: var(--sb-gap-2xs);
 }
 
 .sb-tooltip-sparkline-title {
   color: var(--sb-text);
   font-size: var(--sb-font-size-2xs);
   font-weight: var(--sb-font-weight-semibold);
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sb-tooltip-sparkline-max {
   color: var(--sb-muted);
   font-size: var(--sb-font-size-2xs);
+  flex-shrink: 0;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -1956,7 +1994,7 @@
 .sb-sparkline-svg {
   display: block;
   width: 100%;
-  height: 36px;
+  height: 44px;
 }
 
 .sb-tt-activity {

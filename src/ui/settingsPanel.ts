@@ -936,6 +936,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       if (selected) {
         desc.ensureMounted?.();
         if (notifyOpen) desc.onOpen?.();
+        if (typeof desc.tabBtn.scrollIntoView === 'function') {
+          desc.tabBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+        }
       }
     }
   };

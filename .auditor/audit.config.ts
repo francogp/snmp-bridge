@@ -2,7 +2,7 @@ import { defineAuditConfig } from '@francogp/auditor';
 
 export default defineAuditConfig({
   name: 'snmp-bridge',
-  auditorVersion: '10.27.12-build.20261230-094058',
+  auditorVersion: '10.27.14-build.20261230-161513',
   paths: {
     enabled: true,
     srcRoots: ['src'],
@@ -194,7 +194,8 @@ export default defineAuditConfig({
   agentPlugin: {
     enabled: true,
     gitSafetyHook: true,
-    claudeCode: true
+    claudeCode: true,
+    uiVerifyHook: true
   },
   gitSafety: {
     enabled: true,

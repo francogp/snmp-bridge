@@ -56,7 +56,8 @@ describe('UI Opciones -> Usuarios tab & WCAG 2.2 tablist', () => {
     expect(usersTab.getAttribute('aria-controls')).toBe('sb-settings-users-panel');
     expect(telegramTab.getAttribute('aria-controls')).toBe('sb-settings-telegram-panel');
 
-    // Keyboard nav: ArrowRight moves general -> users -> calls onUsersOpen
+    // Keyboard nav: ArrowRight moves general -> locations -> users -> calls onUsersOpen
+    tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     expect(usersTab.getAttribute('aria-selected')).toBe('true');
     expect(onUsersOpen).toHaveBeenCalledTimes(1);

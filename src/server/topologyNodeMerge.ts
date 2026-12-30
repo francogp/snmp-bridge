@@ -3,6 +3,7 @@
  */
 import { buildIpMacPairs } from '../shared/deviceIdentity.ts';
 import { isDeviceKind } from '../shared/deviceKinds.ts';
+import type { LocationMeta } from '../shared/locations.ts';
 import { mergeLinkedMacs, normalizeMac } from '../shared/mac.ts';
 import type { IpMacPair, TopologyNode } from '../shared/types.ts';
 import { detectVmNicVendor } from '../shared/vmVendor.ts';
@@ -42,13 +43,19 @@ function collectSeedPairs(node: TopologyNode): IpMacPair[] {
 function enrichNodeForPush(
   node: TopologyNode,
   nodeOverrides: ReadonlyMap<string, DbNodeOverride> | undefined,
+  locationMetaMap: ReadonlyMap<number, LocationMeta> | undefined,
   oui: OuiResolver
 ): TopologyNode {
   const ov = nodeOverrides?.get(node.id);
+  const locMeta =
+    ov?.location_id !== null && ov?.location_id !== undefined
+      ? locationMetaMap?.get(ov.location_id)
+      : undefined;
   const customName = ov?.display_name?.trim() || undefined;
   const saved = ov?.saved === true;
   const alertMode = ov?.alert_mode ?? 'normal';
   const wolEnabled = ov?.wol_enabled === true;
+  const ignoreLabelDrift = ov?.ignore_label_drift === true;
   const isRouter = node.type === 'router';
   const detectIntruders = isRouter ? ov?.detect_intruders === true : false;
   const iconKind = ov?.icon_kind && isDeviceKind(ov.icon_kind) ? ov.icon_kind : undefined;
@@ -70,6 +77,15 @@ function enrichNodeForPush(
     saved,
     alert_mode: alertMode,
     ...(wolEnabled ? { wol_enabled: true } : {}),
+    ...(ignoreLabelDrift ? { ignore_label_drift: true } : {}),
+    ...(locMeta
+      ? {
+          location_id: locMeta.id,
+          location_name: locMeta.name,
+          location_parent_name: locMeta.parent_name,
+          location_path: locMeta.path
+        }
+      : {}),
     ...(isRouter ? { detect_intruders: detectIntruders } : {}),
     ...(iconKind ? { icon_kind: iconKind } : {}),
     ...(addVendor ? { vendor: resolvedVendor } : {}),
@@ -91,31 +107,67 @@ function pickFallback<T>(
 type FallbackMetricFields = Pick<
   TopologyNode,
   | 'serial_number'
+  | 'sys_descr'
+  | 'real_name'
   | 'cpu_pct'
   | 'mem_used_pct'
   | 'temp_c'
+  | 'hdd_temp_c'
   | 'fan_rpm'
+  | 'uptime_sec'
   | 'storage_used_pct'
   | 'storage'
 >;
 
+function pickRealName(winner: TopologyNode, loser: TopologyNode): string | undefined {
+  const winnerReal = winner.real_name?.trim() || '';
+  const winnerCustom = winner.custom_name?.trim() || '';
+  const loserReal = loser.real_name?.trim() || '';
+  const loserCustom = loser.custom_name?.trim() || '';
+  if (winnerReal.length > 0 && winnerReal !== winnerCustom) return winner.real_name ?? undefined;
+  if (loserReal.length > 0 && loserReal !== loserCustom) return loser.real_name ?? undefined;
+  return winner.real_name ?? undefined;
+}
+
 function mergeFallbackMetrics(winner: TopologyNode, loser: TopologyNode): FallbackMetricFields {
   const serial = pickFallback(winner.serial_number, loser.serial_number);
+  const sysDescr = pickFallback(winner.sys_descr, loser.sys_descr);
+  const realName = pickRealName(winner, loser);
   const cpu = pickFallback(winner.cpu_pct, loser.cpu_pct);
   const mem = pickFallback(winner.mem_used_pct, loser.mem_used_pct);
   const temp = pickFallback(winner.temp_c, loser.temp_c);
+  const hddTemp = pickFallback(winner.hdd_temp_c, loser.hdd_temp_c);
   const fan = pickFallback(winner.fan_rpm, loser.fan_rpm);
+  const uptime = pickFallback(winner.uptime_sec, loser.uptime_sec);
   const storagePct = pickFallback(winner.storage_used_pct, loser.storage_used_pct);
   const storage = pickFallback(winner.storage, loser.storage);
   return {
     ...(serial !== undefined ? { serial_number: serial } : {}),
+    ...(sysDescr !== undefined ? { sys_descr: sysDescr } : {}),
+    ...(realName !== undefined ? { real_name: realName } : {}),
     ...(cpu !== undefined ? { cpu_pct: cpu } : {}),
     ...(mem !== undefined ? { mem_used_pct: mem } : {}),
     ...(temp !== undefined ? { temp_c: temp } : {}),
+    ...(hddTemp !== undefined ? { hdd_temp_c: hddTemp } : {}),
     ...(fan !== undefined ? { fan_rpm: fan } : {}),
+    ...(uptime !== undefined ? { uptime_sec: uptime } : {}),
     ...(storagePct !== undefined ? { storage_used_pct: storagePct } : {}),
     ...(storage !== undefined ? { storage } : {})
   };
+}
+
+function mergeHostSource(winner: TopologyNode, loser: TopologyNode): string | undefined {
+  const ls = loser.source;
+  if (!ls || winner.type !== 'host') return undefined;
+  const statsSuffix = ls.includes('snmpv3')
+    ? 'snmpv3'
+    : ls.includes('win_exporter')
+      ? 'win_exporter'
+      : null;
+  if (!statsSuffix) return undefined;
+  const ws = winner.source;
+  if (ws?.includes(statsSuffix)) return undefined;
+  return ws ? `${ws}+${statsSuffix}` : statsSuffix;
 }
 
 function mergeAllIps(winner: TopologyNode, loser: TopologyNode): readonly string[] | undefined {
@@ -147,7 +199,9 @@ function mergeNodes(
     winner.linked_macs,
     extraMacs.size > 0 ? extraMacs : undefined
   );
-  const pairs = buildIpMacPairs(winner.ip, winner.mac, [
+  const mergedIp = winner.ip ?? loser.ip;
+  const mergedSource = mergeHostSource(winner, loser);
+  const pairs = buildIpMacPairs(mergedIp ?? null, winner.mac, [
     ...collectSeedPairs(winner),
     ...collectSeedPairs(loser)
   ]);
@@ -155,6 +209,8 @@ function mergeNodes(
 
   const merged: TopologyNode = {
     ...winner,
+    ...(typeof mergedIp === 'string' && mergedIp !== winner.ip ? { ip: mergedIp } : {}),
+    ...(mergedSource ? { source: mergedSource } : {}),
     ...(allIps ? { all_ips: allIps } : {}),
     ...(pairs ? { ip_mac_pairs: pairs } : {}),
     ...(mergedLinked ? { linked_macs: mergedLinked } : {}),
@@ -167,11 +223,12 @@ export function createNodePusher(
   seen: Set<string>,
   nodes: TopologyNode[],
   nodeOverrides: ReadonlyMap<string, DbNodeOverride> | undefined,
-  oui: OuiResolver
+  oui: OuiResolver,
+  locationMetaMap?: ReadonlyMap<number, LocationMeta>
 ): (node: TopologyNode) => boolean {
   const indexById = new Map<string, number>();
   return (node: TopologyNode): boolean => {
-    const enriched = enrichNodeForPush(node, nodeOverrides, oui);
+    const enriched = enrichNodeForPush(node, nodeOverrides, locationMetaMap, oui);
     if (seen.has(node.id)) {
       const idx = indexById.get(node.id);
       if (idx !== undefined && nodes[idx]) {

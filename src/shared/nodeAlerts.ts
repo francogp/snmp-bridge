@@ -363,6 +363,7 @@ export function getNodeAlerts(
   pushPrinterAlerts(node, th, alerts);
   pushWifiAlerts(node, th, alerts);
   pushLinkQualityAlerts(node, alerts);
+  pushLabelDriftAlert(node, isCritical, alerts);
   return alerts;
 }
 
@@ -614,6 +615,18 @@ function pushPortQualityAlert(
   }
   seenIdx.set(signalKey, alerts.length);
   alerts.push(nextAlert);
+}
+
+function pushLabelDriftAlert(node: TopologyNode, isCritical: boolean, alerts: NodeAlert[]): void {
+  const drift = node.label_drift;
+  if (!drift || node.ignore_label_drift) return;
+  alerts.push({
+    icon: 'labelDrift',
+    level: isCritical ? 'crit' : 'warn',
+    label: `Etiqueta desincronizada (${drift.parent_tag} ≠ ${drift.real_name})`,
+    category: 'label_drift',
+    signalKey: 'label_drift'
+  });
 }
 
 function pushLinkQualityAlerts(node: TopologyNode, alerts: NodeAlert[]): void {

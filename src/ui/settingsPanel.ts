@@ -4,6 +4,7 @@
  */
 import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, type DeviceKind } from '../shared/deviceKinds.ts';
 import type { ErrorLogListPayload } from '../shared/errorLog.ts';
+import type { LocationRecord } from '../shared/locations.ts';
 import type {
   BulkTelegramBody,
   TelegramMePayload,
@@ -52,6 +53,7 @@ import {
   type LoadingState,
   syncLoadingShell
 } from './loadingState.ts';
+import { createLocationsSettingsTab } from './locationsSettingsTab.ts';
 import { hEl } from './svgDom.ts';
 import type { TelegramLogsQuery } from './telegramLogsApi.ts';
 import { createTelegramLogsSettingsTab } from './telegramLogsSettingsTab.ts';
@@ -63,6 +65,7 @@ import { createUsersSettingsTab } from './usersSettingsTab.ts';
 
 export type SettingsSubTab =
   | 'general'
+  | 'locations'
   | 'users'
   | 'telegram'
   | 'errors'
@@ -83,7 +86,14 @@ interface SettingsTabDescriptor {
 
 export interface SettingsPanelOptions {
   readonly onSave: (patch: SettingsUpdatePatch) => Promise<SettingsApiPayload | null>;
+  readonly onDownloadBackup?: () => Promise<void>;
   readonly onNotify?: (opts: ToastOptions) => void;
+  readonly locationsFetchFn?: typeof fetch;
+  readonly locationsBaseUrl?: string;
+  readonly getLocations?: () => readonly LocationRecord[];
+  readonly getNodes?: () => readonly TopologyNode[];
+  readonly onLocationsChanged?: (locations: LocationRecord[]) => void;
+  readonly onLocationsReordered?: (locations: LocationRecord[]) => void;
   readonly onErrorsOpen?: (query: ErrorLogsQuery) => void;
   readonly onErrorsRefresh?: (query: ErrorLogsQuery) => void;
   readonly onErrorsClear?: () => Promise<boolean>;
@@ -144,6 +154,7 @@ export interface SettingsPanelHandle {
   readonly setTelegramLogsLoading: (state: LoadingState) => void;
   readonly setTelegramLogsError: (message: string) => void;
   readonly resetTelegramLogsState: () => void;
+  readonly refreshLocations: (locations?: readonly LocationRecord[]) => void;
   readonly destroy: () => void;
 }
 
@@ -557,6 +568,32 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   btnsWrap.append(discardBtn, saveBtn);
   actionsBar.append(dirtyLabel, btnsWrap);
 
+  // Section 4: Manual database backup download
+  const secBackup = hEl('section', 'sb-settings-card sb-settings-backup-card');
+  const backupHeader = hEl('div', 'sb-settings-backup-row');
+  const backupMeta = hEl('div', 'sb-settings-backup-meta');
+  const backupIconWrap = hEl('span', 'sb-settings-backup-icon');
+  backupIconWrap.setAttribute('aria-hidden', 'true');
+  backupIconWrap.appendChild(createFaIconSvg(FA_DEVICE_ICONS.nas, { size: TITLE_ICON_SIZE }));
+  const backupTitleWrap = hEl('div', 'sb-settings-kind-title-wrap');
+  backupTitleWrap.append(
+    hEl('h3', 'sb-settings-card-title', 'Respaldo de base de datos'),
+    hEl(
+      'p',
+      'sb-settings-card-desc',
+      'Generá una copia consistente en caliente de la base de datos SQLite y descargala en formato .db.'
+    )
+  );
+  backupMeta.append(backupIconWrap, backupTitleWrap);
+  const backupBtn = hEl('button', 'sb-btn sb-btn-primary sb-settings-backup-btn');
+  backupBtn.id = 'sb-settings-db-backup-btn';
+  backupBtn.type = 'button';
+  const backupBtnLabel = hEl('span', '', 'Descargar respaldo (.db)');
+  backupBtn.append(createFaIconSvg(FA_UI_ICONS.download, { size: ICON_SIZE }), backupBtnLabel);
+  backupHeader.append(backupMeta, backupBtn);
+  secBackup.appendChild(backupHeader);
+  let backupDownloading = false;
+
   const subtabsBar = hEl('div', 'sb-settings-subtabs');
   subtabsBar.setAttribute('role', 'tablist');
   subtabsBar.setAttribute('aria-label', 'Secciones de configuración');
@@ -588,6 +625,12 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   errorsTabBtn.setAttribute('role', 'tab');
   errorsTabBtn.setAttribute('aria-controls', 'sb-settings-errors-panel');
   errorsTabBtn.setAttribute('aria-selected', 'false');
+  const locationsTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'Ubicaciones');
+  locationsTabBtn.type = 'button';
+  locationsTabBtn.id = 'sb-settings-subtab-locations';
+  locationsTabBtn.setAttribute('role', 'tab');
+  locationsTabBtn.setAttribute('aria-controls', 'sb-settings-locations-panel');
+  locationsTabBtn.setAttribute('aria-selected', 'false');
   const movesTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'Cambios');
   movesTabBtn.type = 'button';
   movesTabBtn.id = 'sb-settings-subtab-moves';
@@ -602,6 +645,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   telegramLogsTabBtn.setAttribute('aria-selected', 'false');
   subtabsBar.append(
     generalTabBtn,
+    locationsTabBtn,
     usersTabBtn,
     telegramTabBtn,
     errorsTabBtn,
@@ -623,7 +667,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     createSkeletonFormRow(2)
   );
   const generalBody = hEl('div', 'sb-settings-general-body');
-  generalBody.append(secGlobal, secKind, secRuntime, actionsBar);
+  generalBody.append(secGlobal, secKind, secRuntime, actionsBar, secBackup);
   generalWrap.append(
     generalLoadingRegion.announcer,
     generalLoadingRegion.syncSlot,
@@ -631,7 +675,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     generalBody
   );
 
+  let generalLoadingState: LoadingState = 'idle';
   const applyGeneralLoading = (state: LoadingState): void => {
+    generalLoadingState = state;
     const isInitial = syncLoadingShell(
       generalLoadingRegion,
       generalWrap,
@@ -645,7 +691,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     if (state === 'refreshing') {
       saveBtn.disabled = true;
       discardBtn.disabled = true;
+      backupBtn.disabled = true;
     } else if (state === 'idle') {
+      backupBtn.disabled = backupDownloading || !options.onDownloadBackup;
       syncActionBar();
     }
   };
@@ -748,6 +796,29 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     return telegramLogsTab;
   };
 
+  const locationsWrap = hEl('div', 'sb-settings-locations-wrap');
+  locationsWrap.id = 'sb-settings-locations-panel';
+  locationsWrap.setAttribute('role', 'tabpanel');
+  locationsWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-locations');
+  locationsWrap.hidden = true;
+  let locationsTab: ReturnType<typeof createLocationsSettingsTab> | null = null;
+  const ensureLocationsTab = (): ReturnType<typeof createLocationsSettingsTab> => {
+    if (!locationsTab) {
+      locationsTab = createLocationsSettingsTab({
+        fetchFn: options.locationsFetchFn,
+        baseUrl: options.locationsBaseUrl,
+        getLocations: options.getLocations,
+        getNodes: options.getNodes,
+        onLocationsChanged: options.onLocationsChanged,
+        onLocationsReordered: options.onLocationsReordered,
+        onNotify: (message, kind) =>
+          options.onNotify?.({ tone: kind === 'err' ? 'error' : 'ok', title: message })
+      });
+      locationsWrap.appendChild(locationsTab.element);
+    }
+    return locationsTab;
+  };
+
   let isAdminRole = true;
   let isAuthenticated = true;
   let activeSubTab: SettingsSubTab = 'general';
@@ -761,6 +832,19 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       setLoading: applyGeneralLoading,
       reset: () => applyGeneralLoading('idle'),
       destroy: () => generalLoadingRegion.destroy()
+    },
+    {
+      key: 'locations',
+      tabBtn: locationsTabBtn,
+      panelEl: locationsWrap,
+      isVisible: () => isAuthenticated && isAdminRole,
+      ensureMounted: () => {
+        ensureLocationsTab();
+      },
+      onOpen: () => {
+        void ensureLocationsTab().load();
+      },
+      destroy: () => locationsTab?.destroy()
     },
     {
       key: 'users',
@@ -833,6 +917,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     for (const desc of tabDescriptors) {
       desc.tabBtn.hidden = !desc.isVisible();
     }
+    secBackup.hidden = !(isAuthenticated && isAdminRole);
   };
   const resolveAllowedSubTab = (tab: SettingsSubTab): SettingsSubTab => {
     const requested = tabDescriptors.find((d) => d.key === tab);
@@ -1419,6 +1504,23 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   saveBtn.addEventListener('click', onSaveClick);
   cleanups.push(() => saveBtn.removeEventListener('click', onSaveClick));
 
+  const onBackupClick = (): void => {
+    if (!options.onDownloadBackup || backupDownloading || generalLoadingState === 'refreshing') {
+      return;
+    }
+    backupDownloading = true;
+    backupBtn.disabled = true;
+    backupBtnLabel.textContent = 'Generando respaldo…';
+    void options.onDownloadBackup().finally(() => {
+      backupDownloading = false;
+      backupBtn.disabled = !options.onDownloadBackup || generalLoadingState === 'refreshing';
+      backupBtnLabel.textContent = 'Descargar respaldo (.db)';
+    });
+  };
+  backupBtn.disabled = !options.onDownloadBackup;
+  backupBtn.addEventListener('click', onBackupClick);
+  cleanups.push(() => backupBtn.removeEventListener('click', onBackupClick));
+
   return {
     element: root,
     update: (payload, force = false) => {
@@ -1505,6 +1607,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     },
     resetTelegramLogsState: () => {
       telegramLogsTab?.reset();
+    },
+    refreshLocations: (locs) => {
+      locationsTab?.refresh(locs);
     },
     destroy: () => {
       for (const fn of cleanups) fn();

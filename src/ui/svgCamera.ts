@@ -80,6 +80,63 @@ function zoomAtClientPoint(
   };
 }
 
+const ANCHOR_SHIFT_EPSILON = 0.01;
+
+export interface StabilizedViewBoxResult {
+  readonly vb: ViewBox;
+  readonly anchorId: string;
+  readonly shifted: boolean;
+}
+
+function pickCameraAnchorNodeId(
+  vb: ViewBox,
+  prevPositions: ReadonlyMap<string, Point>,
+  nextPositions: ReadonlyMap<string, Point>,
+  priorityIds: readonly (string | null | undefined)[]
+): string | null {
+  for (const id of priorityIds) {
+    if (id && prevPositions.has(id) && nextPositions.has(id)) {
+      return id;
+    }
+  }
+  const cx = vb.x + vb.w / DOUBLE;
+  const cy = vb.y + vb.h / DOUBLE;
+  let bestId: string | null = null;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (const [id, prevPos] of prevPositions) {
+    if (!nextPositions.has(id)) continue;
+    const dx = prevPos.x - cx;
+    const dy = prevPos.y - cy;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < bestDistSq || (distSq === bestDistSq && bestId !== null && id < bestId)) {
+      bestDistSq = distSq;
+      bestId = id;
+    }
+  }
+  return bestId;
+}
+
+export function stabilizeViewBoxByAnchor(
+  vb: ViewBox,
+  prevPositions: ReadonlyMap<string, Point>,
+  nextPositions: ReadonlyMap<string, Point>,
+  priorityIds: readonly (string | null | undefined)[]
+): StabilizedViewBoxResult | null {
+  const anchorId = pickCameraAnchorNodeId(vb, prevPositions, nextPositions, priorityIds);
+  if (anchorId === null) return null;
+  const prevPos = prevPositions.get(anchorId);
+  const nextPos = nextPositions.get(anchorId);
+  if (!prevPos || !nextPos) return null;
+  const dx = nextPos.x - prevPos.x;
+  const dy = nextPos.y - prevPos.y;
+  const shifted = Math.abs(dx) > ANCHOR_SHIFT_EPSILON || Math.abs(dy) > ANCHOR_SHIFT_EPSILON;
+  return {
+    vb: shifted ? { x: vb.x + dx, y: vb.y + dy, w: vb.w, h: vb.h } : vb,
+    anchorId,
+    shifted
+  };
+}
+
 export function attachSvgCamera(opts: SvgCameraOptions): SvgCameraHandle {
   const { svg, getVb, setVb, onUserMove, onFitAll, onClickBackground } = opts;
   const activePointers = new Map<number, Point>();

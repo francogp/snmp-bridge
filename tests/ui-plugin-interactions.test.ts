@@ -476,6 +476,12 @@ describe('ui/plugin interactions', () => {
         );
       }
       if (url.includes('/topology/settings')) return new Response('{}', { status: 404 });
+      if (url.includes('/topology/locations')) {
+        return new Response(JSON.stringify({ locations: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
       if (url.includes('/topology/node-identity')) {
         return new Response(JSON.stringify({ topology: mergedPayload, etag: '"merged-v2"' }), {
           status: 200,
@@ -618,6 +624,85 @@ describe('ui/plugin interactions', () => {
 
     expect(histCalls).toBeGreaterThanOrEqual(2);
     expect(swSelect?.options[0]).toBe(firstOpt);
+
+    handle.destroy();
+    container.remove();
+  });
+
+  it('stabilizes camera viewBox by anchor on refresh without resetting zoom and resets on fitAll', async () => {
+    const parseVb = (svg: SVGSVGElement | null): number[] =>
+      (svg?.getAttribute('viewBox') ?? '')
+        .trim()
+        .split(/\s+/)
+        .map((n) => Number.parseFloat(n));
+
+    let payload: TopologyPayload = {
+      nodes: [
+        { id: 'r1', name: 'Core', type: 'router', status: 'up', ip: '192.168.88.1' },
+        { id: 'sw1', name: 'SW1', type: 'switch', status: 'up', ip: '192.168.88.2' }
+      ],
+      links: [{ source: 'r1', target: 'sw1', status: 'up', label: 'ether2' }]
+    };
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/topology/auth/session')) return adminSessionResponse();
+      if (url.includes('/topology/history')) return new Response('{"router":[]}', { status: 200 });
+      if (url.includes('/topology/settings')) return new Response('{}', { status: 404 });
+      if (url.includes('/topology/locations')) {
+        return new Response(JSON.stringify({ locations: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const handle = mountTopologyWidget(container, {
+      siteName: 'AnchorSite',
+      refreshIntervalMs: 60_000,
+      theme: 'dark',
+      embed: true,
+      fetcher: mockFetch
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    await handle.refresh();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const svg = container.querySelector<SVGSVGElement>('svg.sb-svg');
+    const initialVb = parseVb(svg);
+    expect(initialVb).toHaveLength(4);
+
+    // Add a wide branch on refresh -> zoom (w, h) MUST stay preserved when !userMoved
+    payload = {
+      nodes: [
+        ...payload.nodes,
+        { id: 'sw2', name: 'SW2', type: 'switch', status: 'up', ip: '192.168.88.3' },
+        { id: 'sw3', name: 'SW3', type: 'switch', status: 'up', ip: '192.168.88.4' }
+      ],
+      links: [
+        ...payload.links,
+        { source: 'r1', target: 'sw2', status: 'up', label: 'ether3' },
+        { source: 'r1', target: 'sw3', status: 'up', label: 'ether4' }
+      ]
+    };
+    await handle.refresh();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const afterRefreshVb = parseVb(svg);
+    expect(afterRefreshVb[2]).toBeCloseTo(initialVb[2] ?? 0, 2);
+    expect(afterRefreshVb[3]).toBeCloseTo(initialVb[3] ?? 0, 2);
+
+    // Explicit fitAll resets viewBox to fit all nodes (wider than initialVb)
+    container.querySelector<HTMLButtonElement>('#sb-btn-fit')?.click();
+    const fittedVb = parseVb(svg);
+    expect(fittedVb[2] ?? 0).toBeGreaterThan(initialVb[2] ?? 0);
 
     handle.destroy();
     container.remove();

@@ -551,7 +551,9 @@ describe('server/main all endpoints', () => {
             saved: true,
             alert_mode: 'critical',
             detect_intruders: false,
-            wol_enabled: false
+            wol_enabled: false,
+            ignore_label_drift: false,
+            location_id: null
           }
         ]
       ]),
@@ -1060,7 +1062,9 @@ describe('server/topologyBuilder regressions', () => {
             saved: true,
             alert_mode: 'critical' as const,
             detect_intruders: false,
-            wol_enabled: false
+            wol_enabled: false,
+            ignore_label_drift: false,
+            location_id: null
           }
         ]
       ])
@@ -1117,7 +1121,9 @@ describe('server/topologyBuilder regressions', () => {
             saved: false,
             alert_mode: 'normal' as const,
             detect_intruders: false,
-            wol_enabled: false
+            wol_enabled: false,
+            ignore_label_drift: false,
+            location_id: null
           }
         ]
       ])

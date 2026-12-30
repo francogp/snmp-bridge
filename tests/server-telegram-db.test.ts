@@ -88,8 +88,8 @@ describe('Phase 2: config.resolveTelegramSettings & SQLite v8 telegramDb', () =>
 
     const reopened = new MetricsDB(dbPath, 7);
     reopened.open();
-    expect(SCHEMA_VERSION).toBe(16);
-    expect(reopened.getMeta('schema_version')).toBe('16');
+    expect(SCHEMA_VERSION).toBe(19);
+    expect(reopened.getMeta('schema_version')).toBe('19');
     const migrated = JSON.parse(reopened.getMeta('ui_thresholds_v1') ?? '{}') as {
       global: Record<string, unknown>;
       by_kind: Record<string, Record<string, unknown>>;

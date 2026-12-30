@@ -15,7 +15,9 @@ import {
   type DhcpConflictEntry,
   type IpMacObservation
 } from '../shared/ipConflicts.ts';
+import { isLabelDriftEligibleType } from '../shared/labelDrift.ts';
 import { evaluatePortQuality, isWirelessInterfaceName } from '../shared/linkQuality.ts';
+import { buildLocationMetaMap, type LocationRecord } from '../shared/locations.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
 import {
@@ -276,6 +278,7 @@ export class BridgeState {
   private hostSnmpMisses = new Map<string, number>();
   private topoEmptyStreak = new Map<string, number>();
   public nodeOverrides = new Map<string, DbNodeOverride>();
+  public locations: LocationRecord[] = [];
   public portAnchors = new Map<string, DbPortAnchor>();
   private readonly wolCooldownByMac = new Map<string, number>();
   private wolGlobalTimestamps: number[] = [];
@@ -1835,11 +1838,7 @@ export class BridgeState {
     if (!saved && alertMode === 'ignored') {
       throw new NodeMutationError(HTTP_BAD_REQUEST, 'Cannot ignore alerts on an unsaved node');
     }
-    const { nowTs, liveNode, existingOv } = this.resolveNodeMutationContext(nodeId);
-    const offlineRow = this.offlineNodes.get(nodeId);
-    if (!liveNode && !existingOv && !offlineRow) {
-      throw new NodeMutationError(HTTP_NOT_FOUND, `Node '${nodeId}' not found`);
-    }
+    const { nowTs, liveNode, existingOv, offlineRow } = this.requireExistingNodeMutation(nodeId);
     const nodeType = liveNode?.type ?? offlineRow?.node_type;
     if (nodeType === 'hub') {
       throw new NodeMutationError(
@@ -1898,6 +1897,101 @@ export class BridgeState {
     this.nodeOverrides.set(nextOv.node_id, nextOv);
     this.rebuildTopology();
     return { topology: this.topologyPayload, etag: this.topologyEtag };
+  }
+
+  private requireExistingNodeMutation(nodeId: string): {
+    readonly nowTs: number;
+    readonly liveNode: TopologyNode | undefined;
+    readonly existingOv: DbNodeOverride | undefined;
+    readonly offlineRow: DbOfflineNode | undefined;
+  } {
+    const { nowTs, liveNode, existingOv } = this.resolveNodeMutationContext(nodeId);
+    const offlineRow = this.offlineNodes.get(nodeId);
+    if (!liveNode && !existingOv && !offlineRow) {
+      throw new NodeMutationError(HTTP_NOT_FOUND, `Node '${nodeId}' not found`);
+    }
+    return { nowTs, liveNode, existingOv, offlineRow };
+  }
+
+  public setNodeIgnoreLabelDrift(
+    nodeId: string,
+    ignoreLabelDrift: boolean
+  ): { topology: TopologyPayload; etag: string } {
+    const { nowTs, liveNode } = this.requireExistingNodeMutation(nodeId);
+    if (liveNode && !isLabelDriftEligibleType(liveNode.type)) {
+      throw new NodeMutationError(
+        HTTP_BAD_REQUEST,
+        'Label drift ignore is not supported for this node type'
+      );
+    }
+    const nextOv = this.db.setNodeIgnoreLabelDrift(nodeId, ignoreLabelDrift, nowTs);
+    this.nodeOverrides.set(nextOv.node_id, nextOv);
+    this.rebuildTopology();
+    return { topology: this.topologyPayload, etag: this.topologyEtag };
+  }
+
+  public listLocations(): readonly LocationRecord[] {
+    return this.locations;
+  }
+
+  public reorderLocations(
+    parentId: number | null,
+    orderedIds: readonly number[]
+  ): LocationRecord[] {
+    this.locations = this.db.reorderLocationSiblings(parentId, orderedIds);
+    return this.locations;
+  }
+
+  public createLocation(
+    name: string,
+    parentId: number | null
+  ): { location: LocationRecord; locations: LocationRecord[] } {
+    const location = this.db.createLocation(name, parentId);
+    this.locations = this.db.listLocations();
+    this.rebuildTopology();
+    return { location, locations: this.locations };
+  }
+
+  public updateLocation(
+    id: number,
+    patch: { readonly name?: string; readonly parent_id?: number | null }
+  ): { location: LocationRecord; locations: LocationRecord[] } {
+    const location = this.db.updateLocation(id, patch);
+    this.locations = this.db.listLocations();
+    this.rebuildTopology();
+    return { location, locations: this.locations };
+  }
+
+  public deleteLocation(id: number): {
+    locations: LocationRecord[];
+    reparented_children: number;
+    cleared_nodes: number;
+  } {
+    const result = this.db.deleteLocation(id);
+    this.locations = this.db.listLocations();
+    if (result.cleared_nodes > 0) {
+      this.nodeOverrides = this.db.getNodeOverrides();
+    }
+    this.rebuildTopology();
+    return { locations: this.locations, ...result };
+  }
+
+  public setNodeLocation(
+    nodeId: string,
+    locationId: number | null
+  ): { id: string; location_id: number | null; topology: TopologyPayload; etag: string } {
+    const { nowTs } = this.requireExistingNodeMutation(nodeId);
+    const nextOv = this.db.setNodeLocation(nodeId, locationId, nowTs);
+    if (nextOv) {
+      this.nodeOverrides.set(nextOv.node_id, nextOv);
+    }
+    this.rebuildTopology();
+    return {
+      id: nodeId,
+      location_id: locationId,
+      topology: this.topologyPayload,
+      etag: this.topologyEtag
+    };
   }
 
   public setNodeWolEnabled(
@@ -2199,6 +2293,7 @@ export class BridgeState {
 
   public reloadPersistedState(): void {
     this.nodeOverrides = this.db.getNodeOverrides();
+    this.locations = this.db.listLocations();
     this.reloadNodeIdentities();
     this.offlineNodes = this.db.getOfflineNodes();
     const staleLinkedIds: string[] = [];
@@ -2359,6 +2454,7 @@ export class BridgeState {
       printerData: this.printerData,
       printerCollectorStatus: this.buildPrinterCollectorStatus(),
       nodeOverrides: this.nodeOverrides,
+      locationMetaMap: buildLocationMetaMap(this.locations),
       nodeIdentities: this.nodeIdentities,
       portAnchors: this.portAnchors,
       lastKnownNodes: this.lastKnownNodes,

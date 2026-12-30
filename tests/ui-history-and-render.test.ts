@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 
 import type { TopologyNode } from '../src/shared/types.ts';
 import { renderDetailPanel } from '../src/ui/detailPanel.ts';
@@ -279,5 +279,62 @@ describe('ui/renderer & detailTables', () => {
       }
     );
     expect(svg.querySelectorAll('path[fill="none"]')).toHaveLength(2);
+  });
+
+  it('defers renderHistoryCharts and renderNodeHistoryCharts when text is selected inside host', () => {
+    const historyData = {
+      hours: 24,
+      devices: {
+        '192.168.0.253': [
+          { ts: 1000, cpu_pct_avg: 10, mem_used_pct_avg: 20 },
+          { ts: 2000, cpu_pct_avg: 15, mem_used_pct_avg: 25 }
+        ]
+      }
+    };
+    const container = document.createElement('div');
+    renderHistoryCharts(container, historyData);
+    const firstCard = container.firstChild;
+    expect(firstCard).not.toBeNull();
+
+    const selSpy = vi.spyOn(globalThis, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: firstCard,
+      focusNode: firstCard,
+      getRangeAt: () => ({ commonAncestorContainer: container })
+    } as unknown as Selection);
+
+    renderHistoryCharts(container, { router: [] });
+    expect(container.firstChild).toBe(firstCard);
+
+    const node: TopologyNode = {
+      id: 'dev:E4:5F:01:3E:99:28',
+      name: 'Honeypot',
+      type: 'host',
+      ip: '192.168.0.253'
+    };
+    const detailPanel = document.createElement('aside');
+    const slot = document.createElement('div');
+    slot.className = 'sb-dp-charts-slot';
+    detailPanel.appendChild(slot);
+    selSpy.mockRestore();
+
+    expect(renderNodeHistoryCharts(detailPanel, node, historyData)).toBe(true);
+    const chartSection = slot.querySelector('.sb-detail-charts');
+    expect(chartSection).not.toBeNull();
+
+    const slotSpy = vi.spyOn(globalThis, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: chartSection,
+      focusNode: chartSection,
+      getRangeAt: () => ({ commonAncestorContainer: slot })
+    } as unknown as Selection);
+    expect(renderNodeHistoryCharts(detailPanel, node, { router: [] })).toBe(false);
+    expect(slot.querySelector('.sb-detail-charts')).toBe(chartSection);
+
+    slotSpy.mockRestore();
+    expect(renderNodeHistoryCharts(detailPanel, node, { router: [] })).toBe(true);
+    expect(slot.querySelector('.sb-detail-charts')).toBeNull();
   });
 });

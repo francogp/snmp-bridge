@@ -19,7 +19,8 @@ const TELEGRAM_ALERT_EMOJI = {
   wifi: '📶',
   printer_supply: '🖨️',
   printer_fault: '⚠️',
-  link_quality: '🔌'
+  link_quality: '🔌',
+  label_drift: '🏷️'
 } as const satisfies Record<TelegramNodeAlertKey, string>;
 
 const TELEGRAM_GLOBAL_EVENT_EMOJI = {

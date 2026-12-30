@@ -4,6 +4,7 @@
  */
 import { type AlertIconKey, resolveDeviceKind } from './deviceKindResolver.ts';
 import type { DeviceKind } from './deviceKinds.ts';
+import { isLabelDriftEligibleType } from './labelDrift.ts';
 import { METRIC_APPLICABILITY_BY_KIND } from './thresholds.ts';
 import type { TopologyNode } from './types.ts';
 
@@ -26,7 +27,8 @@ export interface AlertCategoryDescriptor {
     | 'wifi'
     | 'printer_supply'
     | 'printer_fault'
-    | 'link_quality';
+    | 'link_quality'
+    | 'label_drift';
   readonly icon: AlertIconKey;
   readonly label: string;
   readonly telegramLabel: string;
@@ -189,11 +191,21 @@ export const ALERT_CATEGORY_REGISTRY = [
     id: 'link_quality',
     icon: 'linkQuality',
     label: 'Calidad de enlace',
-    telegramLabel: 'Calidad de enlace física',
+    telegramLabel: 'Calidad de enlace',
     telegramScope: 'node',
     telegramMinLevel: 'crit',
     defaultMode: 'alert_and_recovery',
     appliesToNode: (_node, kind) => kind === 'router' || kind === 'switch'
+  },
+  {
+    id: 'label_drift',
+    icon: 'labelDrift',
+    label: 'Desincronizado',
+    telegramLabel: 'Etiqueta puerto',
+    telegramScope: 'node',
+    telegramMinLevel: 'warn',
+    defaultMode: 'off',
+    appliesToNode: (node) => isLabelDriftEligibleType(node.type)
   }
 ] as const satisfies readonly AlertCategoryDescriptor[];
 

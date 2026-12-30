@@ -11,6 +11,11 @@ import type { AuthRole } from '../shared/auth.ts';
 import { canonicalEndpointId } from '../shared/deviceIdentity.ts';
 import { type DeviceKind, isDeviceKind } from '../shared/deviceKinds.ts';
 import { numOrNull } from '../shared/format.ts';
+import {
+  LOCATION_NAME_MAX_LEN,
+  type LocationRecord,
+  wouldCreateLocationCycle
+} from '../shared/locations.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import { asText, hasControlChar } from '../shared/normalize.ts';
 import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
@@ -76,7 +81,65 @@ const SCHEMA_V12 = 12;
 const SCHEMA_V13 = 13;
 const SCHEMA_V14 = 14;
 const SCHEMA_V15 = 15;
-export const SCHEMA_VERSION = 16;
+const SCHEMA_V16 = 16;
+const SCHEMA_V17 = 17;
+const SCHEMA_V18 = 18;
+export const SCHEMA_VERSION = 19;
+
+export type LocationMutationErrorCode = 'conflict' | 'not_found' | 'invalid';
+
+export class LocationMutationError extends Error {
+  public readonly code: LocationMutationErrorCode;
+
+  public constructor(code: LocationMutationErrorCode, message: string) {
+    super(message);
+    this.name = 'LocationMutationError';
+    this.code = code;
+  }
+}
+
+export interface DeleteLocationResult {
+  readonly reparented_children: number;
+  readonly cleared_nodes: number;
+}
+
+const LOCATIONS_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS locations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  parent_id INTEGER,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_locations_parent ON locations(parent_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_sibling_name
+  ON locations(COALESCE(parent_id, 0), LOWER(name));
+`;
+
+function normalizeLocationName(raw: string): string {
+  if (hasControlChar(raw)) {
+    throw new LocationMutationError(
+      'invalid',
+      'Invalid location name: control characters are not allowed'
+    );
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new LocationMutationError('invalid', 'Location name must not be empty');
+  }
+  if (trimmed.length > LOCATION_NAME_MAX_LEN) {
+    throw new LocationMutationError(
+      'invalid',
+      `Location name exceeds maximum length (${String(LOCATION_NAME_MAX_LEN)})`
+    );
+  }
+  return trimmed;
+}
+
+function intOrNull(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) ? v : null;
+}
 
 export interface PrinterSampleRow {
   readonly device: string;
@@ -132,6 +195,7 @@ DROP TABLE IF EXISTS printer_samples;
 DROP TABLE IF EXISTS nvr_camera_state;
 DROP TABLE IF EXISTS device_samples;
 DROP TABLE IF EXISTS node_overrides;
+DROP TABLE IF EXISTS locations;
 DROP TABLE IF EXISTS node_identities;
 DROP TABLE IF EXISTS port_anchors;
 DROP TABLE IF EXISTS auth_sessions;
@@ -209,22 +273,31 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
   icon_kind: string | null;
   hypervisor_name: string | null;
   notes: string | null;
+  location_id: number | null;
   saved: 0 | 1;
   alert_mode: AlertMode;
   detect_intruders: 0 | 1;
   wol_enabled: 0 | 1;
+  ignore_label_drift: 0 | 1;
   updated_at: number;
 } {
   const sorted = [...rows].sort((a, b) => compareLegacyRowRecency(a, b, 'updated_at'));
   let saved: 0 | 1 = 0;
   let detectIntruders: 0 | 1 = 0;
   let wolEnabled: 0 | 1 = 0;
+  let ignoreLabelDrift: 0 | 1 = 0;
   let bestMode: AlertMode = 'normal';
   let maxUpdated = 0;
+  let locationId: number | null = null;
   for (const r of sorted) {
+    if (locationId === null) {
+      const candidate = intOrNull(r.location_id);
+      if (candidate !== null) locationId = candidate;
+    }
     if (Number(r.saved ?? 0) === 1) saved = 1;
     if (Number(r.detect_intruders ?? 0) === 1) detectIntruders = 1;
     if (Number(r.wol_enabled ?? 0) === 1) wolEnabled = 1;
+    if (Number(r.ignore_label_drift ?? 0) === 1) ignoreLabelDrift = 1;
     const mode = parseAlertMode(r.alert_mode);
     if (alertModeRank(mode) > alertModeRank(bestMode)) bestMode = mode;
     const upd = Number(r.updated_at ?? 0);
@@ -240,10 +313,12 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
     icon_kind: pickFirstNonEmpty(sorted, 'icon_kind'),
     hypervisor_name: pickFirstNonEmpty(sorted, 'hypervisor_name'),
     notes: pickFirstNonEmpty(sorted, 'notes'),
+    location_id: locationId,
     saved,
     alert_mode: bestMode,
     detect_intruders: detectIntruders,
     wol_enabled: wolEnabled,
+    ignore_label_drift: ignoreLabelDrift,
     updated_at: maxUpdated
   };
 }
@@ -301,10 +376,12 @@ export interface DbNodeOverride {
   readonly icon_kind: DeviceKind | null;
   readonly hypervisor_name: string | null;
   readonly notes: string | null;
+  readonly location_id: number | null;
   readonly saved: boolean;
   readonly alert_mode: AlertMode;
   readonly detect_intruders: boolean;
   readonly wol_enabled: boolean;
+  readonly ignore_label_drift: boolean;
   readonly updated_at: number;
 }
 
@@ -377,6 +454,7 @@ CREATE TABLE IF NOT EXISTS device_samples (
   PRIMARY KEY (device, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_dev_ts ON device_samples(ts);
+${LOCATIONS_SCHEMA_SQL}
 CREATE TABLE IF NOT EXISTS node_overrides (
   node_id TEXT PRIMARY KEY,
   display_name TEXT,
@@ -384,10 +462,12 @@ CREATE TABLE IF NOT EXISTS node_overrides (
   icon_kind TEXT,
   hypervisor_name TEXT,
   notes TEXT,
+  location_id INTEGER,
   saved INTEGER NOT NULL DEFAULT 0 CHECK (saved IN (0, 1)),
   alert_mode TEXT NOT NULL DEFAULT 'normal' CHECK (alert_mode IN ('normal', 'critical', 'ignored')),
   detect_intruders INTEGER NOT NULL DEFAULT 0 CHECK (detect_intruders IN (0, 1)),
   wol_enabled INTEGER NOT NULL DEFAULT 0 CHECK (wol_enabled IN (0, 1)),
+  ignore_label_drift INTEGER NOT NULL DEFAULT 0 CHECK (ignore_label_drift IN (0, 1)),
   updated_at INTEGER NOT NULL,
   CHECK (NOT (alert_mode = 'ignored' AND saved = 0)),
   CHECK (NOT (detect_intruders = 1 AND saved = 0))
@@ -511,15 +591,17 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
     icon_kind: isDeviceKind(r.icon_kind) ? r.icon_kind : null,
     hypervisor_name: strOrNull(r.hypervisor_name),
     notes: strOrNull(r.notes),
+    location_id: intOrNull(r.location_id),
     saved: Boolean(r.saved),
     alert_mode: parseAlertMode(r.alert_mode),
     detect_intruders: Boolean(r.detect_intruders),
     wol_enabled: Boolean(r.wol_enabled),
+    ignore_label_drift: Boolean(r.ignore_label_drift),
     updated_at: Number(r.updated_at ?? 0)
   };
 }
 
-const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, saved, alert_mode, detect_intruders, wol_enabled, updated_at
+const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, location_id, saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at
   FROM node_overrides`;
 
 function strOrNull(v: unknown): string | null {
@@ -601,7 +683,10 @@ export class MetricsDB {
         storedVersion === SCHEMA_V12 ||
         storedVersion === SCHEMA_V13 ||
         storedVersion === SCHEMA_V14 ||
-        storedVersion === SCHEMA_V15)
+        storedVersion === SCHEMA_V15 ||
+        storedVersion === SCHEMA_V16 ||
+        storedVersion === SCHEMA_V17 ||
+        storedVersion === SCHEMA_V18)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -627,7 +712,7 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15,
+    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -675,8 +760,17 @@ export class MetricsDB {
       if (storedVersion < SCHEMA_V15) {
         this.migrateV14ToV15(db);
       }
-      if (storedVersion < SCHEMA_VERSION) {
+      if (storedVersion < SCHEMA_V16) {
         this.migrateV15ToV16(db);
+      }
+      if (storedVersion < SCHEMA_V17) {
+        this.migrateV16ToV17(db);
+      }
+      if (storedVersion < SCHEMA_V18) {
+        this.migrateV17ToV18(db);
+      }
+      if (storedVersion < SCHEMA_VERSION) {
+        this.migrateV18ToV19(db);
       }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
@@ -842,6 +936,30 @@ export class MetricsDB {
   private migrateV15ToV16(db: Database): void {
     db.exec(ACTIVITY_INTERVALS_SCHEMA_SQL);
     db.exec(TELEGRAM_SEND_LOGS_SCHEMA_SQL);
+  }
+
+  private migrateV16ToV17(db: Database): void {
+    const cols = db.prepare('PRAGMA table_info(node_overrides)').all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === 'ignore_label_drift')) {
+      db.exec(
+        'ALTER TABLE node_overrides ADD COLUMN ignore_label_drift INTEGER NOT NULL DEFAULT 0 CHECK (ignore_label_drift IN (0, 1));'
+      );
+    }
+  }
+
+  private migrateV17ToV18(db: Database): void {
+    db.exec(LOCATIONS_SCHEMA_SQL);
+    const cols = db.prepare('PRAGMA table_info(node_overrides)').all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === 'location_id')) {
+      db.exec('ALTER TABLE node_overrides ADD COLUMN location_id INTEGER;');
+    }
+  }
+
+  private migrateV18ToV19(db: Database): void {
+    const cols = db.prepare('PRAGMA table_info(locations)').all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === 'sort_order')) {
+      db.exec('ALTER TABLE locations ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;');
+    }
   }
 
   private migrateV10ToV11(db: Database): void {
@@ -1577,6 +1695,277 @@ export class MetricsDB {
     return this.getNodeOverride(validId);
   }
 
+  public setNodeIgnoreLabelDrift(
+    nodeId: string,
+    ignoreLabelDrift: boolean,
+    updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): DbNodeOverride {
+    const validId = assertValidNodeId(nodeId);
+    const db = this.requireConn();
+    db.prepare(
+      `INSERT INTO node_overrides (node_id, saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at)
+       VALUES (?, 0, 'normal', 0, 0, ?, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         ignore_label_drift = excluded.ignore_label_drift,
+         updated_at = excluded.updated_at`
+    ).run(validId, ignoreLabelDrift ? 1 : 0, updatedAt);
+    return this.getNodeOverride(validId);
+  }
+
+  public listLocations(): LocationRecord[] {
+    const db = this.requireConn();
+    const rows = db
+      .prepare(
+        'SELECT id, name, parent_id, sort_order FROM locations ORDER BY LOWER(name) ASC, id ASC'
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      name: asText(r.name),
+      parent_id: intOrNull(r.parent_id),
+      sort_order: Number(r.sort_order ?? 0)
+    }));
+  }
+
+  public reorderLocationSiblings(
+    parentId: number | null,
+    orderedIds: readonly number[],
+    nowTs: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): LocationRecord[] {
+    if (orderedIds.length === 0) {
+      throw new LocationMutationError('invalid', 'ordered_ids must be a non-empty array');
+    }
+    const seen = new Set<number>();
+    for (const id of orderedIds) {
+      if (!Number.isInteger(id) || id <= 0 || seen.has(id)) {
+        throw new LocationMutationError('invalid', 'ordered_ids must contain unique positive IDs');
+      }
+      seen.add(id);
+    }
+    const db = this.requireConn();
+    runInImmediateTx(db, () => {
+      const siblingRows = db
+        .prepare('SELECT id FROM locations WHERE COALESCE(parent_id, 0) = COALESCE(?, 0)')
+        .all(parentId) as Array<{ id: number }>;
+      const siblingIds = new Set(siblingRows.map((r) => Number(r.id)));
+      if (siblingIds.size !== seen.size) {
+        throw new LocationMutationError(
+          'invalid',
+          'ordered_ids must match all sibling locations under parent_id'
+        );
+      }
+      for (const id of seen) {
+        if (!siblingIds.has(id)) {
+          throw new LocationMutationError(
+            'invalid',
+            `Location ${String(id)} is not a sibling under parent_id`
+          );
+        }
+      }
+      const stmt = db.prepare('UPDATE locations SET sort_order = ?, updated_at = ? WHERE id = ?');
+      for (const [i, id] of orderedIds.entries()) {
+        stmt.run(i, nowTs, id);
+      }
+    });
+    return this.listLocations();
+  }
+
+  public createLocation(
+    rawName: string,
+    parentId: number | null,
+    nowTs: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): LocationRecord {
+    const name = normalizeLocationName(rawName);
+    const db = this.requireConn();
+    return runInImmediateTx(db, () => {
+      if (parentId !== null) {
+        const parentRow = db.prepare('SELECT id FROM locations WHERE id = ?').get(parentId) as
+          | { id?: number }
+          | undefined;
+        if (!parentRow) {
+          throw new LocationMutationError(
+            'not_found',
+            `Parent location ${String(parentId)} not found`
+          );
+        }
+      }
+      const dup = db
+        .prepare(
+          'SELECT id FROM locations WHERE COALESCE(parent_id, 0) = COALESCE(?, 0) AND LOWER(name) = LOWER(?)'
+        )
+        .get(parentId, name) as { id?: number } | undefined;
+      if (dup) {
+        throw new LocationMutationError(
+          'conflict',
+          `Location "${name}" already exists under the selected parent`
+        );
+      }
+      const maxRow = db
+        .prepare(
+          'SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM locations WHERE COALESCE(parent_id, 0) = COALESCE(?, 0)'
+        )
+        .get(parentId) as { max_order?: number } | undefined;
+      const nextSortOrder = Number(maxRow?.max_order ?? -1) + 1;
+      const res = db
+        .prepare(
+          'INSERT INTO locations (name, parent_id, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run(name, parentId, nextSortOrder, nowTs, nowTs);
+      return {
+        id: Number(res.lastInsertRowid),
+        name,
+        parent_id: parentId,
+        sort_order: nextSortOrder
+      };
+    });
+  }
+
+  public updateLocation(
+    id: number,
+    patch: { readonly name?: string; readonly parent_id?: number | null },
+    nowTs: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): LocationRecord {
+    const db = this.requireConn();
+    return runInImmediateTx(db, () => {
+      const current = db
+        .prepare('SELECT id, name, parent_id, sort_order FROM locations WHERE id = ?')
+        .get(id) as Record<string, unknown> | undefined;
+      if (!current) {
+        throw new LocationMutationError('not_found', `Location ${String(id)} not found`);
+      }
+      const nextName =
+        patch.name !== undefined ? normalizeLocationName(patch.name) : asText(current.name);
+      const currentParentId = intOrNull(current.parent_id);
+      const nextParentId = patch.parent_id !== undefined ? patch.parent_id : currentParentId;
+
+      if (nextParentId !== null) {
+        const parentRow = db.prepare('SELECT id FROM locations WHERE id = ?').get(nextParentId) as
+          | { id?: number }
+          | undefined;
+        if (!parentRow) {
+          throw new LocationMutationError(
+            'not_found',
+            `Parent location ${String(nextParentId)} not found`
+          );
+        }
+      }
+      const all = this.listLocations();
+      if (wouldCreateLocationCycle(all, id, nextParentId)) {
+        throw new LocationMutationError(
+          'invalid',
+          'Cannot move a location inside itself or one of its descendants'
+        );
+      }
+      const dup = db
+        .prepare(
+          'SELECT id FROM locations WHERE id != ? AND COALESCE(parent_id, 0) = COALESCE(?, 0) AND LOWER(name) = LOWER(?)'
+        )
+        .get(id, nextParentId, nextName) as { id?: number } | undefined;
+      if (dup) {
+        throw new LocationMutationError(
+          'conflict',
+          `Location "${nextName}" already exists under the selected parent`
+        );
+      }
+      let nextSortOrder = Number(current.sort_order ?? 0);
+      if (nextParentId !== currentParentId) {
+        const maxRow = db
+          .prepare(
+            'SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM locations WHERE COALESCE(parent_id, 0) = COALESCE(?, 0)'
+          )
+          .get(nextParentId) as { max_order?: number } | undefined;
+        nextSortOrder = Number(maxRow?.max_order ?? -1) + 1;
+      }
+      db.prepare(
+        'UPDATE locations SET name = ?, parent_id = ?, sort_order = ?, updated_at = ? WHERE id = ?'
+      ).run(nextName, nextParentId, nextSortOrder, nowTs, id);
+      return {
+        id,
+        name: nextName,
+        parent_id: nextParentId,
+        sort_order: nextSortOrder
+      };
+    });
+  }
+
+  public deleteLocation(
+    id: number,
+    nowTs: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): DeleteLocationResult {
+    const db = this.requireConn();
+    return runInImmediateTx(db, () => {
+      const current = db.prepare('SELECT id, parent_id FROM locations WHERE id = ?').get(id) as
+        | Record<string, unknown>
+        | undefined;
+      if (!current) {
+        throw new LocationMutationError('not_found', `Location ${String(id)} not found`);
+      }
+      const fallbackParentId = intOrNull(current.parent_id);
+      const childConflict = db
+        .prepare(
+          `SELECT c.name AS name
+           FROM locations c
+           JOIN locations s
+             ON s.id != ?
+            AND s.id != c.id
+            AND COALESCE(s.parent_id, 0) = COALESCE(?, 0)
+            AND LOWER(s.name) = LOWER(c.name)
+           WHERE c.parent_id = ?
+           LIMIT 1`
+        )
+        .get(id, fallbackParentId, id) as { name?: string } | undefined;
+      if (childConflict?.name) {
+        throw new LocationMutationError(
+          'conflict',
+          `Cannot delete location: child "${childConflict.name}" conflicts with an existing sibling at the parent level`
+        );
+      }
+      const reparentRes = db
+        .prepare('UPDATE locations SET parent_id = ?, updated_at = ? WHERE parent_id = ?')
+        .run(fallbackParentId, nowTs, id);
+      const clearNodesRes = db
+        .prepare(
+          'UPDATE node_overrides SET location_id = NULL, updated_at = ? WHERE location_id = ?'
+        )
+        .run(nowTs, id);
+      db.prepare('DELETE FROM locations WHERE id = ?').run(id);
+      return {
+        reparented_children: Number(reparentRes.changes),
+        cleared_nodes: Number(clearNodesRes.changes)
+      };
+    });
+  }
+
+  public setNodeLocation(
+    nodeId: string,
+    locationId: number | null,
+    updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): DbNodeOverride | null {
+    const validId = assertValidNodeId(nodeId);
+    const db = this.requireConn();
+    return runInImmediateTx(db, () => {
+      if (locationId !== null) {
+        const exists = db.prepare('SELECT id FROM locations WHERE id = ?').get(locationId) as
+          | { id?: number }
+          | undefined;
+        if (!exists) {
+          throw new LocationMutationError('not_found', `Location ${String(locationId)} not found`);
+        }
+      }
+      if (!canWriteNullableOverride(db, validId, locationId === null)) {
+        return null;
+      }
+      db.prepare(
+        `INSERT INTO node_overrides (node_id, location_id, saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at)
+         VALUES (?, ?, 0, 'normal', 0, 0, 0, ?)
+         ON CONFLICT(node_id) DO UPDATE SET
+           location_id = excluded.location_id,
+           updated_at = excluded.updated_at`
+      ).run(validId, locationId, updatedAt);
+      return this.getNodeOverride(validId);
+    });
+  }
+
   public getPortAnchors(): DbPortAnchor[] {
     const db = this.requireConn();
     const rows = db
@@ -1757,9 +2146,9 @@ export class MetricsDB {
         const merged = mergeOverrideRows(rowsToMerge);
         db.prepare(
           `INSERT OR REPLACE INTO node_overrides
-           (node_id, display_name, node_kind, icon_kind, hypervisor_name, notes,
-            saved, alert_mode, detect_intruders, wol_enabled, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (node_id, display_name, node_kind, icon_kind, hypervisor_name, notes, location_id,
+            saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           validTargetId,
           merged.display_name,
@@ -1767,10 +2156,12 @@ export class MetricsDB {
           merged.icon_kind,
           merged.hypervisor_name,
           merged.notes,
+          merged.location_id,
           merged.saved,
           merged.alert_mode,
           merged.detect_intruders,
           merged.wol_enabled,
+          merged.ignore_label_drift,
           Math.max(merged.updated_at, nowTs)
         );
         db.prepare('DELETE FROM node_overrides WHERE node_id = ?').run(secondaryId);
@@ -2029,6 +2420,19 @@ export class MetricsDB {
 
   public clearTelegramSendLogs(): number {
     return clearTelegramSendLogs(this.requireConn());
+  }
+
+  /**
+   * Creates a consistent standalone SQLite backup snapshot via `VACUUM INTO`.
+   * Safe to run while WAL mode is active without blocking concurrent readers.
+   */
+  public createBackupSnapshot(destPath: string): void {
+    if (destPath.includes('\0')) {
+      throw new Error('Invalid backup destination path');
+    }
+    mkdirSync(dirname(destPath), { recursive: true });
+    const escaped = destPath.replaceAll("'", "''");
+    this.requireConn().exec(`VACUUM INTO '${escaped}'`);
   }
 
   /** Returns the primary SQLite connection handle for inline read helpers and tests. */

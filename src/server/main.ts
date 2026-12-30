@@ -1,8 +1,8 @@
 /**
  * Native Node.js HTTP server exposing SNMP Bridge endpoints and dist/ui assets.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream, statSync, unlink } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import {
   createServer,
@@ -11,18 +11,18 @@ import {
   type Server,
   type ServerResponse
 } from 'node:http';
-import { extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
-import { MAX_AUTH_PASSWORD_LEN, MAX_AUTH_USERNAME_LEN } from '../shared/auth.ts';
+import { type AuthRole, MAX_AUTH_PASSWORD_LEN, MAX_AUTH_USERNAME_LEN } from '../shared/auth.ts';
 import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { validateSettingsUpdatePatch } from '../shared/thresholds.ts';
 import { isAlertMode } from '../shared/types.ts';
 import { handleActivityRoute } from './activityRoutes.ts';
 import { AuthService, type ResolvedSession } from './auth.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
-import { assertValidNodeId, MetricsDB, normalizeNodeAlias } from './db.ts';
+import { assertValidNodeId, LocationMutationError, MetricsDB, normalizeNodeAlias } from './db.ts';
 import { recordServerError } from './errorLogDb.ts';
 import { handleErrorLogRoute } from './errorLogRoutes.ts';
 import {
@@ -45,12 +45,14 @@ const gzipAsync = promisify(gzip);
 const MAX_BODY_BYTES = 65_536;
 const DIST_UI_DIR = resolve(process.cwd(), 'dist', 'ui');
 const HTTP_OK = 200;
+const HTTP_CREATED = 201;
 const HTTP_NOT_MODIFIED = 304;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
+const HTTP_CONFLICT = 409;
 const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_PAYLOAD_TOO_LARGE = 413;
@@ -89,6 +91,85 @@ const staticAssetCache = new Map<string, StaticCacheEntry>();
 const staticAssetInFlight = new Map<string, Promise<StaticCacheEntry>>();
 let cachedHtml: CachedHtmlTemplate | null = null;
 let htmlInFlight: Promise<CachedHtmlTemplate> | null = null;
+let dbBackupInFlight = false;
+
+function formatBackupStamp(): string {
+  const dt = Temporal.Now.zonedDateTimeISO('UTC');
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return (
+    `${String(dt.year)}${pad(dt.month)}${pad(dt.day)}` +
+    `-${pad(dt.hour)}${pad(dt.minute)}${pad(dt.second)}`
+  );
+}
+
+function handleDbBackupRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  method: string,
+  state: BridgeState,
+  resolvedUser: { readonly username: string; readonly role: AuthRole } | null
+): boolean {
+  if (pathname !== '/topology/admin/db-backup' || method !== 'POST') return false;
+  if (!resolvedUser || resolvedUser.role !== 'admin') {
+    sendJson(res, HTTP_FORBIDDEN, { detail: 'Admin role required' });
+    return true;
+  }
+  if (!passesJsonCsrfGates(req, res)) return true;
+  if (dbBackupInFlight) {
+    sendJson(res, HTTP_CONFLICT, { detail: 'A database backup is already in progress.' });
+    return true;
+  }
+  dbBackupInFlight = true;
+  const stamp = formatBackupStamp();
+  const downloadName = `snmp-bridge-backup-${stamp}.db`;
+  const tmpPath = join(
+    dirname(state.db.dbPath),
+    '.tmp',
+    `snmp-bridge-backup-${stamp}-${randomUUID()}.db`
+  );
+  let cleaned = false;
+  const cleanup = (): void => {
+    if (cleaned) return;
+    cleaned = true;
+    dbBackupInFlight = false;
+    unlink(tmpPath, (unlinkErr) => {
+      if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+        recordServerError(state.db.getConnection(), 'db-backup-cleanup', unlinkErr);
+      }
+    });
+  };
+  try {
+    state.db.createBackupSnapshot(tmpPath);
+    const { size } = statSync(tmpPath);
+    res.writeHead(HTTP_OK, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': `attachment; filename="${downloadName}"`,
+      'content-length': size,
+      'cache-control': 'no-store'
+    });
+    const stream = createReadStream(tmpPath);
+    stream.on('error', (streamErr) => {
+      recordServerError(state.db.getConnection(), 'db-backup-stream', streamErr);
+      cleanup();
+      if (!res.headersSent) {
+        sendJson(res, HTTP_INTERNAL_ERROR, { detail: 'Error reading backup snapshot' });
+      } else {
+        res.destroy();
+      }
+    });
+    res.on('close', cleanup);
+    stream.on('end', cleanup);
+    stream.pipe(res);
+  } catch (err) {
+    cleanup();
+    recordServerError(state.db.getConnection(), 'db-backup', err);
+    if (!res.headersSent) {
+      sendJson(res, HTTP_INTERNAL_ERROR, { detail: 'Failed to create database backup' });
+    }
+  }
+  return true;
+}
 
 export interface AppServerDeps {
   readonly auth?: AuthService;
@@ -560,6 +641,13 @@ async function dispatchTopologyNodeMutation(
     await handleSetNodeWolEnabled(req, res, state);
     return true;
   }
+  if (pathname === '/topology/node-ignore-label-drift' && method === 'PUT') {
+    await handleSetNodeIgnoreLabelDrift(req, res, state);
+    return true;
+  }
+  if (await dispatchLocationRoute(req, res, pathname, method, state)) {
+    return true;
+  }
   if (pathname === '/topology/node-wol' && method === 'POST') {
     await handleSendNodeWol(req, res, state);
     return true;
@@ -671,6 +759,9 @@ async function dispatchAdminAndAccountRoutes(opts: {
   if (await handleTelegramSendLogRoute(req, res, url, method, state, resolvedUser, jsonRouteCtx)) {
     return true;
   }
+  if (handleDbBackupRoute(req, res, url.pathname, method, state, resolvedUser)) {
+    return true;
+  }
   if (
     await handleTelegramRoute(req, res, url.pathname, method, state, resolvedUser, jsonRouteCtx)
   ) {
@@ -771,6 +862,10 @@ async function handleTopologyRequest(
     );
     return;
   }
+  if (pathname === '/topology/locations' && method === 'GET') {
+    sendJson(res, HTTP_OK, { locations: state.listLocations() });
+    return;
+  }
   if (pathname === '/topology/settings' && (method === 'GET' || method === 'PUT')) {
     await handleTopologySettings(req, res, method, state);
     return;
@@ -864,6 +959,237 @@ async function handleSetRouterIntruderPolicy(
   sendNodeMutationResult(res, () =>
     state.setRouterDetectIntruders(parsed.validId, detectIntruders)
   );
+}
+
+async function handleSetNodeIgnoreLabelDrift(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  if (typeof parsed.body.ignore_label_drift !== 'boolean') {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected { id: string, ignore_label_drift: boolean }'
+    });
+    return;
+  }
+  const ignoreLabelDrift = parsed.body.ignore_label_drift;
+  sendNodeMutationResult(res, () =>
+    state.setNodeIgnoreLabelDrift(parsed.validId, ignoreLabelDrift)
+  );
+}
+
+function sendLocationMutationError(res: ServerResponse, err: unknown): void {
+  if (err instanceof LocationMutationError) {
+    const status =
+      err.code === 'conflict'
+        ? HTTP_CONFLICT
+        : err.code === 'not_found'
+          ? HTTP_NOT_FOUND
+          : HTTP_BAD_REQUEST;
+    sendJson(res, status, { detail: err.message });
+    return;
+  }
+  if (err instanceof NodeMutationError) {
+    sendJson(res, err.status, { detail: err.message });
+    return;
+  }
+  throw err;
+}
+
+function isPositiveInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v > 0;
+}
+
+async function dispatchLocationRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  method: string,
+  state: BridgeState
+): Promise<boolean> {
+  if (pathname === '/topology/node-location' && method === 'PUT') {
+    await handleSetNodeLocation(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/admin/locations' && method === 'POST') {
+    await handleCreateLocation(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/admin/locations' && method === 'PUT') {
+    await handleUpdateLocation(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/admin/locations/reorder' && method === 'PUT') {
+    await handleReorderLocations(req, res, state);
+    return true;
+  }
+  if (pathname === '/topology/admin/locations' && method === 'DELETE') {
+    await handleDeleteLocation(req, res, state);
+    return true;
+  }
+  return false;
+}
+
+async function readLocationJsonBody(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<Record<string, unknown> | null> {
+  if (!passesJsonCsrfGates(req, res)) return null;
+  try {
+    return await readJsonBody(req);
+  } catch {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Invalid JSON body' });
+    return null;
+  }
+}
+
+function parseOptionalParentId(res: ServerResponse, rawParent: unknown): number | null | undefined {
+  if (rawParent === undefined) return null;
+  if (rawParent === null || isPositiveInt(rawParent)) return rawParent;
+  sendJson(res, HTTP_BAD_REQUEST, { detail: 'parent_id must be a positive integer or null' });
+  return undefined;
+}
+
+async function handleCreateLocation(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const body = await readLocationJsonBody(req, res);
+  if (!body) return;
+  if (typeof body.name !== 'string') {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected { name: string, parent_id?: number | null }'
+    });
+    return;
+  }
+  const parentId = parseOptionalParentId(res, body.parent_id);
+  if (parentId === undefined) return;
+  try {
+    const result = state.createLocation(body.name, parentId);
+    sendJson(res, HTTP_CREATED, result);
+  } catch (err) {
+    sendLocationMutationError(res, err);
+  }
+}
+
+async function handleReorderLocations(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const body = await readLocationJsonBody(req, res);
+  if (!body) return;
+  const rawParent = body.parent_id;
+  if (rawParent !== null && !isPositiveInt(rawParent)) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected parent_id to be a positive integer or null'
+    });
+    return;
+  }
+  const rawIds = body.ordered_ids;
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || !rawIds.every(isPositiveInt)) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected ordered_ids to be a non-empty array of positive integers'
+    });
+    return;
+  }
+  try {
+    const locations = state.reorderLocations(rawParent, rawIds);
+    sendJson(res, HTTP_OK, { locations });
+  } catch (err) {
+    sendLocationMutationError(res, err);
+  }
+}
+
+async function readLocationIdBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+  expectedMsg: string
+): Promise<{ readonly id: number; readonly body: Record<string, unknown> } | null> {
+  const body = await readLocationJsonBody(req, res);
+  if (!body) return null;
+  if (!isPositiveInt(body.id)) {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: expectedMsg });
+    return null;
+  }
+  return { id: body.id, body };
+}
+
+async function handleUpdateLocation(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readLocationIdBody(
+    req,
+    res,
+    'Expected { id: positive integer, name?, parent_id? }'
+  );
+  if (!parsed) return;
+  const { id, body } = parsed;
+  if (body.name !== undefined && typeof body.name !== 'string') {
+    sendJson(res, HTTP_BAD_REQUEST, { detail: 'name must be a string' });
+    return;
+  }
+  const patch: { name?: string; parent_id?: number | null } = {};
+  if (typeof body.name === 'string') patch.name = body.name;
+  if (body.parent_id !== undefined) {
+    const nextParent = parseOptionalParentId(res, body.parent_id);
+    if (nextParent === undefined) return;
+    patch.parent_id = nextParent;
+  }
+  try {
+    const result = state.updateLocation(id, patch);
+    sendJson(res, HTTP_OK, result);
+  } catch (err) {
+    sendLocationMutationError(res, err);
+  }
+}
+
+async function handleDeleteLocation(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  const parsed = await readLocationIdBody(req, res, 'Expected { id: positive integer }');
+  if (!parsed) return;
+  try {
+    const result = state.deleteLocation(parsed.id);
+    sendJson(res, HTTP_OK, result);
+  } catch (err) {
+    sendLocationMutationError(res, err);
+  }
+}
+
+async function handleSetNodeLocation(
+  req: IncomingMessage,
+  res: ServerResponse,
+  state: BridgeState
+): Promise<void> {
+  if (!passesJsonCsrfGates(req, res)) return;
+  const parsed = await readValidatedNodeBody(req, res);
+  if (!parsed) return;
+  const rawLocId = parsed.body.location_id;
+  if (rawLocId !== null && !isPositiveInt(rawLocId)) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: 'Expected { id: string, location_id: positive integer | null }'
+    });
+    return;
+  }
+  try {
+    const result = state.setNodeLocation(parsed.validId, rawLocId);
+    sendJson(
+      res,
+      HTTP_OK,
+      { id: result.id, location_id: result.location_id },
+      { ETag: result.etag }
+    );
+  } catch (err) {
+    sendLocationMutationError(res, err);
+  }
 }
 
 async function handleSetNodeIconKind(

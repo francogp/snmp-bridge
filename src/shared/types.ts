@@ -423,6 +423,11 @@ export interface PrinterHistoryPoint {
   readonly alert_count: number;
 }
 
+export interface LabelDriftInfo {
+  readonly parent_tag: string;
+  readonly real_name: string;
+}
+
 export interface BaseTopologyNode {
   readonly id: string;
   readonly name: string;
@@ -451,6 +456,12 @@ export interface BaseTopologyNode {
   readonly custom_name?: string | null;
   readonly alias?: string | null;
   readonly parent_tag?: string | null;
+  readonly label_drift?: LabelDriftInfo | null;
+  readonly ignore_label_drift?: boolean;
+  readonly location_id?: number | null;
+  readonly location_name?: string | null;
+  readonly location_parent_name?: string | null;
+  readonly location_path?: string | null;
   readonly model?: string | null;
   readonly firmware_version?: string | null;
   readonly sys_descr?: string | null;
@@ -606,6 +617,7 @@ export interface TopologyLink {
   readonly rssi?: number | null;
   readonly rx_mbps?: number | null;
   readonly tx_mbps?: number | null;
+  readonly speed_mbps?: number | null;
   readonly backhaul?: BackhaulInfo | null;
   readonly synthetic?: boolean;
   readonly anchored?: boolean;

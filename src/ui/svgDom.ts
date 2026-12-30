@@ -42,3 +42,19 @@ export function createDomEventBinder(defaultBucket: Array<() => void>): DomEvent
     bucket.push(() => el.removeEventListener(ev, fn));
   };
 }
+
+export function hasSelectionInside(el: HTMLElement): boolean {
+  const sel = globalThis.getSelection?.();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  if (sel.anchorNode && el.contains(sel.anchorNode)) return true;
+  if (sel.focusNode && el.contains(sel.focusNode)) return true;
+  for (let i = 0; i < sel.rangeCount; i += 1) {
+    const range = sel.getRangeAt(i);
+    if (typeof range.intersectsNode === 'function') {
+      if (range.intersectsNode(el)) return true;
+    } else if (el.contains(range.commonAncestorContainer)) {
+      return true;
+    }
+  }
+  return false;
+}

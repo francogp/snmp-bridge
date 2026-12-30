@@ -163,6 +163,19 @@ function pushRamField(node: TopologyNode, push: FieldPusher): void {
   push('RAM', `${node.mem_used_pct}%${memExtra}`, true);
 }
 
+const VMFS_UUID_RE = /^\/?vmfs\/volumes\/[0-9a-f-]{16,}$/i;
+const MAX_DISK_LABEL_LEN = 20;
+const TRUNCATED_DISK_LABEL_LEN = 17;
+
+function formatShortDiskLabel(rawName: string): string {
+  const cleaned = cleanDiskName(rawName);
+  if (!cleaned) return '';
+  if (VMFS_UUID_RE.test(cleaned)) return 'VMFS';
+  return cleaned.length > MAX_DISK_LABEL_LEN
+    ? `${cleaned.slice(0, TRUNCATED_DISK_LABEL_LEN)}…`
+    : cleaned;
+}
+
 function pushStorageField(node: TopologyNode, push: FieldPusher): void {
   if (
     node.storage_used_pct === null ||
@@ -172,7 +185,7 @@ function pushStorageField(node: TopologyNode, push: FieldPusher): void {
     return;
   }
   const fd = fullestDisk(node);
-  const cleaned = fd?.name ? cleanDiskName(fd.name) : '';
+  const cleaned = fd?.name ? formatShortDiskLabel(fd.name) : '';
   const dName = cleaned ? ` (${cleaned})` : '';
   const freeVal =
     fd?.free_gb !== null && fd?.free_gb !== undefined ? ` · ${fmtGb(fd.free_gb)} libres` : '';
@@ -275,7 +288,15 @@ export function pushIdentityFields(node: TopologyNode, push: FieldPusher): void 
   if (node.real_name && normName(node.real_name) !== curName) {
     push('Nombre real', node.real_name, true);
   }
+  if (node.label_drift) {
+    push(
+      'Etiqueta puerto',
+      `${node.label_drift.parent_tag} (desincronizado con ${node.label_drift.real_name})`,
+      true
+    );
+  }
   if (node.custom_name) push('Personalizado', node.custom_name, true);
+  if (node.location_path) push('Ubicación', node.location_path, true);
   if (
     node.alias &&
     normName(node.alias) !== curName &&

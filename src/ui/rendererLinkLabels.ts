@@ -139,7 +139,8 @@ function drawPortRatePill(
   link: TopologyLink,
   stroke: string,
   fontSize: number,
-  tooltipText?: string
+  tooltipText?: string,
+  showQualityBadge = true
 ): void {
   const txt = [
     link.label ? formatSyntheticLinkLabel(shortPortLabel(link.label)) : '',
@@ -149,7 +150,7 @@ function drawPortRatePill(
     .join(' · ');
   if (txt) {
     drawPill(labelLayer, b.x, b.y - tgtH / DOUBLE - offsetY, txt, stroke, '#e4e4e7', fontSize, {
-      ...(link.quality?.quality ? { quality: link.quality.quality } : {}),
+      ...(showQualityBadge && link.quality?.quality ? { quality: link.quality.quality } : {}),
       ...(tooltipText ? { tooltipText } : {})
     });
   }
@@ -244,7 +245,17 @@ export function drawLinkLabel(
     return;
   }
   if (srcType === 'router' && (tgtType === 'ap' || tgtType === 'nvr') && link.label) {
-    drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, link, '#22c55e', FONT_LG);
+    drawPortRatePill(
+      labelLayer,
+      b,
+      tgtH,
+      LABEL_OFFSET_SM,
+      link,
+      '#22c55e',
+      FONT_LG,
+      tooltipText,
+      false
+    );
     return;
   }
   if (tgtNode && isWifiClientTarget(link, tgtNode)) {
@@ -256,6 +267,16 @@ export function drawLinkLabel(
     (tgtType === 'host' || tgtType === 'hub' || tgtType === 'nvr' || tgtType === 'ap')
   ) {
     const pill = resolveSwitchChildPill(link, tgtNode);
-    drawPortRatePill(labelLayer, b, tgtH, LABEL_OFFSET_SM, pill.link, pill.color, FONT_MD);
+    drawPortRatePill(
+      labelLayer,
+      b,
+      tgtH,
+      LABEL_OFFSET_SM,
+      pill.link,
+      pill.color,
+      FONT_MD,
+      tooltipText,
+      false
+    );
   }
 }

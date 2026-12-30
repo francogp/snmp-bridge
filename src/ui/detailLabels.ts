@@ -229,25 +229,41 @@ export function formatWolUiState(state: WolUiState): string {
   return WOL_UI_STATE_LABELS[state];
 }
 
-export function formatPortQualityTooltip(q: PortQualityMetrics | undefined): string {
-  if (!q) return '';
+const SPEED_GBPS_BASE = 1000;
+
+function formatLinkSpeedLabel(speedMbps: number | null | undefined): string {
+  if (typeof speedMbps !== 'number' || !Number.isFinite(speedMbps) || speedMbps <= 0) return '';
+  if (speedMbps >= SPEED_GBPS_BASE) {
+    return `${(speedMbps / SPEED_GBPS_BASE).toFixed(1).replace(/\.0$/, '')} Gbps`;
+  }
+  return `${String(Math.round(speedMbps))} Mbps`;
+}
+
+export function formatPortQualityTooltip(
+  q: PortQualityMetrics | undefined,
+  speedMbps?: number | null
+): string {
   const parts: string[] = [];
-  const summary = formatLinkQualitySummary(q);
-  if (summary) parts.push(summary);
-  if (q.optical) {
-    if (q.optical.rx_dbm !== null || q.optical.tx_dbm !== null) {
-      parts.push(`Óptica RX ${q.optical.rx_dbm ?? '-'} / TX ${q.optical.tx_dbm ?? '-'} dBm`);
+  const speedLabel = formatLinkSpeedLabel(speedMbps);
+  if (speedLabel) parts.push(speedLabel);
+  if (q) {
+    const summary = formatLinkQualitySummary(q);
+    if (summary) parts.push(summary);
+    if (q.optical) {
+      if (q.optical.rx_dbm !== null || q.optical.tx_dbm !== null) {
+        parts.push(`Óptica RX ${q.optical.rx_dbm ?? '-'} / TX ${q.optical.tx_dbm ?? '-'} dBm`);
+      }
+      if (q.optical.temp_c !== null) {
+        parts.push(`Temp SFP ${String(Math.round(q.optical.temp_c))} °C`);
+      }
     }
-    if (q.optical.temp_c !== null) {
-      parts.push(`Temp SFP ${String(Math.round(q.optical.temp_c))} °C`);
+    if (q.in_err_per_min !== null || q.out_err_per_min !== null) {
+      parts.push(`Errores ${q.in_err_per_min ?? 0} / ${q.out_err_per_min ?? 0} err/min`);
     }
-  }
-  if (q.in_err_per_min !== null || q.out_err_per_min !== null) {
-    parts.push(`Errores ${q.in_err_per_min ?? 0} / ${q.out_err_per_min ?? 0} err/min`);
-  }
-  if (q.duplex !== 'unknown') parts.push(`Dúplex ${formatDuplex(q.duplex)}`);
-  if ((q.flaps_1h ?? 0) > 0 && !summary.includes('flaps/1h')) {
-    parts.push(`${String(q.flaps_1h)} flaps/1h`);
+    if (q.duplex !== 'unknown') parts.push(`Dúplex ${formatDuplex(q.duplex)}`);
+    if ((q.flaps_1h ?? 0) > 0 && !summary.includes('flaps/1h')) {
+      parts.push(`${String(q.flaps_1h)} flaps/1h`);
+    }
   }
   return parts.join(' · ');
 }

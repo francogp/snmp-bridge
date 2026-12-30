@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import { evaluatePortQuality } from '../src/shared/linkQuality.ts';
 import { DEFAULT_THRESHOLDS } from '../src/shared/thresholds.ts';
 import type { SwitchNode, TopologyLink, TopologyNode } from '../src/shared/types.ts';
+import { formatPortQualityTooltip } from '../src/ui/detailLabels.ts';
 import { appendDetailSections } from '../src/ui/detailTables.ts';
 import { renderNodeHistoryCharts } from '../src/ui/historyView.ts';
 import { renderTopologyLink } from '../src/ui/rendererLinks.ts';
@@ -168,5 +169,74 @@ describe('ui/linkQuality rendering & tables', () => {
     }
     expect(container.textContent).toContain('Potencia Óptica');
     expect(container.textContent).toContain('Temperatura SFP');
+  });
+
+  it('renders speed, duplex, and errors tooltip on Ethernet access pills (switch -> host, router -> ap)', () => {
+    expect(formatPortQualityTooltip(undefined, 1000)).toBe('1 Gbps');
+    expect(formatPortQualityTooltip(undefined, 100)).toBe('100 Mbps');
+
+    const qCopper = evaluatePortQuality(
+      {
+        status: 'up',
+        medium: 'copper',
+        duplex: 'full',
+        speed_mbps: 1000,
+        is_uplink: false,
+        in_err_per_min: 0,
+        out_err_per_min: 0
+      },
+      TH
+    );
+    expect(formatPortQualityTooltip(qCopper, 1000)).toContain('1 Gbps');
+    expect(formatPortQualityTooltip(qCopper, 1000)).toContain('Dúplex Completo');
+    expect(formatPortQualityTooltip(qCopper, 1000)).toContain('Errores 0 / 0 err/min');
+
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const linkLayer = document.createElementNS(svgNs, 'g');
+    const labelLayer = document.createElementNS(svgNs, 'g');
+    const sw: TopologyNode = { id: 'sw1', name: 'SW1', type: 'switch', status: 'up' };
+    const host: TopologyNode = { id: 'h1', name: 'Host1', type: 'host', status: 'up' };
+    renderTopologyLink(
+      linkLayer,
+      labelLayer,
+      {
+        source: 'sw1',
+        target: 'h1',
+        status: 'up',
+        label: 'Ether 8',
+        speed_mbps: 1000,
+        quality: qCopper
+      },
+      { x: 100, y: 100 },
+      { x: 100, y: 260 },
+      sw,
+      host
+    );
+    const swPill = labelLayer.querySelector('g[title]');
+    expect(swPill).toBeTruthy();
+    expect(swPill?.getAttribute('title')).toContain('1 Gbps');
+    expect(swPill?.getAttribute('title')).toContain('Dúplex Completo');
+    expect(swPill?.getAttribute('title')).toContain('Errores 0 / 0 err/min');
+
+    const routerLabelLayer = document.createElementNS(svgNs, 'g');
+    renderTopologyLink(
+      document.createElementNS(svgNs, 'g'),
+      routerLabelLayer,
+      {
+        source: 'r1',
+        target: 'ap1',
+        status: 'up',
+        label: 'Ether 3',
+        speed_mbps: 1000,
+        quality: qCopper
+      },
+      { x: 100, y: 100 },
+      { x: 100, y: 260 },
+      { id: 'r1', name: 'R1', type: 'router', status: 'up' },
+      { id: 'ap1', name: 'AP1', type: 'ap', status: 'up' }
+    );
+    const apPill = routerLabelLayer.querySelector('g[title]');
+    expect(apPill).toBeTruthy();
+    expect(apPill?.getAttribute('title')).toContain('1 Gbps');
   });
 });

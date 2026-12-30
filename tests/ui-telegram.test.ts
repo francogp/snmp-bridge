@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vite-plus/test';
 
+import { ALERT_CATEGORY_REGISTRY } from '../src/shared/alertRegistry.ts';
 import type { TelegramMePayload } from '../src/shared/telegram.ts';
 import { DEFAULT_THRESHOLDS } from '../src/shared/thresholds.ts';
 import type { TopologyNode } from '../src/shared/types.ts';
@@ -125,15 +126,17 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
 
     panel.setRole(true);
     const tabs = panel.element.querySelectorAll('[role="tab"]');
-    expect(tabs).toHaveLength(6);
+    expect(tabs).toHaveLength(7);
     expect((tabs[0] as HTMLButtonElement).hidden).toBe(false);
     expect((tabs[1] as HTMLButtonElement).hidden).toBe(false);
     expect((tabs[2] as HTMLButtonElement).hidden).toBe(false);
+    expect((tabs[3] as HTMLButtonElement).hidden).toBe(false);
 
     panel.setRole(false);
     expect((tabs[0] as HTMLButtonElement).hidden).toBe(true);
     expect((tabs[1] as HTMLButtonElement).hidden).toBe(true);
-    expect((tabs[2] as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
+    expect((tabs[2] as HTMLButtonElement).hidden).toBe(true);
+    expect((tabs[3] as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
 
     panel.updateTelegram(
       makePayload({ min_cooldown_sec: 60 }),
@@ -175,7 +178,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     expect(
       firstRow.querySelector('button.sb-tg-row-pill[aria-label="CPU crítica — Solo alerta"]')
     ).not.toBeNull();
-    expect(firstRow.textContent).toContain('3/7');
+    expect(firstRow.textContent).toContain('3/8');
 
     // Select r1 only
     const r1Chk = firstRow.querySelector('input[type="checkbox"]') as HTMLInputElement;
@@ -520,5 +523,10 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     ).toBe('');
 
     panel.destroy();
+  });
+
+  it('uses concise telegramLabel "Calidad de enlace" for link_quality', () => {
+    const desc = ALERT_CATEGORY_REGISTRY.find((c) => c.id === 'link_quality');
+    expect(desc?.telegramLabel).toBe('Calidad de enlace');
   });
 });

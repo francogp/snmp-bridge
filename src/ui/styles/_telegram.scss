@@ -102,6 +102,12 @@
 .sb-tg-check-ico {
   display: inline-flex;
   color: var(--sb-muted);
+  flex-shrink: 0;
+}
+
+.sb-tg-check-lbl {
+  min-inline-size: 0;
+  overflow-wrap: break-word;
 }
 
 .sb-tg-actions {
@@ -218,16 +224,15 @@
 }
 
 .sb-tg-mode-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
+  display: grid;
   align-items: center;
   gap: var(--sb-gap-xs) var(--sb-gap-sm);
+  grid-template-columns: minmax(0, 1fr) auto;
   font-size: var(--sb-font-size-md);
 }
 
 .sb-tg-mode-label {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--sb-gap-xs);
   min-inline-size: 0;

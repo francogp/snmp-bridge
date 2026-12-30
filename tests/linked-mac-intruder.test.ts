@@ -100,6 +100,8 @@ function createRouterOverride(nowTs: number): DbNodeOverride {
     alert_mode: 'normal',
     detect_intruders: true,
     wol_enabled: false,
+    ignore_label_drift: false,
+    location_id: null,
     updated_at: nowTs
   };
 }
@@ -116,6 +118,8 @@ function createPrimaryOverride(nowTs: number): DbNodeOverride {
     alert_mode: 'normal',
     detect_intruders: false,
     wol_enabled: false,
+    ignore_label_drift: false,
+    location_id: null,
     updated_at: nowTs
   };
 }

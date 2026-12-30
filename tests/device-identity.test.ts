@@ -4,6 +4,7 @@ import { loadSettings } from '../src/server/config.ts';
 import type { DbNodeIdentity } from '../src/server/db.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
+import { createNodePusher } from '../src/server/topologyNodeMerge.ts';
 import {
   buildIpMacPairs,
   canonicalEndpointId,
@@ -11,6 +12,7 @@ import {
   pickCanonicalMac,
   sanitizeSerialNumber
 } from '../src/shared/deviceIdentity.ts';
+import type { TopologyNode } from '../src/shared/types.ts';
 import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
 
 describe('canonicalEndpointId', () => {
@@ -259,6 +261,8 @@ describe('canonical Wi-Fi 7 MLO merging (Poco F8 Ultra live case)', () => {
             alert_mode: 'normal',
             detect_intruders: false,
             wol_enabled: false,
+            ignore_label_drift: false,
+            location_id: null,
             updated_at: 1000
           }
         ]
@@ -334,5 +338,133 @@ windows_dmi_info{product_serial="To Be Filled By O.E.M.",product_uuid="11223344-
       { ip: '192.168.88.50', mac: null, status: 'conflict' },
       { ip: '192.168.88.60', mac: '08:B3:39:19:27:89', status: 'busy' }
     ]);
+  });
+});
+
+describe('createNodePusher manual linked MAC IP & telemetry merging (CENTRAL-ADMIN live case)', () => {
+  it('propagates ip, source telemetry suffix, and uptime_sec from secondary linked MAC into IP-less primary FDB node', () => {
+    const seen = new Set<string>();
+    const nodes: TopologyNode[] = [];
+    const oui = { lookup: () => null } as unknown as OuiResolver;
+    const pushNode = createNodePusher(seen, nodes, undefined, oui);
+
+    pushNode({
+      id: 'dev:C0:74:AD:DE:E8:B7',
+      name: 'CENTRAL-ADMIN',
+      type: 'host',
+      ip: null,
+      mac: 'C0:74:AD:DE:E8:B7',
+      status: 'up',
+      source: 'fdb',
+      parent_tag: 'CENTRAL-ADMIN'
+    });
+    pushNode({
+      id: 'dev:C0:74:AD:DE:E8:B7',
+      name: '192.168.100.9',
+      type: 'host',
+      ip: '192.168.100.9',
+      mac: 'C0:74:AD:DE:E8:B6',
+      status: 'up',
+      source: 'anchored+snmpv3',
+      cpu_pct: 36.8,
+      mem_used_pct: 65.7,
+      uptime_sec: 75502
+    });
+
+    expect(nodes).toHaveLength(1);
+    const merged = nodes[0];
+    expect(merged?.mac).toBe('C0:74:AD:DE:E8:B7');
+    expect(merged?.ip).toBe('192.168.100.9');
+    expect(merged?.source).toBe('fdb+snmpv3');
+    expect(merged?.cpu_pct).toBe(36.8);
+    expect(merged?.mem_used_pct).toBe(65.7);
+    expect(merged?.uptime_sec).toBe(75502);
+    expect(merged?.linked_macs).toEqual(['C0:74:AD:DE:E8:B6']);
+  });
+
+  it('does not inject ip: null when winner.ip is undefined and loser.ip is null', () => {
+    const seen = new Set<string>();
+    const nodes: TopologyNode[] = [];
+    const oui = { lookup: () => null } as unknown as OuiResolver;
+    const pushNode = createNodePusher(seen, nodes, undefined, oui);
+
+    pushNode({
+      id: 'dev:AA:BB:CC:DD:EE:01',
+      name: 'NodeA',
+      type: 'host',
+      mac: 'AA:BB:CC:DD:EE:01',
+      status: 'up',
+      source: 'fdb'
+    });
+    pushNode({
+      id: 'dev:AA:BB:CC:DD:EE:01',
+      name: 'NodeB',
+      type: 'host',
+      ip: null,
+      mac: 'AA:BB:CC:DD:EE:02',
+      status: 'up',
+      source: 'fdb'
+    });
+
+    expect(nodes).toHaveLength(1);
+    expect(Object.hasOwn(nodes[0]!, 'ip')).toBe(false);
+  });
+
+  it('propagates sys_descr and real_name from SNMP loser into winner without sys_descr even when winner has custom_name', () => {
+    const seen = new Set<string>();
+    const nodes: TopologyNode[] = [];
+    const oui = { lookup: () => null } as unknown as OuiResolver;
+    const overrides = new Map([
+      [
+        'dev:E4:5F:01:3E:99:28',
+        {
+          node_id: 'dev:E4:5F:01:3E:99:28',
+          saved: true,
+          alert_mode: 'critical' as const,
+          display_name: 'ADMIN | 3 | Sistemas IT | Franco Pellegrini | Honeypot',
+          detect_intruders: false,
+          node_kind: null,
+          icon_kind: null,
+          hypervisor_name: null,
+          notes: null,
+          wol_enabled: false,
+          ignore_label_drift: false,
+          location_id: null,
+          updated_at: 1
+        }
+      ]
+    ]);
+    const pushNode = createNodePusher(seen, nodes, overrides, oui);
+
+    pushNode({
+      id: 'dev:E4:5F:01:3E:99:28',
+      name: 'ADMIN | 3 | Sistemas IT | Franco Pellegrini | Honeypot',
+      type: 'host',
+      ip: '192.168.0.253',
+      mac: 'E4:5F:01:3E:99:28',
+      status: 'up',
+      source: 'fdb+arp'
+    });
+    pushNode({
+      id: 'dev:E4:5F:01:3E:99:28',
+      name: 'honeypot.cevt.ar',
+      real_name: 'honeypot.cevt.ar',
+      type: 'host',
+      ip: '192.168.1.253',
+      mac: 'E4:5F:01:3E:99:28',
+      status: 'up',
+      source: 'anchored+snmpv3',
+      sys_descr: 'Linux honeypot.cevt.ar 6.1 arm64',
+      cpu_pct: 1,
+      mem_used_pct: 5
+    });
+
+    expect(nodes).toHaveLength(1);
+    const merged = nodes[0];
+    expect(merged?.sys_descr).toBe('Linux honeypot.cevt.ar 6.1 arm64');
+    expect(merged?.real_name).toBe('honeypot.cevt.ar');
+    expect(merged?.cpu_pct).toBe(1);
+    expect(merged?.mem_used_pct).toBe(5);
+    expect(merged?.all_ips).toEqual(['192.168.0.253', '192.168.1.253']);
   });
 });

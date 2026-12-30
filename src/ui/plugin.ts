@@ -13,6 +13,7 @@ import {
 import type { DeviceKind } from '../shared/deviceKinds.ts';
 import type { ErrorLogListPayload } from '../shared/errorLog.ts';
 import { countUnsavedDescendantsForRouter } from '../shared/intruder.ts';
+import type { LocationRecord } from '../shared/locations.ts';
 import type {
   BulkTelegramBody,
   TelegramMePayload,
@@ -71,8 +72,8 @@ import type { NodePosition } from './layout.ts';
 import { createLegendPanel, DEFAULT_LEGEND_ITEMS } from './legendPanel.ts';
 import { createLoadingRegion, createSkeletonBlock, syncLoadingShell } from './loadingState.ts';
 import { readLocalTopologyPrefs, writeLocalTopologyPrefs } from './localPrefs.ts';
+import { requestLocations, requestSetNodeLocation } from './locationsApi.ts';
 import { createLoginView, type LoginViewHandle } from './loginView.ts';
-import { nodeSize } from './nodeGeometry.ts';
 import { centerViewBoxOnPoint, findMatchingNodeIds } from './nodeSearch.ts';
 import {
   cancelTooltip,
@@ -84,7 +85,7 @@ import {
 import { syncSelectionAura } from './rendererCards.ts';
 import { createSearchPanel } from './searchPanel.ts';
 import { createSettingsPanel } from './settingsPanel.ts';
-import { attachSvgCamera } from './svgCamera.ts';
+import { attachSvgCamera, stabilizeViewBoxByAnchor } from './svgCamera.ts';
 import { hEl, svgEl } from './svgDom.ts';
 import {
   fetchTelegramMeApi,
@@ -92,7 +93,8 @@ import {
   saveBulkTelegramAlertsApi,
   saveNodeTelegramAlertsApi,
   saveTelegramSettingsApi,
-  sendTelegramTestApi
+  sendTelegramTestApi,
+  readErrorDetail
 } from './telegramApi.ts';
 import {
   requestClearTelegramSendLogs,
@@ -164,6 +166,8 @@ export function mountTopologyWidget(
   let currentRefreshMs = options.refreshIntervalMs ?? DEFAULT_REFRESH_MS;
   let currentThresholdsConfig: ThresholdsConfig | undefined;
   let settingsPayload: SettingsApiPayload | null = null;
+  let cachedLocations: LocationRecord[] = [];
+  let locationsLoaded = false;
   const theme = resolveTheme(container, options.theme ?? 'auto');
 
   const root = hEl(
@@ -477,8 +481,15 @@ export function mountTopologyWidget(
     ) {
       return;
     }
-    renderNodeHistoryCharts(detailPanel, node, lastHistory, currentThresholdsConfig);
-    lastDetailHistoryKey = { nodeId: node.id, historyRef: lastHistory };
+    const rendered = renderNodeHistoryCharts(
+      detailPanel,
+      node,
+      lastHistory,
+      currentThresholdsConfig
+    );
+    if (rendered) {
+      lastDetailHistoryKey = { nodeId: node.id, historyRef: lastHistory };
+    }
   };
 
   const closeDetailPanel = (): void => {
@@ -507,10 +518,19 @@ export function mountTopologyWidget(
     settingsPanel.element.style.display = 'none';
   };
 
+  let hoveredNodeId: string | null = null;
+  let lastHoverPos: { readonly clientX: number; readonly clientY: number } | null = null;
+
+  const clearHoveredTooltip = (): void => {
+    hoveredNodeId = null;
+    lastHoverPos = null;
+    cancelTooltip(tooltip);
+  };
+
   const showHistTab = (): void => {
     activeTab = 'hist';
     closeDetailPanel();
-    tooltip.style.display = 'none';
+    clearHoveredTooltip();
     tabHist.classList.add('sb-active');
     tabTopo.classList.remove('sb-active');
     tabSettings.classList.remove('sb-active');
@@ -531,7 +551,7 @@ export function mountTopologyWidget(
     activeTab = 'settings';
     pendingHistDeviceId = null;
     closeDetailPanel();
-    tooltip.style.display = 'none';
+    clearHoveredTooltip();
     tabSettings.classList.add('sb-active');
     tabTopo.classList.remove('sb-active');
     tabHist.classList.remove('sb-active');
@@ -547,6 +567,9 @@ export function mountTopologyWidget(
       settingsPanelSyncedPayload = settingsPayload;
     }
     if (!settingsPayload && isAdminRole()) void fetchSettings();
+    if (isAdminRole() && !locationsLoaded) {
+      void ensureLocationsLoaded();
+    }
     if (isAuthenticated && telegramMePayload === null) {
       void fetchTelegramMe();
     } else if (isAuthenticated && telegramMePayload !== null) {
@@ -980,6 +1003,7 @@ export function mountTopologyWidget(
     stopTimers();
     clearAuthErrorBox();
     unmountLoginView();
+    clearHoveredTooltip();
     destroyDetailPanel(detailPanel);
     closeDetailPanel();
     header.hidden = true;
@@ -1205,6 +1229,25 @@ export function mountTopologyWidget(
       });
     } else {
       toasts.show({ tone: 'error', title: 'No se pudo guardar el nombre' });
+    }
+    return ok;
+  };
+
+  const saveNodeIgnoreLabelDrift = async (nodeId: string, ignore: boolean): Promise<boolean> => {
+    const ok = await runNodeMutation(
+      nodeId,
+      '/topology/node-ignore-label-drift',
+      { id: nodeId, ignore_label_drift: ignore },
+      'updating label drift ignore setting',
+      false
+    );
+    if (ok) {
+      toasts.show({
+        tone: 'ok',
+        title: ignore ? 'Desincronización de etiqueta ignorada' : 'Alerta de etiqueta reactivada'
+      });
+    } else {
+      toasts.show({ tone: 'error', title: 'No se pudo actualizar la preferencia' });
     }
     return ok;
   };
@@ -1453,12 +1496,47 @@ export function mountTopologyWidget(
     return ok;
   };
 
+  const ensureLocationsLoaded = async (): Promise<void> => {
+    if (locationsLoaded || destroyed) return;
+    locationsLoaded = true;
+    try {
+      const locs = await requestLocations(fetchFn, baseUrl);
+      if (destroyed) return;
+      cachedLocations = locs;
+      settingsPanel.refreshLocations(locs);
+      if (selectedNodeId && lastData) {
+        const sel = (lastData.nodes ?? []).find((n) => n.id === selectedNodeId);
+        if (sel) {
+          const inc = (lastData.links ?? []).find((l) => l.target === sel.id);
+          renderSelectedDetail(
+            sel,
+            inc,
+            countUnsavedDescendantsForRouter(lastData.nodes ?? [], lastData.links ?? [], sel.id)
+          );
+        }
+      }
+    } catch (err: unknown) {
+      locationsLoaded = false;
+      if (destroyed) return;
+      const msg = err instanceof Error ? err.message : 'No se pudieron cargar las ubicaciones.';
+      toasts.show({ tone: 'error', title: 'Error al cargar ubicaciones', message: msg });
+    }
+  };
+
+  const saveNodeLocation = async (nodeId: string, locationId: number | null): Promise<void> => {
+    await requestSetNodeLocation(nodeId, locationId, fetchFn, baseUrl);
+    if (!destroyed) await fetchTopology();
+  };
+
   const renderSelectedDetail = (
     node: TopologyNode,
     inc: TopologyLink | undefined,
     unsavedCount: number
   ): void => {
     const admin = isAdminRole();
+    if (admin && !locationsLoaded) {
+      void ensureLocationsLoaded();
+    }
     renderDetailPanel(
       detailPanel,
       node,
@@ -1481,6 +1559,9 @@ export function mountTopologyWidget(
         },
         wolState: wolStates.get(node.id),
         onSaveWolEnabled: admin ? saveNodeWolEnabled : undefined,
+        onSaveIgnoreLabelDrift: admin ? saveNodeIgnoreLabelDrift : undefined,
+        onSaveNodeLocation: admin ? saveNodeLocation : undefined,
+        locations: cachedLocations,
         onWakeNode: admin ? handleWakeNode : undefined,
         canConfigureTelegram: isAuthenticated,
         telegramUsername: currentUsername ?? '',
@@ -1526,11 +1607,7 @@ export function mountTopologyWidget(
       pos = lastPositions.get(node.id);
     }
     if (!pos) return;
-    const size = nodeSize(node);
-    const cx = pos.x + size.w / 2;
-    const cy = pos.y + size.h / 2;
-    vb.x = cx - vb.w / 2;
-    vb.y = cy - vb.h / 2;
+    vb = centerViewBoxOnPoint(vb, pos.x, pos.y);
     userMoved = true;
     applyVbNow();
     scheduleSaveVb();
@@ -1701,10 +1778,65 @@ export function mountTopologyWidget(
     void usersPanel.load(undefined);
   };
 
+  const downloadDbBackup = async (): Promise<void> => {
+    try {
+      const res = await fetchFn(`${baseUrl}/topology/admin/db-backup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      if (res.status === HTTP_UNAUTHORIZED) {
+        handleUnauthorizedResponse();
+        toasts.show({ tone: 'error', title: 'Sesión expirada' });
+        return;
+      }
+      if (res.status === HTTP_FORBIDDEN) {
+        void handleForbiddenDowngrade();
+      }
+      if (!res.ok) {
+        const detail = await readErrorDetail(res, `HTTP ${String(res.status)}`);
+        toasts.show({ tone: 'error', title: `No se pudo descargar el respaldo: ${detail}` });
+        return;
+      }
+      const cd = res.headers.get('content-disposition') ?? '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const rawName = match?.[1] ?? 'snmp-bridge-backup.db';
+      const filename = rawName.replaceAll(/[/\\]/g, '').trim() || 'snmp-bridge-backup.db';
+      const blob = await res.blob();
+      const url = globalThis.URL.createObjectURL(blob);
+      const anchor = globalThis.document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      globalThis.document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      globalThis.URL.revokeObjectURL(url);
+      toasts.show({ tone: 'ok', title: `Respaldo descargado: ${filename}` });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo generar el respaldo de la base de datos.';
+      toasts.show({ tone: 'error', title: msg });
+    }
+  };
+
   const settingsPanel = createSettingsPanel({
     onSave: saveSettings,
+    onDownloadBackup: downloadDbBackup,
     onNotify: (opts) => {
       toasts.show(opts);
+    },
+    locationsFetchFn: fetchFn,
+    locationsBaseUrl: baseUrl,
+    getLocations: () => cachedLocations,
+    getNodes: () => lastData?.nodes ?? [],
+    onLocationsChanged: (next) => {
+      cachedLocations = next;
+      locationsLoaded = true;
+      void fetchTopology();
+    },
+    onLocationsReordered: (next) => {
+      cachedLocations = next;
+      locationsLoaded = true;
     },
     onErrorsOpen: loadErrors,
     onErrorsRefresh: loadErrors,
@@ -1903,6 +2035,7 @@ export function mountTopologyWidget(
   let lastHistory: HistoryPayload | null = null;
   let pendingHistDeviceId: string | null = null;
   let selectedNodeId: string | null = null;
+  let pendingAnchorNodeId: string | null = null;
   const DEFAULT_VB_X = -400;
   const DEFAULT_VB_W = 1320;
   const DEFAULT_VB_H = 760;
@@ -2026,9 +2159,89 @@ export function mountTopologyWidget(
   };
   layoutReady = true;
 
+  const syncHoverTooltipAfterRender = (
+    prevVb: typeof vb,
+    prevPositions: ReadonlyMap<string, NodePosition>,
+    positions: ReadonlyMap<string, NodePosition>,
+    nodeById: ReadonlyMap<string, TopologyNode>,
+    incomingLink: ReadonlyMap<string, TopologyLink>
+  ): void => {
+    const prevHoverPos = hoveredNodeId ? prevPositions.get(hoveredNodeId) : undefined;
+    const nextHoverPos = hoveredNodeId ? positions.get(hoveredNodeId) : undefined;
+    const hoveredNode = hoveredNodeId ? nodeById.get(hoveredNodeId) : undefined;
+    const hoverScreenStable =
+      prevHoverPos !== undefined &&
+      nextHoverPos !== undefined &&
+      Math.abs(nextHoverPos.x - prevHoverPos.x - (vb.x - prevVb.x)) <= 1 &&
+      Math.abs(nextHoverPos.y - prevHoverPos.y - (vb.y - prevVb.y)) <= 1;
+    if (hoveredNodeId && lastHoverPos && hoveredNode && hoverScreenStable) {
+      showTooltip(
+        tooltip,
+        main,
+        lastHoverPos,
+        hoveredNode,
+        incomingLink.get(hoveredNodeId),
+        lastHistory,
+        currentThresholdsConfig,
+        { baseUrl, fetchFn }
+      );
+    } else {
+      clearHoveredTooltip();
+    }
+  };
+
+  const reconcileSearchAfterRender = (
+    nodes: readonly TopologyNode[],
+    incomingLink: ReadonlyMap<string, TopologyLink>
+  ): void => {
+    if (!searchQuery.trim()) {
+      searchMatches = [];
+      searchIndex = -1;
+      return;
+    }
+    const prevId = searchIndex >= 0 ? searchMatches[searchIndex] : undefined;
+    searchMatches = findMatchingNodeIds(nodes, incomingLink, searchQuery);
+    if (searchMatches.length === 0) {
+      searchIndex = -1;
+    } else if (prevId && searchMatches.includes(prevId)) {
+      searchIndex = searchMatches.indexOf(prevId);
+    } else {
+      searchIndex = Math.min(Math.max(0, searchIndex), searchMatches.length - 1);
+    }
+  };
+
+  const applyPostRenderCamera = (
+    prevVb: typeof vb,
+    prevPositions: ReadonlyMap<string, NodePosition>,
+    positions: ReadonlyMap<string, NodePosition>,
+    overrideAnchorId: string | null
+  ): void => {
+    if (prevPositions.size === 0) {
+      if (!userMoved && lastBounds) applyBounds(lastBounds);
+      return;
+    }
+    const stabilized = stabilizeViewBoxByAnchor(prevVb, prevPositions, positions, [
+      overrideAnchorId,
+      selectedNodeId,
+      hoveredNodeId
+    ]);
+    if (!stabilized) {
+      if (!userMoved && lastBounds) applyBounds(lastBounds);
+      return;
+    }
+    if (stabilized.shifted) {
+      vb = stabilized.vb;
+      applyVbNow();
+      if (userMoved) scheduleSaveVb();
+    }
+  };
+
   const renderGraph = (data: TopologyPayload, forceDetailRefresh = false): void => {
+    const prevPositions = lastPositions;
+    const prevVb = vb;
+    const overrideAnchorId = pendingAnchorNodeId;
+    pendingAnchorNodeId = null;
     if (!userMoved) readTopoSize();
-    tooltip.style.display = 'none';
     lastData = data;
     syncWolStatesFromTopology(data);
     syncCollapsedArpFromStorage(data);
@@ -2044,7 +2257,10 @@ export function mountTopologyWidget(
       collapsedArpParents,
       onToggleArpSection: (parentId) => {
         toggleArpCollapsed(parentId);
-        if (lastData) renderGraph(lastData);
+        if (lastData) {
+          pendingAnchorNodeId = parentId;
+          renderGraph(lastData);
+        }
       },
       selectedNodeId,
       isDragging: () => camera.isDragging(),
@@ -2057,39 +2273,37 @@ export function mountTopologyWidget(
         if (expandedParents.has(nodeId)) expandedParents.delete(nodeId);
         else expandedParents.add(nodeId);
         writeLocalTopologyPrefs(baseUrl, { expanded_parents: [...expandedParents] });
-        if (lastData) renderGraph(lastData);
+        if (lastData) {
+          pendingAnchorNodeId = nodeId;
+          renderGraph(lastData);
+        }
       },
       onToggleQueues: (nodeId) => {
         toggleQueuesCollapsed(nodeId);
-        if (lastData) renderGraph(lastData);
+        if (lastData) {
+          pendingAnchorNodeId = nodeId;
+          renderGraph(lastData);
+        }
       },
-      onHoverNode: (ev, node, inc) =>
-        showTooltip(tooltip, main, ev, node, inc, lastHistory, currentThresholdsConfig),
-      onLeaveNode: () => {
-        cancelTooltip(tooltip);
+      onHoverNode: (ev, node, inc) => {
+        hoveredNodeId = node.id;
+        lastHoverPos = { clientX: ev.clientX, clientY: ev.clientY };
+        showTooltip(tooltip, main, lastHoverPos, node, inc, lastHistory, currentThresholdsConfig, {
+          baseUrl,
+          fetchFn
+        });
       },
+      onLeaveNode: clearHoveredTooltip,
       onFitBounds: (b) => {
         lastBounds = b;
-        if (!userMoved) applyBounds(b);
       }
     });
+    applyPostRenderCamera(prevVb, prevPositions, positions, overrideAnchorId);
     lastNodeById = nodeById;
     lastIncomingLink = incomingLink;
     lastPositions = positions;
-    if (searchQuery.trim()) {
-      const prevId = searchIndex >= 0 ? searchMatches[searchIndex] : undefined;
-      searchMatches = findMatchingNodeIds(data.nodes ?? [], incomingLink, searchQuery);
-      if (searchMatches.length === 0) {
-        searchIndex = -1;
-      } else if (prevId && searchMatches.includes(prevId)) {
-        searchIndex = searchMatches.indexOf(prevId);
-      } else {
-        searchIndex = Math.min(Math.max(0, searchIndex), searchMatches.length - 1);
-      }
-    } else {
-      searchMatches = [];
-      searchIndex = -1;
-    }
+    syncHoverTooltipAfterRender(prevVb, prevPositions, positions, nodeById, incomingLink);
+    reconcileSearchAfterRender(data.nodes ?? [], incomingLink);
     applySearchHighlight();
     alertsPanel.update(data.nodes ?? [], alertsById, currentThresholdsConfig);
     const editingAlias = !forceDetailRefresh && isDetailAliasEditing(detailPanel);
@@ -2518,6 +2732,7 @@ export function mountTopologyWidget(
       movesPanel.destroy();
       telegramLogsPanel.destroy();
       usersPanel.destroy();
+      clearHoveredTooltip();
       destroyTooltipCache(tooltip);
       destroyDetailPanel(detailPanel);
       searchPanel.destroy();

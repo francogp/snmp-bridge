@@ -1018,4 +1018,176 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
     expect(spoofAnoms).toHaveLength(1);
     expect(spoofAnoms[0]?.kind).toBe('mac_spoof_simultaneous');
   });
+
+  it('keeps router and switch deviceName instead of LLDP childPort (e.g. bridge/ether7)', () => {
+    const rootRouter = makeRouterDevice(
+      'router',
+      '192.168.1.1',
+      'OFI-CEVT-001361',
+      ['00:11:22:33:44:01'],
+      1,
+      'SFP-1-WAN'
+    );
+    const parentSw: ManagedDevice = {
+      id: 'switch:192.168.1.130',
+      ip: '192.168.1.130',
+      name: 'PLANTA-001008',
+      role: 'switch',
+      version: '3',
+      sys_descr: 'CBS250',
+      macs: new Set(['00:11:22:33:44:02']),
+      metrics: {
+        ports: [
+          {
+            if_index: 1,
+            port: 'GigabitEthernet1',
+            display: 'GigabitEthernet1',
+            label: '',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          },
+          {
+            if_index: 4,
+            port: 'GigabitEthernet4',
+            display: 'GigabitEthernet4',
+            label: '',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          },
+          {
+            if_index: 5,
+            port: 'GigabitEthernet5',
+            display: 'GigabitEthernet5',
+            label: '',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: {
+        fdb: [
+          { mac: '00:11:22:33:44:01', bridge_port: 1, if_index: 1, status: 3 },
+          { mac: '48:A9:8A:C8:AD:72', bridge_port: 4, if_index: 4, status: 3 },
+          { mac: '00:11:22:33:44:03', bridge_port: 5, if_index: 5, status: 3 }
+        ]
+      },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+    const telRouter: ManagedDevice = {
+      ...makeRouterDevice(
+        'router:192.168.100.3',
+        '192.168.100.3',
+        'TEL-001383',
+        ['48:A9:8A:C8:AD:72'],
+        7,
+        'ether7'
+      ),
+      topo: { default_wan_if_indices: [], arp: [] }
+    };
+    const edgeSw: ManagedDevice = {
+      id: 'switch:192.168.1.131',
+      ip: '192.168.1.131',
+      name: 'SW-EDGE-000100',
+      role: 'switch',
+      version: '2c',
+      sys_descr: 'SwOS',
+      macs: new Set(['00:11:22:33:44:03']),
+      metrics: {
+        ports: [
+          {
+            if_index: 1,
+            port: 'sfp1',
+            display: 'sfp1',
+            label: '',
+            status: 'up',
+            speed_mbps: 1000,
+            in_octets: 0,
+            out_octets: 0
+          }
+        ]
+      },
+      topo: { fdb: [] },
+      last_ok_ts: 1000,
+      miss_count: 0
+    };
+    const settings = loadSettings({
+      ...TEST_AUTH_ENV,
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+      BRIDGE_DB_PATH: ':memory:',
+      LAN_CIDR: '192.168.1.0/24',
+      ROUTER_ENABLED: 'true',
+      ROUTER_HOST: '192.168.1.1',
+      ROUTER_SNMP_USER: 'mon',
+      ROUTER_SNMP_AUTH_PASS: 'auth-pass-12345',
+      ROUTER_SNMP_PRIV_PASS: 'priv-pass-12345',
+      SWITCH_ENABLED: 'false',
+      NVR_ENABLED: 'false',
+      TPLINK_ENABLED: 'false',
+      OUI_LOOKUP_ENABLED: 'false'
+    });
+    const lldpById = new Map([
+      [
+        parentSw.id,
+        [
+          {
+            local_port_num: 4,
+            local_port: 'GigabitEthernet4',
+            rem_chassis_mac: '48:A9:8A:C8:AD:72',
+            rem_sys_name: 'TEL-001383',
+            rem_port_id: 'bridge/ether7'
+          },
+          {
+            local_port_num: 5,
+            local_port: 'GigabitEthernet5',
+            rem_chassis_mac: '00:11:22:33:44:03',
+            rem_sys_name: 'SW-EDGE-000100',
+            rem_port_id: 'sfp1'
+          }
+        ]
+      ]
+    ]);
+    const res = buildTopologyPayload({
+      settings,
+      devices: new Map<string, ManagedDevice>([
+        [rootRouter.id, rootRouter],
+        [parentSw.id, parentSw],
+        [telRouter.id, telRouter],
+        [edgeSw.id, edgeSw]
+      ]),
+      lldpById,
+      lastParents: new Map(),
+      macFlapState: createMacFlapTrackerState(),
+      oui: { lookup: () => null } as unknown as OuiResolver,
+      nvrData: null,
+      nvrLastErr: null,
+      wifiData: { aps: [], clients: [], stale: false },
+      dhcpLeases: new Map(),
+      nodeIdentities: new Map(),
+      hostSnmpStats: new Map(),
+      nowTs: 1000
+    });
+
+    const telNode = res.payload.nodes.find((n) => n.id === telRouter.id);
+    const edgeNode = res.payload.nodes.find((n) => n.id === edgeSw.id);
+    expect(telNode?.name).toBe('TEL-001383');
+    expect(telNode?.real_name).toBe('TEL-001383');
+    expect(edgeNode?.name).toBe('SW-EDGE-000100');
+    expect(edgeNode?.real_name).toBe('SW-EDGE-000100');
+
+    const telLink = res.payload.links.find(
+      (l) => l.source === parentSw.id && l.target === telRouter.id
+    );
+    const edgeLink = res.payload.links.find(
+      (l) => l.source === parentSw.id && l.target === edgeSw.id
+    );
+    expect(telLink?.label).toBe('GigabitEthernet4');
+    expect(edgeLink?.label).toBe('GigabitEthernet5');
+  });
 });

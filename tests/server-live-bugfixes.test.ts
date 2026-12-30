@@ -229,8 +229,8 @@ describe('live bugfixes regression suite', () => {
     const db = new MetricsDB(dbPath, 7);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(16);
-      expect(db.getMeta('schema_version')).toBe('16');
+      expect(SCHEMA_VERSION).toBe(19);
+      expect(db.getMeta('schema_version')).toBe('19');
       expect(db.getNodeOverrides().get('host:AA:BB')?.display_name).toBe('Saved PC');
       expect(db.getNodeOverrides().get('host:AA:BB')?.alert_mode).toBe('critical');
       expect(db.getOfflineNodes().get('host:AA:BB')?.last_band).toBeNull();
@@ -339,6 +339,8 @@ describe('live bugfixes regression suite', () => {
               alert_mode: 'critical',
               detect_intruders: true,
               wol_enabled: false,
+              ignore_label_drift: false,
+              location_id: null,
               icon_kind: null,
               hypervisor_name: null,
               notes: null,

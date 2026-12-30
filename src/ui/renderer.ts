@@ -1,6 +1,11 @@
 /**
  * SVG topology renderer using orthogonal shared-trunk bus routing and textContent-only escaping.
  */
+import {
+  DEFAULT_ACTIVITY_VIEW_DAYS,
+  type NodeActivityPayload,
+  sliceIntervalsByDay
+} from '../shared/activityIntervals.ts';
 import { getNodeAlerts, type NodeAlert } from '../shared/nodeAlerts.ts';
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type {
@@ -12,6 +17,7 @@ import type {
   TopologyPayload
 } from '../shared/types.ts';
 import { buildNodeFields } from './detailFields.ts';
+import { isQueuesCollapsed } from './gauges.ts';
 import { renderNodeHistorySparklines } from './historyView.ts';
 import {
   ARP_HEADER_H,
@@ -26,8 +32,10 @@ import {
   createIntruderHazardPattern,
   HIGH_ALERT_MOTION_THRESHOLD,
   nextHazardPatternId,
+  type NodeCardCallbacks,
+  type NodeDispatchRef,
   renderTopologyNode,
-  type NodeCardCallbacks
+  syncSelectionAura
 } from './rendererCards.ts';
 import { renderTopologyLink } from './rendererLinks.ts';
 import { hEl, svgEl } from './svgDom.ts';
@@ -186,14 +194,226 @@ export function destroyTooltipCache(tooltip: HTMLElement): void {
   tooltipCaches.delete(tooltip);
 }
 
+const TOOLTIP_HEADER_KEYS = new Set(['Nombre', 'IP', 'Fabricante', 'Tiempo activo', 'Alertas']);
+const TOOLTIP_CHIP_KEYS = new Set([
+  'Estado',
+  'CPU',
+  'RAM',
+  'Temp',
+  'Temp HDD',
+  'Disco',
+  'Puertos',
+  'Banda',
+  'Señal',
+  'Velocidad TX/RX',
+  'Cámaras',
+  'Tráfico',
+  'Ventilador'
+]);
+
+const TOOLTIP_ACTIVITY_TTL_MS = 60_000;
+const TOOLTIP_ACTIVITY_FULL_DAY_SEC = 86_400;
+const TOOLTIP_ACTIVITY_PCT_FULL = 100;
+const TOOLTIP_ACTIVITY_MIN_SEG_PCT = 0.6;
+const TOOLTIP_ACTIVITY_UPTIME_OK_PCT = 90;
+
+export interface TooltipActivityOptions {
+  readonly baseUrl: string;
+  readonly fetchFn?: typeof fetch;
+}
+
+interface ActivityCacheEntry {
+  readonly ts: number;
+  readonly payload: NodeActivityPayload | null;
+}
+
+const tooltipActivityCache = new Map<string, ActivityCacheEntry>();
+
+function renderTooltipActivityBody(
+  bodyEl: HTMLElement,
+  pctEl: HTMLElement,
+  payload: NodeActivityPayload | null
+): void {
+  bodyEl.textContent = '';
+  if (!payload || payload.intervals.length === 0) {
+    pctEl.textContent = '';
+    pctEl.classList.remove('is-ok');
+    bodyEl.appendChild(hEl('div', 'sb-tt-activity-empty', 'Sin actividad registrada'));
+    return;
+  }
+  const uptimeText = payload.uptime_pct === null ? '—' : `${String(payload.uptime_pct)}%`;
+  pctEl.textContent = uptimeText;
+  pctEl.classList.toggle(
+    'is-ok',
+    payload.uptime_pct !== null && payload.uptime_pct >= TOOLTIP_ACTIVITY_UPTIME_OK_PCT
+  );
+  const buckets = sliceIntervalsByDay(
+    payload.intervals,
+    DEFAULT_ACTIVITY_VIEW_DAYS,
+    Temporal.Now.instant().epochMilliseconds
+  );
+  for (const bucket of buckets) {
+    const row = hEl('div', 'sb-activity-row sb-tt-activity-row');
+    row.appendChild(hEl('span', 'sb-activity-day sb-tt-activity-day', bucket.label));
+    const track = hEl('div', 'sb-activity-track sb-tt-activity-track');
+    for (const seg of bucket.segments) {
+      const leftPct =
+        ((seg.start_ts - bucket.dayStartTs) / TOOLTIP_ACTIVITY_FULL_DAY_SEC) *
+        TOOLTIP_ACTIVITY_PCT_FULL;
+      const rawWidth =
+        ((seg.end_ts - seg.start_ts) / TOOLTIP_ACTIVITY_FULL_DAY_SEC) * TOOLTIP_ACTIVITY_PCT_FULL;
+      const bar = hEl(
+        'div',
+        seg.state === 'up' ? 'sb-activity-seg is-up' : 'sb-activity-seg is-down'
+      );
+      bar.style.left = `${Math.max(0, Math.min(TOOLTIP_ACTIVITY_PCT_FULL, leftPct)).toFixed(2)}%`;
+      bar.style.width = `${Math.max(
+        TOOLTIP_ACTIVITY_MIN_SEG_PCT,
+        Math.min(TOOLTIP_ACTIVITY_PCT_FULL - Math.max(0, leftPct), rawWidth)
+      ).toFixed(2)}%`;
+      track.appendChild(bar);
+    }
+    row.appendChild(track);
+    bodyEl.appendChild(row);
+  }
+}
+
+function appendTooltipActivitySection(
+  tooltip: HTMLElement,
+  node: TopologyNode,
+  activityOpts: TooltipActivityOptions | undefined
+): void {
+  if (!activityOpts || node.type === 'hub' || node.type === 'wan') return;
+  const section = hEl('div', 'sb-tt-activity');
+  const head = hEl('div', 'sb-tt-activity-head');
+  head.appendChild(
+    hEl('span', 'sb-tt-activity-title', `Uptime (${String(DEFAULT_ACTIVITY_VIEW_DAYS)}d)`)
+  );
+  const pctEl = hEl('span', 'sb-tt-activity-pct');
+  head.appendChild(pctEl);
+  const bodyEl = hEl('div', 'sb-tt-activity-body');
+  section.append(head, bodyEl);
+  tooltip.appendChild(section);
+
+  const cached = tooltipActivityCache.get(node.id);
+  const now = Temporal.Now.instant().epochMilliseconds;
+  if (cached && now - cached.ts < TOOLTIP_ACTIVITY_TTL_MS) {
+    renderTooltipActivityBody(bodyEl, pctEl, cached.payload);
+    return;
+  }
+
+  bodyEl.appendChild(hEl('div', 'sb-tt-activity-empty', 'Cargando…'));
+  const fetchImpl = activityOpts.fetchFn ?? globalThis.fetch?.bind(globalThis);
+  if (!fetchImpl) return;
+  const params = new URLSearchParams({
+    node_id: node.id,
+    days: String(DEFAULT_ACTIVITY_VIEW_DAYS)
+  });
+  const base = activityOpts.baseUrl.replace(/\/+$/, '');
+  const requestedNodeId = node.id;
+  const loadTooltipActivity = async (): Promise<void> => {
+    let payload: NodeActivityPayload | null = null;
+    try {
+      const res = await fetchImpl(`${base}/topology/activity?${params.toString()}`);
+      if (res.ok) {
+        payload = (await res.json()) as NodeActivityPayload;
+      }
+    } catch {
+      payload = null;
+    }
+    tooltipActivityCache.set(requestedNodeId, {
+      ts: Temporal.Now.instant().epochMilliseconds,
+      payload
+    });
+    const active = tooltipCaches.get(tooltip);
+    if (active?.node.id === requestedNodeId && section.isConnected) {
+      renderTooltipActivityBody(bodyEl, pctEl, payload);
+    }
+  };
+  void loadTooltipActivity();
+}
+
+function renderTooltipContent(
+  tooltip: HTMLElement,
+  node: TopologyNode,
+  linkInfo: TopologyLink | undefined,
+  history: HistoryPayload | null | undefined,
+  thresholdsConfig: ThresholdsConfig | undefined,
+  activityOpts: TooltipActivityOptions | undefined
+): void {
+  tooltip.textContent = '';
+  const allFields = buildNodeFields(node, linkInfo, thresholdsConfig);
+  const byKey = new Map(allFields.map((f) => [f.k, f.v]));
+  const alerts = getNodeAlerts(node, thresholdsConfig);
+  const hasDriftAlert = alerts.some((a) => a.category === 'label_drift');
+
+  const head = hEl('div', 'sb-tt-head');
+  const headMain = hEl('div', 'sb-tt-head-main');
+  headMain.appendChild(hEl('div', 'sb-tt-title', byKey.get('Nombre') ?? node.name));
+  const subParts = [byKey.get('IP') ?? node.mac ?? null, byKey.get('Fabricante') ?? null].filter(
+    (v): v is string => Boolean(v)
+  );
+  if (subParts.length) {
+    headMain.appendChild(hEl('div', 'sb-tt-sub', subParts.join(' · ')));
+  }
+  head.appendChild(headMain);
+  const uptimeVal = byKey.get('Tiempo activo');
+  if (uptimeVal) {
+    head.appendChild(hEl('span', 'sb-tt-uptime', uptimeVal));
+  }
+  tooltip.appendChild(head);
+
+  if (alerts.length) {
+    const alertsWrap = hEl('div', 'sb-tt-alerts');
+    for (const a of alerts) {
+      const cls =
+        a.level === 'crit' ? 'sb-tt-alert sb-tt-alert-crit' : 'sb-tt-alert sb-tt-alert-warn';
+      alertsWrap.appendChild(hEl('div', cls, a.label));
+    }
+    tooltip.appendChild(alertsWrap);
+  }
+
+  const remaining = allFields.filter(
+    (f) => !TOOLTIP_HEADER_KEYS.has(f.k) && !(hasDriftAlert && f.k === 'Etiqueta puerto')
+  );
+  const chipFields = remaining.filter((f) => TOOLTIP_CHIP_KEYS.has(f.k));
+  const rowFields = remaining.filter((f) => !TOOLTIP_CHIP_KEYS.has(f.k));
+
+  if (chipFields.length) {
+    const chips = hEl('div', 'sb-tt-chips');
+    for (const f of chipFields) {
+      const chip = hEl('span', 'sb-tt-chip');
+      chip.appendChild(hEl('span', 'sb-tt-chip-k', f.k));
+      chip.appendChild(hEl('strong', 'sb-tt-chip-v', f.v));
+      chips.appendChild(chip);
+    }
+    tooltip.appendChild(chips);
+  }
+
+  if (rowFields.length) {
+    const rows = hEl('div', 'sb-tt-rows');
+    for (const f of rowFields) {
+      const row = hEl('div', 'sb-tt-row');
+      row.appendChild(hEl('span', 'sb-tt-row-k', f.k));
+      row.appendChild(hEl('span', 'sb-tt-row-v', f.v));
+      rows.appendChild(row);
+    }
+    tooltip.appendChild(rows);
+  }
+
+  renderNodeHistorySparklines(tooltip, node, history);
+  appendTooltipActivitySection(tooltip, node, activityOpts);
+}
+
 export function showTooltip(
   tooltip: HTMLElement,
   hostContainer: HTMLElement,
-  event: MouseEvent,
+  event: Pick<MouseEvent, 'clientX' | 'clientY'>,
   node: TopologyNode,
   linkInfo?: TopologyLink,
   history?: HistoryPayload | null,
-  thresholdsConfig?: ThresholdsConfig
+  thresholdsConfig?: ThresholdsConfig,
+  activityOpts?: TooltipActivityOptions
 ): void {
   const existing = tooltipCaches.get(tooltip);
   const needsContent =
@@ -205,16 +425,7 @@ export function showTooltip(
   let activeCache: TooltipCache;
 
   if (needsContent) {
-    tooltip.textContent = '';
-    for (const f of buildNodeFields(node, linkInfo, thresholdsConfig).filter(
-      (fld) => fld.critical
-    )) {
-      const line = hEl('div');
-      line.appendChild(hEl('strong', '', `${f.k}: `));
-      line.appendChild(document.createTextNode(f.v));
-      tooltip.appendChild(line);
-    }
-    renderNodeHistorySparklines(tooltip, node, history);
+    renderTooltipContent(tooltip, node, linkInfo, history, thresholdsConfig, activityOpts);
     tooltip.style.visibility = 'hidden';
     tooltip.style.display = 'block';
     tooltip.style.transform = 'translate3d(0, 0, 0)';
@@ -388,6 +599,244 @@ function renderArpSectionHeaders(
   }
 }
 
+interface CachedNodeEntry {
+  el: SVGGElement;
+  sig: string;
+  dispatch: NodeDispatchRef;
+}
+
+interface SvgSceneCache {
+  defs: SVGDefsElement | null;
+  hazardPatternId: string | undefined;
+  lastHasIntruder: boolean;
+  lastMotionReduced: boolean | null;
+  linkLayer: SVGGElement;
+  labelLayer: SVGGElement;
+  arpLayer: SVGGElement;
+  nodeLayer: SVGGElement;
+  nodeEntries: Map<string, CachedNodeEntry>;
+  linksSig: string;
+  lastSelectedId: string | null;
+  lastShowStatusEar: boolean;
+  onToggleArpSection: ((parentId: string) => void) | undefined;
+}
+
+const svgSceneCaches = new WeakMap<SVGSVGElement, SvgSceneCache>();
+
+function getOrCreateSvgSceneCache(svg: SVGSVGElement): SvgSceneCache {
+  const existing = svgSceneCaches.get(svg);
+  if (
+    existing &&
+    existing.nodeLayer.parentNode === svg &&
+    existing.linkLayer.parentNode === svg &&
+    existing.labelLayer.parentNode === svg &&
+    existing.arpLayer.parentNode === svg
+  ) {
+    return existing;
+  }
+  const linkLayer = svgEl('g', { class: 'sb-layer-links' });
+  const labelLayer = svgEl('g', { class: 'sb-layer-labels' });
+  const arpLayer = svgEl('g', { class: 'sb-layer-arp-headers' });
+  const nodeLayer = svgEl('g', { class: 'sb-layer-nodes' });
+  svg.replaceChildren(linkLayer, labelLayer, arpLayer, nodeLayer);
+  const created: SvgSceneCache = {
+    defs: null,
+    hazardPatternId: undefined,
+    lastHasIntruder: false,
+    lastMotionReduced: null,
+    linkLayer,
+    labelLayer,
+    arpLayer,
+    nodeLayer,
+    nodeEntries: new Map(),
+    linksSig: '',
+    lastSelectedId: null,
+    lastShowStatusEar: true,
+    onToggleArpSection: undefined
+  };
+  svgSceneCaches.set(svg, created);
+  return created;
+}
+
+function buildNodeRenderSig(
+  n: TopologyNode,
+  p: NodePosition,
+  hiddenCount: number,
+  collapsibleCount: number,
+  alerts: readonly NodeAlert[],
+  cb: RenderCallbacks,
+  motionReduced: boolean
+): string {
+  return JSON.stringify([
+    { ...n, last_seen_ts: undefined, delete_at_ts: undefined },
+    p.x,
+    p.y,
+    hiddenCount,
+    collapsibleCount,
+    cb.expandAllHosts,
+    cb.expandedParents.has(n.id),
+    n.type === 'router' ? isQueuesCollapsed(n.id) : false,
+    Boolean(cb.onToggleQueues),
+    Boolean(cb.onWakeNode),
+    cb.showStatusEar !== false,
+    motionReduced,
+    cb.wolStates?.get(n.id) ?? null,
+    alerts,
+    cb.thresholdsConfig ?? null
+  ]);
+}
+
+function buildTargetLinkSig(tgt: TopologyNode | undefined): unknown[] {
+  return [
+    tgt?.type ?? '',
+    tgt?.zone ?? '',
+    tgt?.source ?? '',
+    tgt?.alert_mode ?? '',
+    tgt?.status ?? '',
+    tgt?.is_intruder === true,
+    tgt?.is_hypervisor === true,
+    tgt?.wol_enabled === true,
+    tgt?.wol_standby === true,
+    tgt && 'dropped' in tgt ? tgt.dropped === true : false,
+    tgt && 'uplink_ports' in tgt ? (tgt.uplink_ports ?? null) : null,
+    tgt && 'band' in tgt ? (tgt.band ?? null) : null,
+    tgt && 'rssi' in tgt ? (tgt.rssi ?? null) : null,
+    tgt && 'tx_rate_mbps' in tgt ? (tgt.tx_rate_mbps ?? null) : null
+  ];
+}
+
+function buildLinksRenderSig(
+  links: readonly TopologyLink[],
+  positionsMap: ReadonlyMap<string, NodePosition>,
+  nodeById: ReadonlyMap<string, TopologyNode>,
+  sizeById: ReadonlyMap<string, { w: number; h: number }>,
+  arpSections: readonly ArpSectionLayout[]
+): string {
+  const linkParts = links.map((l) => {
+    const a = positionsMap.get(l.source);
+    const b = positionsMap.get(l.target);
+    if (!a || !b) return null;
+    const src = nodeById.get(l.source);
+    const srcSize = sizeById.get(l.source);
+    const tgtSize = sizeById.get(l.target);
+    return [
+      l.source,
+      l.target,
+      l.status ?? '',
+      l.label ?? '',
+      l.band ?? '',
+      l.rssi ?? null,
+      l.rx_mbps ?? null,
+      l.tx_mbps ?? null,
+      l.speed_mbps ?? null,
+      l.anchored === true,
+      l.quality ?? null,
+      a.x,
+      a.y,
+      a.railX ?? null,
+      a.lateralWan === true,
+      b.x,
+      b.y,
+      b.railX ?? null,
+      b.lateralPublic === true,
+      src?.type ?? '',
+      srcSize?.w ?? 0,
+      srcSize?.h ?? 0,
+      ...buildTargetLinkSig(nodeById.get(l.target)),
+      tgtSize?.w ?? 0,
+      tgtSize?.h ?? 0
+    ];
+  });
+  const arpParts = arpSections.map((sec) => {
+    const pPos = positionsMap.get(sec.parentId);
+    const pSize = sizeById.get(sec.parentId);
+    return [
+      sec.parentId,
+      sec.x,
+      sec.y,
+      sec.width,
+      sec.count,
+      sec.collapsed,
+      pPos?.x ?? 0,
+      pPos?.y ?? 0,
+      pSize?.w ?? 0,
+      pSize?.h ?? 0
+    ];
+  });
+  return JSON.stringify([linkParts, arpParts]);
+}
+
+function syncHazardPatternDefs(
+  svg: SVGSVGElement,
+  cache: SvgSceneCache,
+  opts: { readonly hasIntruder: boolean; readonly motionReduced: boolean }
+): void {
+  const { hasIntruder, motionReduced } = opts;
+  if (hasIntruder && !cache.hazardPatternId) {
+    cache.hazardPatternId = nextHazardPatternId();
+  }
+  if (
+    hasIntruder === cache.lastHasIntruder &&
+    (!hasIntruder || motionReduced === cache.lastMotionReduced)
+  ) {
+    return;
+  }
+  if (hasIntruder && cache.hazardPatternId) {
+    const nextDefs = svgEl('defs');
+    nextDefs.appendChild(createIntruderHazardPattern(cache.hazardPatternId, !motionReduced));
+    if (cache.defs) cache.defs.replaceWith(nextDefs);
+    else svg.insertBefore(nextDefs, cache.linkLayer);
+    cache.defs = nextDefs;
+  } else if (cache.defs) {
+    cache.defs.remove();
+    cache.defs = null;
+  }
+  cache.lastHasIntruder = hasIntruder;
+  cache.lastMotionReduced = motionReduced;
+}
+
+function rebuildLinksAndHeaders(
+  cache: SvgSceneCache,
+  links: readonly TopologyLink[],
+  positionsMap: ReadonlyMap<string, NodePosition>,
+  nodeById: ReadonlyMap<string, TopologyNode>,
+  sizeById: ReadonlyMap<string, { w: number; h: number }>,
+  arpSections: readonly ArpSectionLayout[]
+): void {
+  const nextLinksSig = buildLinksRenderSig(links, positionsMap, nodeById, sizeById, arpSections);
+  if (nextLinksSig === cache.linksSig) return;
+  cache.linksSig = nextLinksSig;
+  const nextLinkLayer = svgEl('g', { class: 'sb-layer-links' });
+  const nextLabelLayer = svgEl('g', { class: 'sb-layer-labels' });
+  const nextArpLayer = svgEl('g', { class: 'sb-layer-arp-headers' });
+  const arpSectionByParent = new Map(arpSections.map((sec) => [sec.parentId, sec]));
+  for (const l of links) {
+    const a = positionsMap.get(l.source);
+    const b = positionsMap.get(l.target);
+    if (!a || !b) continue;
+    const tgt = nodeById.get(l.target);
+    const sec = tgt && isInactiveOrArpHost(tgt) ? arpSectionByParent.get(l.source) : undefined;
+    const arpHeaderAnchor =
+      sec && !sec.collapsed ? { x: sec.x, bottomY: sec.y + ARP_HEADER_H } : undefined;
+    renderTopologyLink(
+      nextLinkLayer,
+      nextLabelLayer,
+      l,
+      a,
+      b,
+      nodeById.get(l.source),
+      tgt,
+      arpHeaderAnchor
+    );
+  }
+  renderArpSectionHeaders(nextArpLayer, nextLinkLayer, arpSections, positionsMap, sizeById, (p) =>
+    cache.onToggleArpSection?.(p)
+  );
+  cache.linkLayer.replaceChildren(...nextLinkLayer.childNodes);
+  cache.labelLayer.replaceChildren(...nextLabelLayer.childNodes);
+  cache.arpLayer.replaceChildren(...nextArpLayer.childNodes);
+}
+
 export function renderTopologySvg(
   svg: SVGSVGElement,
   data: TopologyPayload,
@@ -412,13 +861,16 @@ export function renderTopologySvg(
     if (n.is_intruder) hasIntruder = true;
   }
   const motionReduced = alertedCount > HIGH_ALERT_MOTION_THRESHOLD;
-  const hazardPatternId = hasIntruder ? nextHazardPatternId() : undefined;
-  let defs: SVGDefsElement | undefined;
-  if (hazardPatternId) {
-    defs = svgEl('defs');
-    defs.appendChild(createIntruderHazardPattern(hazardPatternId, !motionReduced));
-  }
-  const enrichedCb: RenderCallbacks = { ...cb, sizeById, alertsById, hazardPatternId };
+  const cache = getOrCreateSvgSceneCache(svg);
+  cache.onToggleArpSection = cb.onToggleArpSection;
+  syncHazardPatternDefs(svg, cache, { hasIntruder, motionReduced });
+
+  const enrichedCb: RenderCallbacks = {
+    ...cb,
+    sizeById,
+    alertsById,
+    hazardPatternId: hasIntruder ? cache.hazardPatternId : undefined
+  };
   const { positions, hiddenHostCounts, collapsibleHostCounts, arpSections, bounds } = computeLayout(
     nodes,
     links,
@@ -434,54 +886,72 @@ export function renderTopologySvg(
   const hiddenMap = new Map(Object.entries(hiddenHostCounts));
   const collapsibleMap = new Map(Object.entries(collapsibleHostCounts));
 
-  const linkLayer = svgEl('g', { class: 'sb-layer-links' });
-  const labelLayer = svgEl('g');
-  const nodeLayer = svgEl('g', { class: 'sb-layer-nodes' });
+  rebuildLinksAndHeaders(cache, links, positionsMap, nodeById, sizeById, arpSections);
 
-  const arpSectionByParent = new Map(arpSections.map((sec) => [sec.parentId, sec]));
-  for (const l of links) {
-    const a = positionsMap.get(l.source);
-    const b = positionsMap.get(l.target);
-    if (a && b) {
-      const tgt = nodeById.get(l.target);
-      const sec = tgt && isInactiveOrArpHost(tgt) ? arpSectionByParent.get(l.source) : undefined;
-      const arpHeaderAnchor =
-        sec && !sec.collapsed ? { x: sec.x, bottomY: sec.y + ARP_HEADER_H } : undefined;
-      renderTopologyLink(
-        linkLayer,
-        labelLayer,
-        l,
-        a,
-        b,
-        nodeById.get(l.source),
-        tgt,
-        arpHeaderAnchor
-      );
-    }
-  }
-  renderArpSectionHeaders(
-    nodeLayer,
-    linkLayer,
-    arpSections,
-    positionsMap,
-    sizeById,
-    cb.onToggleArpSection
-  );
+  const nextSelectedId = cb.selectedNodeId ?? null;
+  const nextShowStatusEar = cb.showStatusEar !== false;
+  let selectedNodeRebuilt = false;
+  const seenIds = new Set<string>();
+
   for (const n of nodes) {
     const p = positionsMap.get(n.id);
-    if (p) {
-      renderTopologyNode(
-        nodeLayer,
-        n,
-        p,
-        incomingLink.get(n.id),
-        hiddenMap.get(n.id) ?? 0,
-        collapsibleMap.get(n.id) ?? 0,
-        enrichedCb
-      );
+    if (!p) continue;
+    seenIds.add(n.id);
+    const inc = incomingLink.get(n.id);
+    const hiddenCount = hiddenMap.get(n.id) ?? 0;
+    const collapsibleCount = collapsibleMap.get(n.id) ?? 0;
+    const alerts = alertsById.get(n.id) ?? [];
+    const sig = buildNodeRenderSig(
+      n,
+      p,
+      hiddenCount,
+      collapsibleCount,
+      alerts,
+      enrichedCb,
+      motionReduced
+    );
+    const cached = cache.nodeEntries.get(n.id);
+    if (cached && cached.sig === sig && cached.el.parentNode === cache.nodeLayer) {
+      cached.dispatch.node = n;
+      cached.dispatch.inc = inc;
+      cached.dispatch.cb = enrichedCb;
+      continue;
+    }
+    const dispatch: NodeDispatchRef = { node: n, inc, cb: enrichedCb };
+    const nextEl = renderTopologyNode(
+      cache.nodeLayer,
+      n,
+      p,
+      inc,
+      hiddenCount,
+      collapsibleCount,
+      enrichedCb,
+      dispatch
+    );
+    if (cached) {
+      cached.el.replaceWith(nextEl);
+    }
+    cache.nodeEntries.set(n.id, { el: nextEl, sig, dispatch });
+    if (n.id === nextSelectedId) selectedNodeRebuilt = true;
+  }
+
+  for (const [id, entry] of cache.nodeEntries) {
+    if (!seenIds.has(id)) {
+      entry.el.remove();
+      cache.nodeEntries.delete(id);
     }
   }
+
   svg.classList.toggle('sb-motion-reduced', motionReduced);
-  svg.replaceChildren(...(defs ? [defs] : []), linkLayer, labelLayer, nodeLayer);
+  if (
+    selectedNodeRebuilt ||
+    nextSelectedId !== cache.lastSelectedId ||
+    nextShowStatusEar !== cache.lastShowStatusEar
+  ) {
+    syncSelectionAura(svg, nextSelectedId, nodeById, nextShowStatusEar);
+    cache.lastSelectedId = nextSelectedId;
+    cache.lastShowStatusEar = nextShowStatusEar;
+  }
+
   return { nodeById, incomingLink, positions: positionsMap, alertsById };
 }

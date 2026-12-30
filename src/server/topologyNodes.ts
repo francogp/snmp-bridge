@@ -1,7 +1,9 @@
 /**
  * Host IP ownership lookup, telemetry resolution, and host node builder.
  */
+import { normalizeMac } from '../shared/mac.ts';
 import type { TopologyNode } from '../shared/types.ts';
+import { isIpInCidr, type Settings } from './config.ts';
 import { isPublicIp } from './ipUtils.ts';
 import type { TopologyBuildInput } from './topologyBuildTypes.ts';
 import { resolveEndpointNodeId } from './topologyEndpointHelpers.ts';
@@ -19,6 +21,37 @@ export interface HostBuildCtx {
   readonly lanArpMacsByIp: ReadonlyMap<string, ReadonlySet<string>>;
   readonly managedIpToId: ReadonlyMap<string, string>;
   readonly dhcpOwnerNodesByIp: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly hostStatsIpsByMac: ReadonlyMap<string, readonly string[]>;
+}
+
+export function buildHostStatsIpsByMac(
+  lanCidrs: Settings['lanCidrs'],
+  ...sources: Array<ReadonlyMap<string, Record<string, unknown>> | undefined>
+): Map<string, readonly string[]> {
+  const index = new Map<string, Set<string>>();
+  for (const map of sources) {
+    if (!map) continue;
+    for (const [ip, stats] of map) {
+      if (!Array.isArray(stats.macs)) continue;
+      if (!lanCidrs.some((c) => isIpInCidr(ip, c))) continue;
+      for (const rawMac of stats.macs) {
+        if (typeof rawMac !== 'string') continue;
+        const mac = normalizeMac(rawMac);
+        if (!mac) continue;
+        let ips = index.get(mac);
+        if (!ips) {
+          ips = new Set<string>();
+          index.set(mac, ips);
+        }
+        ips.add(ip);
+      }
+    }
+  }
+  const result = new Map<string, readonly string[]>();
+  for (const [mac, ips] of index) {
+    result.set(mac, [...ips]);
+  }
+  return result;
 }
 
 function linuxHostname(hstats: Record<string, unknown> | undefined): string | null {
@@ -101,7 +134,8 @@ export function pickHostIpAndStats(
 } {
   const ips = ctx.allIpsByMac.get(mac) ?? [];
   const leaseIp = ctx.input.dhcpLeases.get(mac)?.ip ?? null;
-  const rawCandidates = leaseIp ? [...ips, leaseIp] : ips;
+  const statsIps = ctx.hostStatsIpsByMac.get(mac) ?? [];
+  const rawCandidates = [...new Set([...ips, ...(leaseIp ? [leaseIp] : []), ...statsIps])];
   const candidates = rawCandidates.filter((ip) => !isIpOwnedByOtherCanonicalNode(ip, mac, ctx));
   const found = lookupHostStatsByIps(ctx, candidates);
   if (found) {
@@ -109,7 +143,7 @@ export function pickHostIpAndStats(
       ip: found.ip,
       stats: found.stats,
       statsSource: found.statsSource,
-      allIps: ips.length > 0 ? ips : [found.ip]
+      allIps: ips.includes(found.ip) ? ips : [found.ip, ...ips]
     };
   }
   return {

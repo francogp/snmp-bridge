@@ -49,7 +49,8 @@ describe('shared alert registry & Telegram DTO contracts', () => {
       'wifi',
       'printer_supply',
       'printer_fault',
-      'link_quality'
+      'link_quality',
+      'label_drift'
     ]);
     expect(TELEGRAM_GLOBAL_EVENT_REGISTRY.map((d) => d.key)).toEqual([
       'new_intruder',

@@ -488,4 +488,98 @@ describe('host stats IP ownership and NAT isolation matrix (14 cases)', () => {
     expect(poco?.printer).toBeUndefined();
     expect(poco?.model).toBeUndefined();
   });
+
+  it('Case 15: retains SNMP stats via stats.macs when a multi-IP host secondary IP ages out of ARP (honeypot)', () => {
+    const honeypotMac = 'E4:5F:01:3E:99:28';
+    const router = makeRouter(
+      'router',
+      '192.168.0.1',
+      'D0:EA:11:36:64:9E',
+      // Only primary IP is in ARP; secondary 192.168.1.253 aged out
+      [{ if_index: 2, ip: '192.168.0.253', mac: honeypotMac }],
+      [{ mac: honeypotMac, bridge_port: 2, if_index: 2, status: 3 }]
+    );
+    const payload = runPayload({
+      settings: makeSettings({ LAN_CIDRS: '192.168.0.0/24,192.168.1.0/24' }),
+      devices: new Map([[router.id, router]]),
+      hostSnmpStats: new Map([
+        [
+          '192.168.1.253',
+          {
+            sys_descr: 'Linux honeypot.cevt.ar 6.1',
+            cpu_pct: 1,
+            mem_used_pct: 5,
+            macs: [honeypotMac]
+          }
+        ]
+      ])
+    });
+
+    const honeypot = payload.nodes.find((n) => n.mac === honeypotMac);
+    expect(honeypot?.ip).toBe('192.168.1.253');
+    expect(honeypot?.all_ips).toContain('192.168.1.253');
+    expect(honeypot?.all_ips).toContain('192.168.0.253');
+    expect(honeypot?.cpu_pct).toBe(1);
+    expect(honeypot?.mem_used_pct).toBe(5);
+    expect(honeypot?.sys_descr).toBe('Linux honeypot.cevt.ar 6.1');
+  });
+
+  it('Case 16: blocks stats.macs fallback when the IP is owned by another canonical node in ARP', () => {
+    const honeypotMac = 'E4:5F:01:3E:99:28';
+    const otherMac = 'AA:BB:CC:DD:EE:01';
+    const router = makeRouter(
+      'router',
+      '192.168.0.1',
+      'D0:EA:11:36:64:9E',
+      [
+        { if_index: 2, ip: '192.168.0.253', mac: honeypotMac },
+        { if_index: 2, ip: '192.168.1.253', mac: otherMac }
+      ],
+      [{ mac: honeypotMac, bridge_port: 2, if_index: 2, status: 3 }]
+    );
+    const payload = runPayload({
+      settings: makeSettings({ LAN_CIDRS: '192.168.0.0/24,192.168.1.0/24' }),
+      devices: new Map([[router.id, router]]),
+      hostSnmpStats: new Map([
+        [
+          '192.168.1.253',
+          {
+            sys_descr: 'Linux other-host',
+            cpu_pct: 42,
+            macs: [honeypotMac]
+          }
+        ]
+      ])
+    });
+
+    const honeypot = payload.nodes.find((n) => n.mac === honeypotMac);
+    expect(honeypot?.cpu_pct).toBeNull();
+    expect(honeypot?.sys_descr).toBeUndefined();
+  });
+
+  it('Case 17: supports winHostData stats.macs fallback and ignores IPs outside LAN_CIDRS', () => {
+    const winMac = 'E4:5F:01:AA:BB:CC';
+    const router = makeRouter(
+      'router',
+      '192.168.0.1',
+      'D0:EA:11:36:64:9E',
+      [{ if_index: 2, ip: '192.168.0.240', mac: winMac }],
+      [{ mac: winMac, bridge_port: 2, if_index: 2, status: 3 }]
+    );
+    const payload = runPayload({
+      settings: makeSettings({ LAN_CIDRS: '192.168.0.0/24,192.168.1.0/24' }),
+      devices: new Map([[router.id, router]]),
+      winHostData: new Map([
+        ['192.168.1.240', { sys_descr: 'Windows WinHost', cpu_pct: 17, macs: [winMac] }],
+        ['10.99.99.10', { sys_descr: 'Outside LAN', cpu_pct: 99, macs: [winMac] }]
+      ])
+    });
+
+    const host = payload.nodes.find((n) => n.mac === winMac);
+    expect(host?.ip).toBe('192.168.1.240');
+    expect(host?.cpu_pct).toBe(17);
+    expect(host?.all_ips).toContain('192.168.1.240');
+    expect(host?.all_ips).toContain('192.168.0.240');
+    expect(host?.all_ips).not.toContain('10.99.99.10');
+  });
 });

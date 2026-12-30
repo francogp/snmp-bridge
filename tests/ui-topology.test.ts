@@ -21,7 +21,7 @@ import { computeLayout, TRUNK_OFFSET_Y } from '../src/ui/layout.ts';
 import { nodeColor } from '../src/ui/nodeColors.ts';
 import { nodeSize } from '../src/ui/nodeGeometry.ts';
 import { mountTopologyWidget } from '../src/ui/plugin.ts';
-import { renderTopologySvg } from '../src/ui/renderer.ts';
+import { renderTopologySvg, showTooltip } from '../src/ui/renderer.ts';
 import { renderStandaloneNodeCardSvg, renderTopologyNode } from '../src/ui/rendererCards.ts';
 
 const ROUTER: TopologyNode = {
@@ -611,9 +611,69 @@ describe('ui/plugin', () => {
     const panel = createAlertsPanel('http://all-cats.local', { onSelectNode: vi.fn() });
     panel.update([base]);
     const catLabels = [...panel.element.querySelectorAll('.sb-alert-chk-cat')];
-    expect(catLabels).toHaveLength(15);
+    expect(catLabels).toHaveLength(16);
     expect(catLabels.every((el) => el.classList.contains('sb-alert-chk-empty'))).toBe(true);
+    const uncheckAllBtn = panel.element.querySelector<HTMLButtonElement>(
+      '.sb-alerts-bulk-btn[data-action="uncheck-all"]'
+    );
+    const checkAllBtn = panel.element.querySelector<HTMLButtonElement>(
+      '.sb-alerts-bulk-btn[data-action="check-all"]'
+    );
+    expect(uncheckAllBtn).not.toBeNull();
+    expect(checkAllBtn).not.toBeNull();
+    expect(checkAllBtn?.disabled).toBe(true);
+    uncheckAllBtn?.click();
+    const afterUncheckCats = [
+      ...panel.element.querySelectorAll<HTMLInputElement>('.sb-alert-chk-cat input')
+    ];
+    const afterUncheckSev = [
+      ...panel.element.querySelectorAll<HTMLInputElement>(
+        '.sb-alert-chk-crit input, .sb-alert-chk-warn input'
+      )
+    ];
+    expect(afterUncheckCats.every((i) => !i.checked)).toBe(true);
+    expect(afterUncheckSev.every((i) => i.checked)).toBe(true);
+    expect(
+      panel.element.querySelector<HTMLButtonElement>(
+        '.sb-alerts-bulk-btn[data-action="uncheck-all"]'
+      )?.disabled
+    ).toBe(true);
+    panel.element
+      .querySelector<HTMLButtonElement>('.sb-alerts-bulk-btn[data-action="check-all"]')
+      ?.click();
+    const afterCheck = [
+      ...panel.element.querySelectorAll<HTMLInputElement>('.sb-alert-chk-cat input')
+    ];
+    expect(afterCheck.every((i) => i.checked)).toBe(true);
     panel.destroy();
+  });
+
+  it('renders full structured tooltip content without hiding non-critical fields or duplicating label_drift', () => {
+    const host = document.createElement('div');
+    const tip = document.createElement('div');
+    const node: TopologyNode = {
+      id: 'switch:192.168.1.216',
+      name: 'LAB-001313',
+      type: 'switch',
+      ip: '192.168.1.216',
+      mac: '04:F4:1C:C5:D6:C7',
+      vendor: 'Routerboard.com',
+      status: 'up',
+      source: 'snmpv2c',
+      temp_c: 61,
+      uptime_sec: 151200,
+      ports_up: 4,
+      ports_total: 26,
+      alert_mode: 'critical',
+      label_drift: { parent_tag: 'Oficina-Tec/TEL', real_name: 'LAB-001313' }
+    };
+    showTooltip(tip, host, { clientX: 100, clientY: 100 }, node);
+    expect(tip.querySelector('.sb-tt-title')?.textContent).toBe('LAB-001313');
+    expect(tip.querySelector('.sb-tt-sub')?.textContent).toContain('192.168.1.216');
+    expect(tip.querySelector('.sb-tt-uptime')?.textContent).toBeTruthy();
+    expect(tip.querySelector('.sb-tt-alert-crit')?.textContent).toContain('Oficina-Tec/TEL');
+    expect(tip.textContent).toContain('04:F4:1C:C5:D6:C7');
+    expect(tip.textContent).not.toContain('Etiqueta puerto');
   });
 
   it('handles critical node alerts and detailPanel toggle rollback on failure', async () => {
@@ -1968,5 +2028,113 @@ describe('ui/plugin', () => {
     renderTopologySvg(highSvg, { nodes: buildIntruderNodes(21), links: [] }, cb);
     expect(highSvg.classList.contains('sb-motion-reduced')).toBe(true);
     expect(highSvg.querySelector('defs pattern .sb-intruder-hazard-scroll')).toBeNull();
+  });
+
+  it('preserves title text node, identity chips, and active text selections across telemetry refreshes', () => {
+    const panel = document.createElement('aside');
+    document.body.appendChild(panel);
+    const baseNode: TopologyNode = {
+      id: 'dev:E4:5F:01:3E:99:28',
+      name: 'ADMIN | 3 | Sistemas IT | Franco Pellegrini | Honeypot',
+      alias: 'Honeypot',
+      type: 'host',
+      ip: '192.168.0.253',
+      mac: 'E4:5F:01:3E:99:28',
+      status: 'up',
+      cpu_pct: 1,
+      mem_used_pct: 5
+    };
+    renderDetailPanel(panel, baseNode, undefined, () => {});
+    const titleEl = panel.querySelector('.sb-dp-title') as HTMLElement;
+    const titleTextNode = titleEl.firstChild;
+    const chipsHost = panel.querySelector('.sb-dp-names') as HTMLElement;
+    const firstChipNode = chipsHost.firstChild;
+    const kvHost = panel.querySelector('.sb-dp-kv') as HTMLElement;
+    const initialKvHtml = kvHost.innerHTML;
+
+    // 1. Telemetry change only: title text node and chips must stay identical DOM nodes
+    renderDetailPanel(panel, { ...baseNode, cpu_pct: 42 }, undefined, () => {});
+    expect(titleEl.firstChild).toBe(titleTextNode);
+    expect(chipsHost.firstChild).toBe(firstChipNode);
+    expect(kvHost.textContent).toContain('42%');
+
+    // 2. Active non-collapsed selection inside kvHost: must defer DOM replacement
+    const kvTextNode = kvHost.firstChild?.firstChild ?? kvHost.firstChild;
+    const selSpy = vi.spyOn(globalThis, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: kvTextNode,
+      focusNode: kvTextNode,
+      getRangeAt: () => ({ commonAncestorContainer: kvHost })
+    } as unknown as Selection);
+    const prevKvHtml = kvHost.innerHTML;
+    renderDetailPanel(panel, { ...baseNode, cpu_pct: 88 }, undefined, () => {});
+    expect(kvHost.innerHTML).toBe(prevKvHtml);
+    expect(kvHost.textContent).not.toContain('88%');
+
+    // 3. Once selection clears, the deferred update applies on the next refresh
+    selSpy.mockReturnValue({
+      isCollapsed: true,
+      rangeCount: 0,
+      anchorNode: null,
+      focusNode: null,
+      getRangeAt: () => ({ commonAncestorContainer: document.body })
+    } as unknown as Selection);
+    renderDetailPanel(panel, { ...baseNode, cpu_pct: 88 }, undefined, () => {});
+    expect(kvHost.textContent).toContain('88%');
+    expect(kvHost.innerHTML).not.toBe(initialKvHtml);
+
+    // 4. Spanning selection (anchor/focus outside kvHost, intersectsNode(kvHost) === true) also defers
+    selSpy.mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: titleEl,
+      focusNode: panel.querySelector('.sb-dp-sections-slot'),
+      getRangeAt: () => ({
+        commonAncestorContainer: panel,
+        intersectsNode: (node: Node) => node === kvHost
+      })
+    } as unknown as Selection);
+    renderDetailPanel(panel, { ...baseNode, cpu_pct: 91 }, undefined, () => {});
+    expect(kvHost.textContent).toContain('88%');
+    expect(kvHost.textContent).not.toContain('91%');
+
+    selSpy.mockRestore();
+    destroyDetailPanel(panel);
+    panel.remove();
+  });
+
+  it('defers alertsPanel list rebuild when user has active text selection inside it', () => {
+    const panel = createAlertsPanel('test-sel-guard', { onSelectNode: vi.fn() });
+    document.body.appendChild(panel.element);
+    const alertNode: TopologyNode = {
+      id: 'dev:AA:BB:CC:00:00:99',
+      name: 'Critical Server',
+      type: 'host',
+      ip: '192.168.0.99',
+      status: 'down',
+      saved: true,
+      alert_mode: 'critical'
+    };
+    panel.update([alertNode]);
+    const listEl = panel.element.querySelector('.sb-alerts-list') as HTMLElement;
+    const firstItem = listEl.querySelector('.sb-alert-item');
+    expect(firstItem).not.toBeNull();
+
+    const selSpy = vi.spyOn(globalThis, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: firstItem,
+      focusNode: firstItem,
+      getRangeAt: () => ({ commonAncestorContainer: listEl })
+    } as unknown as Selection);
+    panel.update([{ ...alertNode, name: 'Critical Server Renamed' }]);
+    expect(listEl.querySelector('.sb-alert-item')).toBe(firstItem);
+
+    selSpy.mockRestore();
+    panel.update([{ ...alertNode, name: 'Critical Server Renamed' }]);
+    expect(listEl.querySelector('.sb-alert-item')).not.toBe(firstItem);
+    panel.destroy();
+    panel.element.remove();
   });
 });

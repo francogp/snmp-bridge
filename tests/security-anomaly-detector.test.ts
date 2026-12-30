@@ -237,6 +237,8 @@ describe('server/securityAnomalyDetector', () => {
       alert_mode,
       detect_intruders: false,
       wol_enabled: false,
+      ignore_label_drift: false,
+      location_id: null,
       updated_at: 100
     });
     const base = {

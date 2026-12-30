@@ -129,6 +129,8 @@ describe('VM port and hypervisor identification', () => {
           alert_mode: 'normal' as const,
           detect_intruders: false,
           wol_enabled: false,
+          ignore_label_drift: false,
+          location_id: null,
           updated_at: 1700000000
         }
       ]

@@ -18,15 +18,27 @@ const STD_STROKE_W = 1.8;
 const ARP_OPACITY = 0.55;
 const STD_OPACITY = 0.85;
 
-function resolveLinkStroke(link: TopologyLink, tgtNode?: TopologyNode): string {
+function isUplinkSeverityLink(
+  srcNode: TopologyNode | undefined,
+  tgtNode: TopologyNode | undefined
+): boolean {
+  return srcNode?.type === 'wan' || tgtNode?.type === 'router' || tgtNode?.type === 'switch';
+}
+
+function resolveLinkStroke(
+  link: TopologyLink,
+  srcNode?: TopologyNode,
+  tgtNode?: TopologyNode
+): string {
   if (link.anchored === true && tgtNode) return nodeColor(tgtNode);
   if (link.status === 'down') return '#52525b';
   if (link.status === 'stale') return '#f59e0b';
   if (link.band === '5G') return '#3b82f6';
   if (link.band === '2.4G') return '#14b8a6';
   if (link.band === 'backhaul') return '#a855f7';
-  if (link.status === 'up' && link.quality?.quality === 'crit') return '#ef4444';
-  if (link.status === 'up' && link.quality?.quality === 'warn') return '#f59e0b';
+  const showSeverity = isUplinkSeverityLink(srcNode, tgtNode);
+  if (showSeverity && link.status === 'up' && link.quality?.quality === 'crit') return '#ef4444';
+  if (showSeverity && link.status === 'up' && link.quality?.quality === 'warn') return '#f59e0b';
   if (link.status === 'up') return '#22c55e';
   return '#52525b';
 }
@@ -41,7 +53,7 @@ export function renderTopologyLink(
   tgtNode: TopologyNode | undefined,
   arpHeaderAnchor?: ArpHeaderAnchor
 ): void {
-  const stroke = resolveLinkStroke(link, tgtNode);
+  const stroke = resolveLinkStroke(link, srcNode, tgtNode);
   const isWireless = isWirelessBand(link.band) || link.band === 'backhaul';
   const isPublicLink = tgtNode?.zone === 'public';
   const isOfflineRetainedQuiet =
@@ -70,13 +82,17 @@ export function renderTopologyLink(
           : STD_STROKE_W,
     'stroke-opacity': isArpOrRetained ? ARP_OPACITY : STD_OPACITY
   };
-  const tooltipText = formatPortQualityTooltip(link.quality);
+  const tooltipText = formatPortQualityTooltip(link.quality, link.speed_mbps);
   if (tooltipText) attrs.title = tooltipText;
   if (link.anchored === true) attrs['stroke-dasharray'] = '4,3';
   else if (isArpOrRetained) attrs['stroke-dasharray'] = '2,3';
   else if (isDownLink) attrs['stroke-dasharray'] = '5,4';
   else if (isWireless || isPublicLink) attrs['stroke-dasharray'] = '6,4';
-  else if (link.status === 'up' && link.quality?.quality === 'crit') {
+  else if (
+    isUplinkSeverityLink(srcNode, tgtNode) &&
+    link.status === 'up' &&
+    link.quality?.quality === 'crit'
+  ) {
     attrs['stroke-dasharray'] = '6,4';
   }
   linkLayer.appendChild(svgEl('path', attrs));

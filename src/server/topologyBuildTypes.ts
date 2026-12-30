@@ -3,6 +3,7 @@
  * without creating circular imports back to `topologyBuilder.ts`.
  */
 import type { DhcpConflictEntry, IpMacObservation } from '../shared/ipConflicts.ts';
+import type { LocationMeta } from '../shared/locations.ts';
 import type { ThresholdsConfig } from '../shared/thresholds.ts';
 import type {
   CollectorStatus,
@@ -50,6 +51,7 @@ export interface TopologyBuildInput {
   readonly printerData?: ReadonlyMap<string, PrinterDataEntry>;
   readonly printerCollectorStatus?: CollectorStatus;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
+  readonly locationMetaMap?: ReadonlyMap<number, LocationMeta>;
   readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
   readonly portAnchors?: ReadonlyMap<string, DbPortAnchor>;
   readonly dhcpConflicts?: readonly DhcpConflictEntry[];

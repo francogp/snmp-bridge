@@ -9,7 +9,7 @@ import type { TopologyNode } from '../shared/types.ts';
 import { createFaIconSvg, FA_ALERT_ICONS, FA_UI_ICONS, type AlertIconKey } from './deviceIcons.ts';
 import { resolveNodeTitleText } from './nodeTitle.ts';
 import { renderStandaloneNodeCardSvg } from './rendererCards.ts';
-import { hEl } from './svgDom.ts';
+import { hasSelectionInside, hEl } from './svgDom.ts';
 
 interface AlertsPanelState {
   readonly collapsed: boolean;
@@ -213,9 +213,48 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
 
   const filtersBody = hEl('div', 'sb-alerts-filters-body');
   filtersBody.id = filtersBodyId;
+  const sevSection = hEl('div', 'sb-alerts-filter-group');
+  sevSection.setAttribute('role', 'group');
+  const sevTitleId = `${filtersBodyId}-sev-title`;
+  sevSection.setAttribute('aria-labelledby', sevTitleId);
+  const sevTitle = hEl('div', 'sb-alerts-filter-title', 'Severidad');
+  sevTitle.id = sevTitleId;
   const severityRow = hEl('div', 'sb-alerts-filter-row');
+  sevSection.append(sevTitle, severityRow);
+
+  const catSection = hEl('div', 'sb-alerts-filter-group');
+  catSection.setAttribute('role', 'group');
+  const catTitleId = `${filtersBodyId}-cat-title`;
+  catSection.setAttribute('aria-labelledby', catTitleId);
+  const catHeader = hEl('div', 'sb-alerts-filter-group-hdr');
+  const catTitle = hEl('span', 'sb-alerts-filter-title', 'Categorías');
+  catTitle.id = catTitleId;
+  const bulkRow = hEl('div', 'sb-alerts-filter-actions');
+  const checkAllBtn = hEl('button', 'sb-alerts-bulk-btn', 'Todas');
+  checkAllBtn.type = 'button';
+  checkAllBtn.dataset.action = 'check-all';
+  checkAllBtn.title = 'Tildar todas las categorías';
+  const uncheckAllBtn = hEl('button', 'sb-alerts-bulk-btn', 'Ninguna');
+  uncheckAllBtn.type = 'button';
+  uncheckAllBtn.dataset.action = 'uncheck-all';
+  uncheckAllBtn.title = 'Destildar todas las categorías';
+  bulkRow.append(checkAllBtn, uncheckAllBtn);
+  catHeader.append(catTitle, bulkRow);
+  const onCheckAll = (): void => {
+    persistAndRender({ ...state, hiddenCategories: [] });
+  };
+  const onUncheckAll = (): void => {
+    persistAndRender({
+      ...state,
+      hiddenCategories: [...ALERT_CATEGORY_META.keys()]
+    });
+  };
+  checkAllBtn.addEventListener('click', onCheckAll);
+  uncheckAllBtn.addEventListener('click', onUncheckAll);
   const categoryRow = hEl('div', 'sb-alerts-filter-row sb-alerts-cat-row');
-  filtersBody.append(severityRow, categoryRow);
+  catSection.append(catHeader, categoryRow);
+
+  filtersBody.append(sevSection, catSection);
   filtersWrap.append(filtersToggle, filtersBody);
 
   const listEl = hEl('div', 'sb-alerts-list');
@@ -306,6 +345,9 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     });
     if (filtersSig === lastFiltersSignature) return;
     lastFiltersSignature = filtersSig;
+    const allCats = ALERT_CATEGORY_META.size;
+    checkAllBtn.disabled = hiddenSet.size === 0;
+    uncheckAllBtn.disabled = hiddenSet.size >= allCats;
     severityRow.textContent = '';
     severityRow.append(
       makeCheckboxChip(
@@ -411,6 +453,7 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
     );
     const sig = buildRenderSignature(entries, critNodes, warnNodes, categoryCounts);
     if (sig === lastRenderSignature) return;
+    if (hasSelectionInside(panel)) return;
     lastRenderSignature = sig;
 
     const active = globalThis.document.activeElement;
@@ -499,6 +542,8 @@ export function createAlertsPanel(baseUrl: string, options: AlertsPanelOptions):
       toggleBtn.removeEventListener('click', onCollapse);
       collapsedTab.removeEventListener('click', onExpand);
       filtersToggle.removeEventListener('click', onToggleFilters);
+      checkAllBtn.removeEventListener('click', onCheckAll);
+      uncheckAllBtn.removeEventListener('click', onUncheckAll);
       panel.remove();
     }
   };

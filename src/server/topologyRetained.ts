@@ -69,6 +69,7 @@ function buildRetainedOfflineEntry(
     saved,
     alert_mode: alertMode,
     ...(ov?.wol_enabled === true ? { wol_enabled: true } : {}),
+    ...(ov?.ignore_label_drift === true ? { ignore_label_drift: true } : {}),
     status: 'down' as const,
     source: alertMode === 'critical' ? 'critical_retained' : 'offline_retained'
   };

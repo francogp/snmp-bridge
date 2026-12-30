@@ -4,17 +4,14 @@
 import { createHash } from 'node:crypto';
 
 import { buildIpMacPairs } from '../shared/deviceIdentity.ts';
-import { normalizeTopologyPortKey } from '../shared/format.ts';
 import { resolveNearestRouterIntruders } from '../shared/intruder.ts';
 import { detectIpConflicts } from '../shared/ipConflicts.ts';
-import { mergeLinkQuality, recalcUplinkEndpointQuality } from '../shared/linkQuality.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
-import { DEFAULT_THRESHOLDS, type ThresholdsConfig } from '../shared/thresholds.ts';
+import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
 import {
   type IpMacPair,
   isRetainedState,
-  type PortQualityMetrics,
   type TopologyLink,
   type TopologyNode,
   type TopologyPayload
@@ -34,9 +31,10 @@ import {
   collectManualLinkedMacsByNodeId,
   resolveEndpointNodeId
 } from './topologyEndpointHelpers.ts';
+import { enrichLabelDrift, enrichManagedLinkQuality } from './topologyEnrichment.ts';
 import { enrichHypervisorAndUplinkPorts } from './topologyHypervisorEnrich.ts';
 import { createNodePusher } from './topologyNodeMerge.ts';
-import type { HostBuildCtx } from './topologyNodes.ts';
+import { buildHostStatsIpsByMac, type HostBuildCtx } from './topologyNodes.ts';
 import { MAX_STALE_MISSES } from './topologyNodeUtils.ts';
 import { iterActiveAccessPorts, type PortLinkCtx } from './topologyPortLookup.ts';
 import { applyPrinterEnrichment } from './topologyPrinter.ts';
@@ -86,7 +84,13 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
   const { placedMacs, apMacs } = seedInitialPlacedMacs(input, managedMacs, lanArpByIp);
   const anchorUpserts = new Map<string, DbPortAnchor>();
   const anchorDeletes = new Set<string>();
-  const pushNode = createNodePusher(seen, nodes, input.nodeOverrides, input.oui);
+  const pushNode = createNodePusher(
+    seen,
+    nodes,
+    input.nodeOverrides,
+    input.oui,
+    input.locationMetaMap
+  );
 
   const { managedIpToId, dhcpOwnerNodesByIp } = buildIpOwnershipIndices(
     input.devices.values(),
@@ -99,7 +103,12 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     lanArpByMac,
     lanArpMacsByIp,
     managedIpToId,
-    dhcpOwnerNodesByIp
+    dhcpOwnerNodesByIp,
+    hostStatsIpsByMac: buildHostStatsIpsByMac(
+      input.settings.lanCidrs,
+      input.hostSnmpStats,
+      input.winHostData
+    )
   };
   const managedNameToId = buildUniqueNameToId(input.devices.values());
   const nvrLinkCtx: PortLinkCtx = {
@@ -307,8 +316,9 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     );
   }
 
+  const nodesWithDrift = enrichLabelDrift(updatedNodes, enrichedLinks);
   const payload: TopologyPayload = {
-    nodes: updatedNodes,
+    nodes: nodesWithDrift,
     links: enrichedLinks,
     collectors: {
       router: { online: rOnline > 0, online_count: rOnline, total_count: routers.length },
@@ -348,82 +358,4 @@ function collectUplinkPortKeys(nodes: readonly TopologyNode[]): Set<string> {
     }
   }
   return keys;
-}
-
-function updateNodeEndpointForLink(
-  node: TopologyNode,
-  labelKey: string,
-  preferFirstUplink: boolean,
-  thresholdsConfig: ThresholdsConfig
-): { node: TopologyNode; quality: PortQualityMetrics | undefined } {
-  if (node.type === 'switch') {
-    const ports = node.details?.ports;
-    if (!ports?.length) return { node, quality: undefined };
-    const idx = labelKey
-      ? ports.findIndex(
-          (p) =>
-            normalizeTopologyPortKey(p.display ?? p.port) === labelKey ||
-            normalizeTopologyPortKey(p.port) === labelKey
-        )
-      : preferFirstUplink
-        ? ports.findIndex((p) => p.is_uplink)
-        : -1;
-    if (idx < 0) return { node, quality: undefined };
-    const updated = recalcUplinkEndpointQuality(ports[idx]!, 'switch', thresholdsConfig);
-    const nextPorts = ports.map((p, i) => (i === idx ? updated : p));
-    return {
-      node: { ...node, details: { ...node.details, ports: nextPorts } },
-      quality: updated.quality
-    };
-  }
-  if (node.type === 'router') {
-    const ifaces = node.details?.interfaces;
-    if (!ifaces?.length) return { node, quality: undefined };
-    const idx = labelKey
-      ? ifaces.findIndex((it) => normalizeTopologyPortKey(it.name) === labelKey)
-      : preferFirstUplink
-        ? ifaces.findIndex((it) => it.is_uplink)
-        : -1;
-    if (idx < 0) return { node, quality: undefined };
-    const updated = recalcUplinkEndpointQuality(ifaces[idx]!, 'router', thresholdsConfig);
-    const nextIfaces = ifaces.map((it, i) => (i === idx ? updated : it));
-    return {
-      node: { ...node, details: { ...node.details, interfaces: nextIfaces } },
-      quality: updated.quality
-    };
-  }
-  return { node, quality: undefined };
-}
-
-function enrichManagedLinkQuality(
-  nodes: readonly TopologyNode[],
-  links: readonly TopologyLink[],
-  thresholdsConfig: ThresholdsConfig
-): { nodes: TopologyNode[]; links: TopologyLink[] } {
-  const byId = new Map<string, TopologyNode>(nodes.map((n) => [n.id, n]));
-  const updatedLinks = links.map((link) => {
-    const src = byId.get(link.source);
-    const tgt = byId.get(link.target);
-    if (!src || !tgt) return link;
-    if (
-      (src.type !== 'router' && src.type !== 'switch') ||
-      (tgt.type !== 'router' && tgt.type !== 'switch')
-    ) {
-      return link;
-    }
-    const labelKey = link.label ? normalizeTopologyPortKey(link.label) : '';
-    const srcRes = updateNodeEndpointForLink(src, labelKey, false, thresholdsConfig);
-    byId.set(src.id, srcRes.node);
-    const tgtRes = updateNodeEndpointForLink(tgt, '', true, thresholdsConfig);
-    byId.set(tgt.id, tgtRes.node);
-    const quality =
-      srcRes.quality && tgtRes.quality
-        ? mergeLinkQuality(srcRes.quality, tgtRes.quality)
-        : (srcRes.quality ?? tgtRes.quality);
-    return quality ? { ...link, quality } : link;
-  });
-  return {
-    nodes: nodes.map((n) => byId.get(n.id) ?? n),
-    links: updatedLinks
-  };
 }

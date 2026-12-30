@@ -200,6 +200,7 @@ export function installGlobalTitleTooltips(root: HTMLElement): GlobalTooltipHand
   };
 
   const onPointerOver = (ev: Event): void => {
+    if (activeTrigger && !activeTrigger.isConnected) hide();
     if ('pointerType' in ev && ev.pointerType === 'touch') return;
     const el = findTooltipTarget(ev.target);
     if (el) showFor(el);
@@ -249,7 +250,8 @@ export function installGlobalTitleTooltips(root: HTMLElement): GlobalTooltipHand
   popover.addEventListener('pointerenter', onPopoverEnter);
   popover.addEventListener('pointerleave', onPopoverLeave);
   doc.addEventListener('keydown', onKeyDown, true);
-  doc.addEventListener('pointerdown', hide);
+  doc.addEventListener('pointerdown', hide, true);
+  doc.addEventListener('click', hide, true);
   doc.addEventListener('scroll', hide, { capture: true, passive: true });
   win?.addEventListener('resize', hide, { passive: true });
 
@@ -263,7 +265,8 @@ export function installGlobalTitleTooltips(root: HTMLElement): GlobalTooltipHand
       popover.removeEventListener('pointerenter', onPopoverEnter);
       popover.removeEventListener('pointerleave', onPopoverLeave);
       doc.removeEventListener('keydown', onKeyDown, true);
-      doc.removeEventListener('pointerdown', hide);
+      doc.removeEventListener('pointerdown', hide, true);
+      doc.removeEventListener('click', hide, true);
       doc.removeEventListener('scroll', hide, { capture: true });
       win?.removeEventListener('resize', hide);
       popover.remove();

@@ -32,7 +32,7 @@ afterEach(() => {
 
 describe('SQLite schema v14 -> v15 migration & link quality history', () => {
   it('migrates v14 database to v15, adds optical/error columns, and backfills meta.ui_thresholds_v1', () => {
-    expect(SCHEMA_VERSION).toBe(16);
+    expect(SCHEMA_VERSION).toBe(19);
     const v14Thresholds = {
       global: {
         cpu: { warn: 70, crit: 88 },
@@ -80,7 +80,7 @@ describe('SQLite schema v14 -> v15 migration & link quality history', () => {
       .get() as {
       value: string;
     };
-    expect(versionRow.value).toBe('16');
+    expect(versionRow.value).toBe('19');
 
     const rawTh = db.getMeta('ui_thresholds_v1');
     expect(rawTh).toBeTruthy();

@@ -42,6 +42,9 @@ import { COLOR_CRIT, COLOR_WARN } from './metricThresholds.ts';
 import { nodeColor } from './nodeColors.ts';
 import {
   collectTrustEarSegments,
+  LOCATION_PILL_GAP,
+  LOCATION_PILL_H,
+  nodeLocationHeight,
   nodeSize,
   RACK_EAR_W,
   type TrustEarSegment,
@@ -215,7 +218,7 @@ function gaugeSubtitle(node: TopologyNode, alerts?: readonly NodeAlert[]): strin
   if (node.type === 'nvr' && node.cameras_total !== null && node.cameras_total !== undefined) {
     parts.push(`${node.cameras_online ?? 0}/${node.cameras_total} cám.`);
   }
-  if (node.type === 'ap' && node.location) parts.push(node.location);
+  if (node.type === 'ap' && node.location && !node.location_name) parts.push(node.location);
   const prnLine = formatPrinterCardSubtitle(node, alerts);
   if (prnLine) parts.push(prnLine);
   const vmLine = vmHostLine(node);
@@ -280,6 +283,110 @@ function cardLine(node: TopologyNode, alerts?: readonly NodeAlert[]): string {
   return '';
 }
 
+const LOC_PILL_FONT_SIZE = 9.5;
+const LOC_PILL_ICON_SIZE = 10;
+const LOC_PILL_ICON_GAP = 4;
+const LOC_PILL_PAD_X = 8;
+const LOC_PILL_CHAR_W = 5.3;
+const LOC_PILL_NAME_CHAR_W = 5.7;
+const LOC_PILL_SEP_W = 10;
+const LOC_PILL_EXTRA_PAD_X = 3;
+const LOC_PILL_RX = 9;
+const LOC_PILL_SIDE_MARGIN = 12;
+const LOC_SEP_TEXT = ' / ';
+const LOC_FONT_WEIGHT_MEDIUM = 500;
+
+function truncateSegment(text: string, maxChars: number): string {
+  if (maxChars <= 1) return '…';
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+}
+
+function renderLocationPillB4(
+  g: SVGGElement,
+  node: TopologyNode,
+  cx: number,
+  topY: number,
+  innerW: number
+): void {
+  const rawName = node.location_name?.trim();
+  if (!rawName || node.type === 'wan') return;
+  const rawParent = node.location_parent_name?.trim() || null;
+  const maxPillW = Math.max(48, innerW - LOC_PILL_SIDE_MARGIN);
+  const fixedW = LOC_PILL_PAD_X * DOUBLE + LOC_PILL_ICON_SIZE + LOC_PILL_ICON_GAP;
+  const maxChars = Math.max(6, Math.floor((maxPillW - fixedW) / LOC_PILL_CHAR_W));
+
+  let parentText = rawParent;
+  let nameText = rawName;
+  if (parentText !== null) {
+    const sepLen = LOC_SEP_TEXT.length;
+    if (parentText.length + sepLen + nameText.length > maxChars) {
+      const availForParent = maxChars - sepLen - nameText.length;
+      if (availForParent >= 4) {
+        parentText = truncateSegment(parentText, availForParent);
+      } else {
+        const minNameLen = Math.min(
+          nameText.length,
+          Math.max(4, Math.floor((maxChars - sepLen) * 0.6))
+        );
+        nameText = truncateSegment(nameText, minNameLen);
+        const remParent = maxChars - sepLen - nameText.length;
+        parentText = remParent >= 3 ? truncateSegment(parentText, remParent) : null;
+      }
+    }
+  } else if (nameText.length > maxChars) {
+    nameText = truncateSegment(nameText, maxChars);
+  }
+
+  const estTextW = Math.ceil(
+    (parentText ? parentText.length * LOC_PILL_CHAR_W + LOC_PILL_SEP_W : 0) +
+      nameText.length * LOC_PILL_NAME_CHAR_W +
+      LOC_PILL_EXTRA_PAD_X
+  );
+  const pillW = Math.min(maxPillW, Math.max(48, fixedW + estTextW));
+  const pillX = cx - pillW / DOUBLE;
+
+  const pillG = svgEl('g', { class: 'sb-node-loc-pill' });
+  pillG.appendChild(
+    svgEl('rect', {
+      x: pillX,
+      y: topY,
+      width: pillW,
+      height: LOCATION_PILL_H,
+      rx: LOC_PILL_RX,
+      fill: 'rgba(148,163,184,0.12)',
+      stroke: 'rgba(148,163,184,0.28)',
+      'stroke-width': 1
+    })
+  );
+  pillG.appendChild(
+    createFaIconSvg(FA_UI_ICONS.locationDot, {
+      size: LOC_PILL_ICON_SIZE,
+      fill: '#818cf8',
+      x: pillX + LOC_PILL_PAD_X,
+      y: topY + (LOCATION_PILL_H - LOC_PILL_ICON_SIZE) / DOUBLE
+    })
+  );
+  const textEl = svgEl('text', {
+    x: pillX + LOC_PILL_PAD_X + LOC_PILL_ICON_SIZE + LOC_PILL_ICON_GAP,
+    y: topY + LOCATION_PILL_H / DOUBLE + 3.1,
+    'font-size': LOC_PILL_FONT_SIZE,
+    'text-anchor': 'start'
+  });
+  if (parentText) {
+    textEl.appendChild(
+      svgEl('tspan', { fill: '#94a3b8', 'font-weight': LOC_FONT_WEIGHT_MEDIUM }, parentText)
+    );
+    textEl.appendChild(
+      svgEl('tspan', { fill: '#475569', 'font-weight': LOC_FONT_WEIGHT_MEDIUM }, LOC_SEP_TEXT)
+    );
+  }
+  textEl.appendChild(
+    svgEl('tspan', { fill: '#f4f4f5', 'font-weight': FONT_WEIGHT_SEMIBOLD }, nameText)
+  );
+  pillG.appendChild(textEl);
+  g.appendChild(pillG);
+}
+
 function appendWrappedTitle(
   g: SVGGElement,
   lines: readonly string[],
@@ -333,6 +440,16 @@ function renderGaugeBars(
     lineH,
     cx
   );
+  const locH = nodeLocationHeight(node);
+  if (locH > 0) {
+    renderLocationPillB4(
+      g,
+      node,
+      cx,
+      topY + TITLE_OFFSET_Y + extraTitleH + LOCATION_PILL_GAP,
+      w - stripeW
+    );
+  }
   const vendor = node.type === 'wan' ? null : shortVendor(node.vendor, w - stripeW);
   const vendorOffset = vendor ? VENDOR_LINE_STEP : 0;
   g.appendChild(
@@ -340,7 +457,7 @@ function renderGaugeBars(
       'text',
       {
         x: cx,
-        y: topY + SUBTITLE_OFFSET_Y + extraTitleH,
+        y: topY + SUBTITLE_OFFSET_Y + extraTitleH + locH,
         fill: '#a1a1aa',
         'font-size': SUBTITLE_FONT_SIZE,
         'text-anchor': 'middle'
@@ -354,7 +471,7 @@ function renderGaugeBars(
         'text',
         {
           x: cx,
-          y: topY + SUBTITLE_OFFSET_Y + extraTitleH + VENDOR_LINE_STEP,
+          y: topY + SUBTITLE_OFFSET_Y + extraTitleH + locH + VENDOR_LINE_STEP,
           fill: '#8b8b96',
           'font-size': VENDOR_FONT_SIZE,
           'text-anchor': 'middle'
@@ -373,7 +490,7 @@ function renderGaugeBars(
     w - stripeW - GAUGE_PAD_X * DOUBLE - GAUGE_LBL_W - valW
   );
   gauges.forEach((gg, idx) => {
-    const cy = topY + GAUGE_ROW_START + extraTitleH + vendorOffset + idx * GAUGE_ROW_STEP;
+    const cy = topY + GAUGE_ROW_START + extraTitleH + locH + vendorOffset + idx * GAUGE_ROW_STEP;
     g.appendChild(
       svgEl(
         'text',
@@ -522,6 +639,15 @@ function renderTrustPillBadge(
         createFaIconSvg(FA_ALERT_ICONS.shield, {
           size: RACK_EAR_ICON_SIZE,
           fill: '#22c55e',
+          x: iconX,
+          y: curY
+        })
+      );
+    } else if (seg.key === 'label_drift_ignored') {
+      badge.appendChild(
+        createFaIconSvg(FA_ALERT_ICONS.labelDrift, {
+          size: RACK_EAR_ICON_SIZE,
+          fill: '#94a3b8',
           x: iconX,
           y: curY
         })
@@ -1079,7 +1205,8 @@ function renderExpandPill(
   w: number,
   h: number,
   shiftLeft: boolean,
-  cb: NodeCardCallbacks
+  cb: NodeCardCallbacks,
+  dispatchRef?: NodeDispatchRef
 ): number {
   const isExp = cb.expandedParents.has(nodeId);
   const btxt = isExp ? '− hosts' : `+${hiddenCount} hosts`;
@@ -1126,15 +1253,17 @@ function renderExpandPill(
   };
   const onClick = (ev: MouseEvent): void => {
     ev.stopPropagation();
-    cb.onLeaveNode();
-    cb.onToggleExpand(nodeId);
+    const activeCb = dispatchRef?.cb ?? cb;
+    activeCb.onLeaveNode();
+    activeCb.onToggleExpand(nodeId);
   };
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key !== 'Enter' && ev.key !== ' ') return;
     ev.preventDefault();
     ev.stopPropagation();
-    cb.onLeaveNode();
-    cb.onToggleExpand(nodeId);
+    const activeCb = dispatchRef?.cb ?? cb;
+    activeCb.onLeaveNode();
+    activeCb.onToggleExpand(nodeId);
   };
   bg.addEventListener('pointerdown', onPointerDown, { signal: cb.signal });
   bg.addEventListener('click', onClick, { signal: cb.signal });
@@ -1264,7 +1393,8 @@ function renderAnchorTab(
   w: number,
   h: number,
   expandW: number,
-  cb?: NodeCardCallbacks
+  cb?: NodeCardCallbacks,
+  dispatchRef?: NodeDispatchRef
 ): void {
   const wolState = cb?.wolStates?.get(node.id);
   const spec = resolveAnchorTabSpec(node, wolState);
@@ -1350,8 +1480,10 @@ function renderAnchorTab(
   );
   if (spec.interactive && cb?.onWakeNode) {
     const trigger = (): void => {
-      cb.onLeaveNode();
-      cb.onWakeNode?.(node);
+      const activeCb = dispatchRef?.cb ?? cb;
+      const activeNode = dispatchRef?.node ?? node;
+      activeCb.onLeaveNode();
+      activeCb.onWakeNode?.(activeNode);
     };
     const onPointerDown = (ev: PointerEvent): void => {
       ev.stopPropagation();
@@ -1443,12 +1575,18 @@ function renderCardText(
       : shortVendor(n.vendor, cardW - stripeW);
   const multiIpH = ipChipRowHeight(n);
   const inkStripH = hasPrinterInkStrip(n) ? PRINTER_INK_STRIP_H : 0;
+  const locH = nodeLocationHeight(n);
   const bodyCenterY = -(multiIpH + inkStripH) / DOUBLE;
   const hasSecondary = hasLine || vendor !== null;
   const subBlockShift = hasLine && vendor ? VENDOR_LINE_STEP / DOUBLE : 0;
-  const titleBaseY = hasSecondary
-    ? (isCam ? CAM_TITLE_Y : STD_TITLE_Y) - extraTitleH / DOUBLE - subBlockShift + bodyCenterY
-    : bodyCenterY + BADGE_BASELINE_OFFSET - extraTitleH / DOUBLE;
+  const titleBaseY =
+    hasSecondary || locH > 0
+      ? (isCam ? CAM_TITLE_Y : STD_TITLE_Y) -
+        extraTitleH / DOUBLE -
+        subBlockShift -
+        locH / DOUBLE +
+        bodyCenterY
+      : bodyCenterY + BADGE_BASELINE_OFFSET - extraTitleH / DOUBLE;
   appendWrappedTitle(
     g,
     titleLines,
@@ -1458,7 +1596,15 @@ function renderCardText(
     lineH,
     cx
   );
-  const subY = (isCam ? CAM_SUB_Y : STD_SUB_Y) + extraTitleH / DOUBLE - subBlockShift + bodyCenterY;
+  if (locH > 0) {
+    renderLocationPillB4(g, n, cx, titleBaseY + extraTitleH + LOCATION_PILL_GAP, cardW - stripeW);
+  }
+  const subY =
+    (isCam ? CAM_SUB_Y : STD_SUB_Y) +
+    extraTitleH / DOUBLE -
+    subBlockShift +
+    locH / DOUBLE +
+    bodyCenterY;
   if (hasLine) {
     g.appendChild(
       svgEl(
@@ -1883,6 +2029,15 @@ export function renderStandaloneNodeCardSvg(
   return svg;
 }
 
+// Matches `sb-aura-dash 1.6s linear infinite` in src/ui/styles/_animations.scss
+const AURA_DASH_DURATION_MS = 1600;
+
+export interface NodeDispatchRef {
+  node: TopologyNode;
+  inc: TopologyLink | undefined;
+  cb: NodeCardCallbacks;
+}
+
 function createSelectionAuraRect(
   n: TopologyNode,
   w: number,
@@ -1890,7 +2045,7 @@ function createSelectionAuraRect(
   showStatusEar: boolean
 ): SVGRectElement {
   const selEarW = trustEarWidth(n, showStatusEar);
-  return svgEl('rect', {
+  const rect = svgEl('rect', {
     class: 'sb-selection-aura',
     x: -w / DOUBLE - AURA_PAD,
     y: -h / DOUBLE - AURA_PAD,
@@ -1902,6 +2057,9 @@ function createSelectionAuraRect(
     'stroke-width': 2,
     'stroke-dasharray': '8 6'
   });
+  const nowMs = globalThis.performance?.now() ?? 0;
+  rect.style.animationDelay = `-${String(Math.floor(nowMs % AURA_DASH_DURATION_MS))}ms`;
+  return rect;
 }
 
 export function syncSelectionAura(
@@ -1933,13 +2091,14 @@ export function renderTopologyNode(
   inc: TopologyLink | undefined,
   hiddenCount: number,
   collapsibleCount: number,
-  cb: NodeCardCallbacks
-): void {
+  cb: NodeCardCallbacks,
+  dispatchRef?: NodeDispatchRef
+): SVGGElement {
   const { group: g, width: w, height: h } = renderNodeCardGraphic(n, cb);
   g.setAttribute('data-node-id', n.id);
   g.setAttribute('transform', `translate(${p.x},${p.y})`);
   g.style.cursor = 'pointer';
-  if (cb.selectedNodeId === n.id) {
+  if (!dispatchRef && cb.selectedNodeId === n.id) {
     g.classList.add('sb-node-selected');
     g.insertBefore(createSelectionAuraRect(n, w, h, cb.showStatusEar !== false), g.firstChild);
   }
@@ -1951,21 +2110,26 @@ export function renderTopologyNode(
   const hasAnchorTab = anchorSpec !== null && (!anchorSpec.interactive || Boolean(cb.onWakeNode));
   let expandW = 0;
   if (showExpand) {
-    expandW = renderExpandPill(g, n.id, hiddenCount, w, h, hasAnchorTab, cb);
+    expandW = renderExpandPill(g, n.id, hiddenCount, w, h, hasAnchorTab, cb, dispatchRef);
   }
   if (hasAnchorTab) {
-    renderAnchorTab(g, n, w, h, expandW, cb);
+    renderAnchorTab(g, n, w, h, expandW, cb, dispatchRef);
   }
 
   const onMove = (e: MouseEvent): void => {
-    if (!cb.isDragging()) cb.onHoverNode(e, n, inc);
+    const active = dispatchRef ?? { node: n, inc, cb };
+    if (!active.cb.isDragging()) active.cb.onHoverNode(e, active.node, active.inc);
   };
-  const onLeave = (): void => cb.onLeaveNode();
+  const onLeave = (): void => {
+    const active = dispatchRef ?? { node: n, inc, cb };
+    active.cb.onLeaveNode();
+  };
   const onUp = (e: MouseEvent): void => {
     e.stopPropagation();
-    if (cb.shouldSelect(e.clientX, e.clientY)) {
-      cb.onLeaveNode();
-      cb.onSelectNode(n, inc);
+    const active = dispatchRef ?? { node: n, inc, cb };
+    if (active.cb.shouldSelect(e.clientX, e.clientY)) {
+      active.cb.onLeaveNode();
+      active.cb.onSelectNode(active.node, active.inc);
     }
   };
   g.addEventListener('mousemove', onMove, { signal: cb.signal });
@@ -1977,4 +2141,5 @@ export function renderTopologyNode(
     g.removeEventListener('click', onUp);
   });
   nodeLayer.appendChild(g);
+  return g;
 }

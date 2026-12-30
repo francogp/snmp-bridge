@@ -140,10 +140,12 @@ export function makeDbOverride(
     node_kind: null,
     icon_kind: null,
     hypervisor_name: null,
+    location_id: null,
     saved: false,
     alert_mode: 'normal',
     detect_intruders: false,
     wol_enabled: false,
+    ignore_label_drift: false,
     notes: null,
     updated_at: 1_700_000_000,
     ...overrides

@@ -27,10 +27,17 @@ const VENDOR_LINE_H = 11;
 const PRINTER_INK_STRIP_H = 16;
 const MULTI_IP_SIDE_MARGIN = 22;
 
+export const LOCATION_PILL_H = 18;
+export const LOCATION_PILL_GAP = 6;
 export const RACK_EAR_W = 22;
 
+export function nodeLocationHeight(node: TopologyNode): number {
+  if (node.type === 'wan') return 0;
+  return node.location_name?.trim() ? LOCATION_PILL_H + LOCATION_PILL_GAP : 0;
+}
+
 export interface TrustEarSegment {
-  readonly key: 'critical' | 'intruder' | 'saved' | 'ignored';
+  readonly key: 'critical' | 'intruder' | 'saved' | 'ignored' | 'label_drift_ignored';
   readonly label: string;
 }
 
@@ -40,6 +47,12 @@ export function collectTrustEarSegments(n: TopologyNode): TrustEarSegment[] {
   if (n.is_intruder) segments.push({ key: 'intruder', label: 'Intruso' });
   if (n.saved) segments.push({ key: 'saved', label: 'Guardado' });
   if (n.alert_mode === 'ignored') segments.push({ key: 'ignored', label: 'Alertas silenciadas' });
+  if (n.ignore_label_drift && n.label_drift) {
+    segments.push({
+      key: 'label_drift_ignored',
+      label: `Etiqueta desincronizada ignorada (${n.label_drift.parent_tag} ≠ ${n.label_drift.real_name})`
+    });
+  }
   return segments;
 }
 
@@ -69,17 +82,18 @@ export function nodeSize(node: TopologyNode): { readonly w: number; readonly h: 
     titleLineHeight(isCam);
   const w = innerW + stripeW;
   const multiIpH = chip ? chip.rowH : 0;
-  if (isCam) return { w, h: CAM_H + extraH + vendorH };
+  const locH = nodeLocationHeight(node);
+  if (isCam) return { w, h: CAM_H + extraH + vendorH + locH };
   if (isWan) return { w, h: WAN_H + extraH };
   if (gauges.length > 0) {
     return {
       w,
-      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH + multiIpH + q.extraH
+      h: GAUGE_BASE_H + gauges.length * GAUGE_ROW_H + extraH + vendorH + multiIpH + locH + q.extraH
     };
   }
   const baseH = baseW === INFRA_W ? INFRA_H : DEFAULT_H;
   return {
     w,
-    h: baseH + extraH + vendorH + inkStripH + multiIpH + (baseW === INFRA_W ? q.extraH : 0)
+    h: baseH + extraH + vendorH + inkStripH + multiIpH + locH + (baseW === INFRA_W ? q.extraH : 0)
   };
 }

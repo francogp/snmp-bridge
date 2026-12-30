@@ -13,7 +13,7 @@ import type {
   TopologyNode
 } from '../shared/types.ts';
 import { formatPrinterInkColor, formatPrinterSupplyKind } from './detailLabels.ts';
-import { hEl, svgEl } from './svgDom.ts';
+import { hasSelectionInside, hEl, svgEl } from './svgDom.ts';
 
 export interface ChartTitle {
   readonly primary: string;
@@ -866,6 +866,7 @@ export function renderHistoryCharts(
   nodes?: readonly TopologyNode[],
   thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
 ): void {
+  if (hasSelectionInside(container)) return;
   const prevScrollTop = container.scrollTop;
   container.textContent = '';
   const needle = filter.trim().toLowerCase();
@@ -889,18 +890,19 @@ export function renderNodeHistoryCharts(
   node: TopologyNode,
   data: HistoryPayload | null | undefined,
   thresholdsConfig: ThresholdsConfig = DEFAULT_THRESHOLDS
-): void {
+): boolean {
   const prevScrollTop = container.scrollTop;
   const host = container.querySelector<HTMLElement>('.sb-dp-charts-slot') ?? container;
+  if (hasSelectionInside(host)) return false;
   host.querySelector('.sb-detail-charts')?.remove();
   if (!data) {
     if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
-    return;
+    return true;
   }
   const specs = findNodeHistorySpecs(node, data, thresholdsConfig);
   if (!specs.length) {
     if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
-    return;
+    return true;
   }
   const section = hEl('section', 'sb-detail-charts');
   section.appendChild(
@@ -915,6 +917,7 @@ export function renderNodeHistoryCharts(
   }
   host.appendChild(section);
   if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
+  return true;
 }
 
 export function renderNodeHistorySparklines(

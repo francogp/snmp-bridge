@@ -281,7 +281,6 @@ export function appendSwitchNodes(
     const swMacs = sw.topo?.bridge_mac ? [sw.topo.bridge_mac, ...sw.macs] : sw.macs;
     const lease = findLeaseForDevice(ctx.input.dhcpLeases, swMacs);
     const parent = parentMap.get(sw.id);
-    const parentTag = parent ? firstNonEmpty(parent[2]) : null;
     const customNm = firstNonEmpty(swOv?.display_name);
     const swMac =
       sw.topo?.bridge_mac ??
@@ -292,7 +291,6 @@ export function appendSwitchNodes(
       id: sw.id,
       customName: customNm,
       lease,
-      parentTag,
       deviceName: sw.name,
       ip: sw.ip,
       mac: swMac

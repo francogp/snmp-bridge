@@ -71,13 +71,11 @@ function appendSingleRouterNode(
   const routerMac = r.macs.values().next().value ?? null;
   const ov = ctx.input.nodeOverrides?.get(r.id);
   const lease = findLeaseForDevice(ctx.input.dhcpLeases, r.macs);
-  const parentTag = parent && parent[3] !== 'wan_arp' ? firstNonEmpty(parent[2]) : null;
   const customNm = firstNonEmpty(ov?.display_name);
   const primaryName = resolveCanonicalNodeName({
     id: r.id,
     customName: customNm,
     lease,
-    parentTag,
     deviceName: r.name,
     ip: r.ip,
     mac: routerMac

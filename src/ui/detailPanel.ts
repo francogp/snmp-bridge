@@ -9,6 +9,8 @@ import {
   type DeviceKind,
   isDeviceKind
 } from '../shared/deviceKinds.ts';
+import { isLabelDriftEligibleType } from '../shared/labelDrift.ts';
+import { flattenLocationOptions, type LocationRecord } from '../shared/locations.ts';
 import type { TelegramMePayload, TelegramNodeAlertModeMap } from '../shared/telegram.ts';
 import {
   DEFAULT_THRESHOLDS,
@@ -41,7 +43,7 @@ import { appendDetailSections } from './detailTables.ts';
 import { createDetailTelegramEditor, type DetailTelegramHandle } from './detailTelegramEditor.ts';
 import { createFaIconSvg, FA_ALERT_ICONS, FA_DEVICE_ICONS, FA_UI_ICONS } from './deviceIcons.ts';
 import type { LoadingState } from './loadingState.ts';
-import { hEl } from './svgDom.ts';
+import { hasSelectionInside, hEl } from './svgDom.ts';
 import type { ToastOptions } from './toast.ts';
 
 export type SaveNodeStateHandler = (
@@ -56,6 +58,8 @@ export type SaveRouterIntruderPolicyHandler = (
 export type SaveAliasHandler = (nodeId: string, alias: string | null) => Promise<boolean>;
 export type SaveIconKindHandler = (nodeId: string, iconKind: DeviceKind | null) => Promise<boolean>;
 export type SaveWolEnabledHandler = (nodeId: string, wolEnabled: boolean) => Promise<boolean>;
+export type SaveIgnoreLabelDriftHandler = (nodeId: string, ignore: boolean) => Promise<boolean>;
+export type SaveNodeLocationHandler = (nodeId: string, locationId: number | null) => Promise<void>;
 export type WakeNodeHandler = (node: TopologyNode) => void;
 
 function isWolEligibleNode(node: TopologyNode): boolean {
@@ -146,6 +150,9 @@ export interface DetailPanelOptions {
   readonly onNotify?: (opts: ToastOptions) => void;
   readonly wolState?: WolUiState;
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
+  readonly onSaveIgnoreLabelDrift?: SaveIgnoreLabelDriftHandler;
+  readonly onSaveNodeLocation?: SaveNodeLocationHandler;
+  readonly locations?: readonly LocationRecord[];
   readonly onWakeNode?: WakeNodeHandler;
   readonly onOpenHistory?: (node: TopologyNode) => void;
   readonly canConfigureTelegram?: boolean;
@@ -166,8 +173,11 @@ interface DetailPanelSession {
   readOnly: boolean;
   canConfigureTelegram: boolean;
   username: string;
+  titleText: string;
+  chipsSig: string;
   globalSig: string;
   aliasSig: string;
+  locationSig: string;
   hypervisorSig: string;
   macLinkSig: string;
   iconSig: string;
@@ -180,6 +190,7 @@ interface DetailPanelSession {
   alertControlsHost: HTMLElement;
   telegramHost: HTMLElement;
   aliasHost: HTMLElement;
+  locationHost: HTMLElement;
   hypervisorHost: HTMLElement;
   macLinkHost: HTMLElement;
   iconHost: HTMLElement;
@@ -192,6 +203,7 @@ interface DetailPanelSession {
   alertHandle: AlertModeHandle | null;
   telegramHandle: DetailTelegramHandle | null;
   aliasCleanup: (() => void) | null;
+  locationCleanup: (() => void) | null;
   hypervisorCleanup: (() => void) | null;
   macLinkCleanup: (() => void) | null;
   iconCleanup: (() => void) | null;
@@ -204,12 +216,18 @@ const panelCleanups = new WeakMap<HTMLElement, () => void>();
 const panelSessions = new WeakMap<HTMLElement, DetailPanelSession>();
 const MAX_ALIAS_LEN = 128;
 let aliasInputSeq = 0;
+let locationSelectSeq = 0;
 const PIN_RADIO_ICON_SIZE = 12;
 
 export function destroyDetailPanel(panel: HTMLElement): void {
   panelCleanups.get(panel)?.();
   panelCleanups.delete(panel);
   panelSessions.delete(panel);
+}
+
+function isLocationEditing(panel: HTMLElement): boolean {
+  const sel = panel.querySelector<HTMLSelectElement>('.sb-dp-location-select');
+  return Boolean(sel && (globalThis.document.activeElement === sel || sel.dataset.dirty === '1'));
 }
 
 export function isDetailAliasEditing(panel: HTMLElement): boolean {
@@ -220,7 +238,91 @@ export function isDetailAliasEditing(panel: HTMLElement): boolean {
   const iconMenu = panel.querySelector<HTMLElement>('.sb-dp-icon-menu');
   if (iconMenu && !iconMenu.classList.contains('sb-hidden')) return true;
   if (panel.querySelector('.sb-dp-unsave-confirm') !== null) return true;
-  return isHypervisorEditing(panel) || isMacLinkEditing(panel);
+  return isHypervisorEditing(panel) || isMacLinkEditing(panel) || isLocationEditing(panel);
+}
+
+function appendLocationEditor(
+  host: HTMLElement,
+  node: TopologyNode,
+  locations: readonly LocationRecord[],
+  onSave: SaveNodeLocationHandler
+): () => void {
+  let disposed = false;
+  const label = hEl('label', 'sb-dp-alias-label', 'Ubicación');
+  const row = hEl('div', 'sb-dp-alias-row');
+  const select = document.createElement('select');
+  locationSelectSeq += 1;
+  const selectId = `sb-dp-location-select-${String(locationSelectSeq)}`;
+  select.id = selectId;
+  select.name = 'sb-dp-location-id';
+  select.className = 'sb-dp-location-select sb-input';
+  label.htmlFor = selectId;
+  const emptyOpt = document.createElement('option');
+  emptyOpt.value = '';
+  emptyOpt.textContent = 'Sin ubicación';
+  select.appendChild(emptyOpt);
+  for (const opt of flattenLocationOptions(locations)) {
+    const o = document.createElement('option');
+    o.value = String(opt.id);
+    o.textContent = `${'\u00A0\u00A0\u00A0'.repeat(opt.depth)}${opt.depth > 0 ? '└ ' : ''}${opt.name}`;
+    select.appendChild(o);
+  }
+  const initialVal =
+    node.location_id !== null && node.location_id !== undefined ? String(node.location_id) : '';
+  select.value = initialVal;
+  select.dataset.serverVal = initialVal;
+  select.dataset.dirty = '0';
+
+  const saveBtn = hEl('button', 'sb-dp-alias-btn', 'Guardar');
+  saveBtn.type = 'button';
+  saveBtn.disabled = true;
+
+  const statusEl = hEl('div', 'sb-dp-alias-status');
+  row.append(select, saveBtn);
+  host.append(label, row, statusEl);
+
+  const onChange = (): void => {
+    const isDirty = select.value !== (select.dataset.serverVal ?? '');
+    select.dataset.dirty = isDirty ? '1' : '0';
+    saveBtn.disabled = !isDirty;
+    statusEl.textContent = '';
+  };
+
+  const onSaveClick = (): void => {
+    const nextVal = select.value;
+    const prevVal = select.dataset.serverVal ?? '';
+    const nextLocId = nextVal === '' ? null : Number.parseInt(nextVal, 10);
+    select.disabled = true;
+    saveBtn.disabled = true;
+    statusEl.textContent = 'Guardando…';
+    void onSave(node.id, nextLocId)
+      .then(() => {
+        if (disposed) return;
+        select.dataset.serverVal = nextVal;
+        select.dataset.dirty = '0';
+        statusEl.textContent = 'Guardado.';
+      })
+      .catch((err: unknown) => {
+        if (disposed) return;
+        select.value = prevVal;
+        select.dataset.dirty = '0';
+        statusEl.textContent =
+          err instanceof Error ? err.message : 'No se pudo guardar la ubicación';
+      })
+      .finally(() => {
+        if (disposed) return;
+        select.disabled = false;
+        saveBtn.disabled = select.value === (select.dataset.serverVal ?? '');
+      });
+  };
+
+  select.addEventListener('change', onChange);
+  saveBtn.addEventListener('click', onSaveClick);
+  return () => {
+    disposed = true;
+    select.removeEventListener('change', onChange);
+    saveBtn.removeEventListener('click', onSaveClick);
+  };
 }
 
 function updateIdentityChips(chipsHost: HTMLElement, node: TopologyNode): void {
@@ -242,7 +344,8 @@ function updateIdentityChips(chipsHost: HTMLElement, node: TopologyNode): void {
 function appendAliasEditor(
   panel: HTMLElement,
   node: TopologyNode,
-  onSaveAlias: SaveAliasHandler
+  onSaveAlias: SaveAliasHandler,
+  onSaveIgnoreLabelDrift?: SaveIgnoreLabelDriftHandler
 ): () => void {
   const form = globalThis.document.createElement('form');
   form.className = 'sb-dp-alias';
@@ -310,12 +413,52 @@ function appendAliasEditor(
   row.append(input, saveBtn);
   if (clearBtn) row.appendChild(clearBtn);
   form.append(label, row);
+
+  let driftChk: HTMLInputElement | null = null;
+  let onDriftChange: (() => void) | null = null;
+  if (onSaveIgnoreLabelDrift && isLabelDriftEligibleType(node.type)) {
+    const chkWrap = hEl('label', 'sb-dp-drift-ignore');
+    chkWrap.title =
+      'Oculta alertas de conflicto entre la etiqueta del puerto y el nombre real del equipo, y mueve el indicador a la franja derecha';
+    driftChk = globalThis.document.createElement('input');
+    driftChk.type = 'checkbox';
+    driftChk.id = `sb-dp-drift-ignore-${String(aliasInputSeq)}`;
+    driftChk.name = 'sb-dp-drift-ignore';
+    driftChk.className = 'sb-dp-drift-ignore-chk';
+    driftChk.checked = node.ignore_label_drift === true;
+    driftChk.dataset.serverVal = driftChk.checked ? '1' : '0';
+    const chkText = hEl('span', 'sb-dp-drift-ignore-lbl', 'Ignorar desincronización de etiqueta');
+    onDriftChange = () => {
+      if (!driftChk) return;
+      const next = driftChk.checked;
+      driftChk.disabled = true;
+      void onSaveIgnoreLabelDrift(node.id, next)
+        .then((ok) => {
+          if (!driftChk) return;
+          if (ok) driftChk.dataset.serverVal = next ? '1' : '0';
+          else driftChk.checked = driftChk.dataset.serverVal === '1';
+        })
+        .catch(() => {
+          if (driftChk) driftChk.checked = driftChk.dataset.serverVal === '1';
+        })
+        .finally(() => {
+          if (driftChk) driftChk.disabled = false;
+        });
+    };
+    driftChk.addEventListener('change', onDriftChange);
+    chkWrap.append(driftChk, chkText);
+    form.appendChild(chkWrap);
+  }
+
   panel.appendChild(form);
 
   return () => {
     input.removeEventListener('input', onInput);
     form.removeEventListener('submit', onSubmit);
     clearBtn?.removeEventListener('click', onClear);
+    if (driftChk && onDriftChange) {
+      driftChk.removeEventListener('change', onDriftChange);
+    }
   };
 }
 
@@ -983,8 +1126,10 @@ function renderKvFields(
 
 interface DetailSignatures {
   readonly titleText: string;
+  readonly chipsSig: string;
   readonly globalSig: string;
   readonly aliasSig: string;
+  readonly locationSig: string;
   readonly hypervisorSig: string;
   readonly macLinkSig: string;
   readonly iconSig: string;
@@ -1005,40 +1150,16 @@ interface DetailCallbacks {
   readonly onLinkNodeMac?: LinkNodeMacHandler;
   readonly onUnlinkNodeMac?: UnlinkNodeMacHandler;
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
+  readonly onSaveIgnoreLabelDrift?: SaveIgnoreLabelDriftHandler;
+  readonly onSaveNodeLocation?: SaveNodeLocationHandler;
+  readonly locations?: readonly LocationRecord[];
   readonly onWakeNode?: WakeNodeHandler;
   readonly onOpenHistory?: (node: TopologyNode) => void;
   readonly onNotify?: (opts: ToastOptions) => void;
 }
 
-function computeDetailSignatures(
-  node: TopologyNode,
-  linkInfo: TopologyLink | undefined,
-  unsavedDescendantCount: number,
-  thresholdsConfig?: ThresholdsConfig,
-  wolState?: WolUiState
-): DetailSignatures {
-  const titleText = node.name.trim().length > 0 ? node.name : node.id;
-  if (titleText.trim().length === 0) {
-    throw new Error('Topology node is missing required identifier');
-  }
-  const fields = buildNodeFields(node, linkInfo, thresholdsConfig);
-  const aliasSig = JSON.stringify([
-    node.custom_name ?? '',
-    node.real_name ?? '',
-    node.alias ?? '',
-    node.name
-  ]);
-  const hypervisorSig =
-    node.type === 'host' ? JSON.stringify([node.hypervisor_name ?? '', node.vm_notes ?? '']) : '';
-  const macLinkSig = (node.manual_linked_macs ?? []).join(',');
-  const iconSig = JSON.stringify([node.icon_kind ?? '', node.type, node.name]);
-  const wolSig = JSON.stringify([
-    node.wol_enabled === true,
-    isNodeWolOnline(node),
-    wolState ?? 'idle'
-  ]);
-  const kvSig = JSON.stringify(fields);
-  const sectionsSig = JSON.stringify([
+function buildSectionsSignature(node: TopologyNode, thresholdsConfig?: ThresholdsConfig): string {
+  return JSON.stringify([
     node.type,
     node.status,
     'storage' in node ? node.storage : null,
@@ -1053,6 +1174,50 @@ function computeDetailSignatures(
       ? resolveThresholdsForKind(resolveDeviceKind(node), thresholdsConfig).printer_supply
       : DEFAULT_THRESHOLDS.global.printer_supply
   ]);
+}
+
+function computeDetailSignatures(
+  node: TopologyNode,
+  linkInfo: TopologyLink | undefined,
+  unsavedDescendantCount: number,
+  thresholdsConfig?: ThresholdsConfig,
+  wolState?: WolUiState,
+  locations: readonly LocationRecord[] = []
+): DetailSignatures {
+  const titleText = node.name.trim().length > 0 ? node.name : node.id;
+  if (titleText.trim().length === 0) {
+    throw new Error('Topology node is missing required identifier');
+  }
+  const fields = buildNodeFields(node, linkInfo, thresholdsConfig);
+  const aliasSig = JSON.stringify([
+    node.custom_name ?? '',
+    node.real_name ?? '',
+    node.alias ?? '',
+    node.name
+  ]);
+  const locationSig = JSON.stringify([
+    node.location_id ?? null,
+    node.location_name ?? '',
+    node.location_parent_name ?? '',
+    node.location_path ?? '',
+    locations.map((l) => [l.id, l.name, l.parent_id])
+  ]);
+  const chipsSig = JSON.stringify([
+    node.custom_name?.trim() ?? '',
+    node.real_name?.trim() ?? '',
+    node.alias?.trim() ?? ''
+  ]);
+  const hypervisorSig =
+    node.type === 'host' ? JSON.stringify([node.hypervisor_name ?? '', node.vm_notes ?? '']) : '';
+  const macLinkSig = (node.manual_linked_macs ?? []).join(',');
+  const iconSig = JSON.stringify([node.icon_kind ?? '', node.type, node.name]);
+  const wolSig = JSON.stringify([
+    node.wol_enabled === true,
+    isNodeWolOnline(node),
+    wolState ?? 'idle'
+  ]);
+  const kvSig = JSON.stringify(fields);
+  const sectionsSig = buildSectionsSignature(node, thresholdsConfig);
   const deleteSig = JSON.stringify([node.id, node.name]);
   const globalSig = JSON.stringify([
     titleText,
@@ -1061,6 +1226,7 @@ function computeDetailSignatures(
     node.type === 'router' ? Boolean(node.detect_intruders) : false,
     unsavedDescendantCount,
     aliasSig,
+    locationSig,
     hypervisorSig,
     macLinkSig,
     iconSig,
@@ -1071,8 +1237,10 @@ function computeDetailSignatures(
   ]);
   return {
     titleText,
+    chipsSig,
     globalSig,
     aliasSig,
+    locationSig,
     hypervisorSig,
     macLinkSig,
     iconSig,
@@ -1103,6 +1271,25 @@ function tryReplaceSlot(
   return { cleanup: replaceSlot(host, currentCleanup, mount), replaced: true };
 }
 
+function syncDriftIgnoreCheckbox(aliasHost: HTMLElement, node: TopologyNode): void {
+  const liveDriftChk = aliasHost.querySelector<HTMLInputElement>('.sb-dp-drift-ignore-chk');
+  if (!liveDriftChk) return;
+  const serverVal = node.ignore_label_drift === true;
+  liveDriftChk.dataset.serverVal = serverVal ? '1' : '0';
+  if (!liveDriftChk.disabled) liveDriftChk.checked = serverVal;
+}
+
+function trySyncNodeSlot(opts: {
+  readonly changed: boolean;
+  readonly blocked: boolean;
+  readonly apply: () => void;
+}): boolean {
+  if (!opts.changed) return false;
+  if (opts.blocked) return true;
+  opts.apply();
+  return false;
+}
+
 function updateDetailSession(
   panel: HTMLElement,
   existing: DetailPanelSession,
@@ -1117,6 +1304,7 @@ function updateDetailSession(
 ): void {
   const prevScrollTop = panel.scrollTop;
   existing.telegramHandle?.sync(node, telegramPayload ?? null);
+  syncDriftIgnoreCheckbox(existing.aliasHost, node);
   if (existing.globalSig === sigs.globalSig) {
     panel.style.display = 'block';
     if (panel.scrollTop !== prevScrollTop) panel.scrollTop = prevScrollTop;
@@ -1136,13 +1324,40 @@ function updateDetailSession(
     extraBlocked = false
   ): void => {
     if (!enabled || prevSig === nextSig) return;
-    const res = tryReplaceSlot(host, cleanup, extraBlocked || hostHasFocus(host), mount);
+    const res = tryReplaceSlot(
+      host,
+      cleanup,
+      extraBlocked || hostHasFocus(host) || hasSelectionInside(host),
+      mount
+    );
     if (res.replaced) onDone(res.cleanup);
     else skippedAnySlot = true;
   };
 
-  existing.titleEl.textContent = sigs.titleText;
-  updateIdentityChips(existing.chipsHost, node);
+  if (
+    trySyncNodeSlot({
+      changed: existing.titleText !== sigs.titleText,
+      blocked: hasSelectionInside(existing.titleEl),
+      apply: () => {
+        existing.titleEl.textContent = sigs.titleText;
+        existing.titleText = sigs.titleText;
+      }
+    })
+  ) {
+    skippedAnySlot = true;
+  }
+  if (
+    trySyncNodeSlot({
+      changed: existing.chipsSig !== sigs.chipsSig,
+      blocked: hasSelectionInside(existing.chipsHost),
+      apply: () => {
+        updateIdentityChips(existing.chipsHost, node);
+        existing.chipsSig = sigs.chipsSig;
+      }
+    })
+  ) {
+    skippedAnySlot = true;
+  }
   existing.alertHandle?.sync(node, unsavedDescendantCount);
 
   const onSaveAlias = cbs.onSaveAlias;
@@ -1153,11 +1368,28 @@ function updateDetailSession(
       sigs.aliasSig,
       existing.aliasHost,
       existing.aliasCleanup,
-      () => appendAliasEditor(existing.aliasHost, node, onSaveAlias),
+      () => appendAliasEditor(existing.aliasHost, node, onSaveAlias, cbs.onSaveIgnoreLabelDrift),
       (c) => {
         existing.aliasCleanup = c;
         existing.aliasSig = sigs.aliasSig;
       }
+    );
+  }
+  const onSaveNodeLocation = cbs.onSaveNodeLocation;
+  if (onSaveNodeLocation) {
+    syncSlot(
+      node.type !== 'wan',
+      existing.locationSig,
+      sigs.locationSig,
+      existing.locationHost,
+      existing.locationCleanup,
+      () =>
+        appendLocationEditor(existing.locationHost, node, cbs.locations ?? [], onSaveNodeLocation),
+      (c) => {
+        existing.locationCleanup = c;
+        existing.locationSig = sigs.locationSig;
+      },
+      isLocationEditing(panel)
     );
   }
   const onSaveHypervisor = cbs.onSaveHypervisor;
@@ -1221,18 +1453,30 @@ function updateDetailSession(
       existing.wolSig = sigs.wolSig;
     }
   );
-  if (existing.kvSig !== sigs.kvSig) {
-    renderKvFields(existing.kvHost, node, linkInfo, thresholdsConfig);
-    existing.kvSig = sigs.kvSig;
+  if (
+    trySyncNodeSlot({
+      changed: existing.kvSig !== sigs.kvSig,
+      blocked: hasSelectionInside(existing.kvHost),
+      apply: () => {
+        renderKvFields(existing.kvHost, node, linkInfo, thresholdsConfig);
+        existing.kvSig = sigs.kvSig;
+      }
+    })
+  ) {
+    skippedAnySlot = true;
   }
-  if (existing.sectionsSig !== sigs.sectionsSig) {
-    if (hostHasFocus(existing.sectionsHost)) {
-      skippedAnySlot = true;
-    } else {
-      existing.sectionsHost.textContent = '';
-      appendDetailSections(existing.sectionsHost, node, cbs.onOpenHistory, thresholdsConfig);
-      existing.sectionsSig = sigs.sectionsSig;
-    }
+  if (
+    trySyncNodeSlot({
+      changed: existing.sectionsSig !== sigs.sectionsSig,
+      blocked: hostHasFocus(existing.sectionsHost) || hasSelectionInside(existing.sectionsHost),
+      apply: () => {
+        existing.sectionsHost.textContent = '';
+        appendDetailSections(existing.sectionsHost, node, cbs.onOpenHistory, thresholdsConfig);
+        existing.sectionsSig = sigs.sectionsSig;
+      }
+    })
+  ) {
+    skippedAnySlot = true;
   }
   const onDeleteNode = cbs.onDeleteNode;
   if (onDeleteNode) {
@@ -1257,6 +1501,39 @@ function updateDetailSession(
   panel.scrollTop = prevScrollTop;
 }
 
+function resolveEffectiveDetailCallbacks(
+  readOnly: boolean,
+  onClose: () => void,
+  onSaveNodeState?: SaveNodeStateHandler,
+  onSaveAlias?: SaveAliasHandler,
+  onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler,
+  onSaveIconKind?: SaveIconKindHandler,
+  onDeleteNode?: DeleteNodeHandler,
+  onSaveHypervisor?: SaveHypervisorHandler,
+  onLinkNodeMac?: LinkNodeMacHandler,
+  onUnlinkNodeMac?: UnlinkNodeMacHandler,
+  panelOptions?: DetailPanelOptions
+): DetailCallbacks {
+  return {
+    onClose,
+    onSaveNodeState: readOnly ? undefined : onSaveNodeState,
+    onSaveAlias: readOnly ? undefined : onSaveAlias,
+    onSaveRouterIntruderPolicy: readOnly ? undefined : onSaveRouterIntruderPolicy,
+    onSaveIconKind: readOnly ? undefined : onSaveIconKind,
+    onDeleteNode: readOnly ? undefined : onDeleteNode,
+    onSaveHypervisor: readOnly ? undefined : onSaveHypervisor,
+    onLinkNodeMac: readOnly ? undefined : onLinkNodeMac,
+    onUnlinkNodeMac: readOnly ? undefined : onUnlinkNodeMac,
+    onSaveWolEnabled: readOnly ? undefined : panelOptions?.onSaveWolEnabled,
+    onSaveIgnoreLabelDrift: readOnly ? undefined : panelOptions?.onSaveIgnoreLabelDrift,
+    onSaveNodeLocation: readOnly ? undefined : panelOptions?.onSaveNodeLocation,
+    locations: panelOptions?.locations,
+    onWakeNode: readOnly ? undefined : panelOptions?.onWakeNode,
+    onOpenHistory: panelOptions?.onOpenHistory,
+    onNotify: panelOptions?.onNotify
+  };
+}
+
 export function renderDetailPanel(
   panel: HTMLElement,
   node: TopologyNode,
@@ -1275,17 +1552,33 @@ export function renderDetailPanel(
   panelOptions?: DetailPanelOptions
 ): void {
   const readOnly = panelOptions?.readOnly === true;
-  const effSaveNodeState = readOnly ? undefined : onSaveNodeState;
-  const effSaveAlias = readOnly ? undefined : onSaveAlias;
-  const effSaveRouterIntruderPolicy = readOnly ? undefined : onSaveRouterIntruderPolicy;
-  const effSaveIconKind = readOnly ? undefined : onSaveIconKind;
-  const effDeleteNode = readOnly ? undefined : onDeleteNode;
-  const effSaveHypervisor = readOnly ? undefined : onSaveHypervisor;
-  const effLinkNodeMac = readOnly ? undefined : onLinkNodeMac;
-  const effUnlinkNodeMac = readOnly ? undefined : onUnlinkNodeMac;
-  const effSaveWolEnabled = readOnly ? undefined : panelOptions?.onSaveWolEnabled;
-  const effWakeNode = readOnly ? undefined : panelOptions?.onWakeNode;
-  const onOpenHistory = panelOptions?.onOpenHistory;
+  const effCbs = resolveEffectiveDetailCallbacks(
+    readOnly,
+    onClose,
+    onSaveNodeState,
+    onSaveAlias,
+    onSaveRouterIntruderPolicy,
+    onSaveIconKind,
+    onDeleteNode,
+    onSaveHypervisor,
+    onLinkNodeMac,
+    onUnlinkNodeMac,
+    panelOptions
+  );
+  const {
+    onSaveNodeState: effSaveNodeState,
+    onSaveAlias: effSaveAlias,
+    onSaveRouterIntruderPolicy: effSaveRouterIntruderPolicy,
+    onSaveIconKind: effSaveIconKind,
+    onDeleteNode: effDeleteNode,
+    onSaveHypervisor: effSaveHypervisor,
+    onLinkNodeMac: effLinkNodeMac,
+    onUnlinkNodeMac: effUnlinkNodeMac,
+    onSaveWolEnabled: effSaveWolEnabled,
+    onSaveIgnoreLabelDrift: effSaveIgnoreLabelDrift,
+    onWakeNode: effWakeNode,
+    onOpenHistory
+  } = effCbs;
   const wolState = panelOptions?.wolState;
   const canConfigureTelegram = panelOptions?.canConfigureTelegram === true;
   const telegramUsername = panelOptions?.telegramUsername ?? '';
@@ -1296,7 +1589,8 @@ export function renderDetailPanel(
     linkInfo,
     unsavedDescendantCount,
     thresholdsConfig,
-    wolState
+    wolState,
+    panelOptions?.locations
   );
   const existing = panelSessions.get(panel);
   if (
@@ -1312,21 +1606,7 @@ export function renderDetailPanel(
       node,
       linkInfo,
       sigs,
-      {
-        onClose,
-        onSaveNodeState: effSaveNodeState,
-        onSaveAlias: effSaveAlias,
-        onSaveRouterIntruderPolicy: effSaveRouterIntruderPolicy,
-        onSaveIconKind: effSaveIconKind,
-        onDeleteNode: effDeleteNode,
-        onSaveHypervisor: effSaveHypervisor,
-        onLinkNodeMac: effLinkNodeMac,
-        onUnlinkNodeMac: effUnlinkNodeMac,
-        onSaveWolEnabled: effSaveWolEnabled,
-        onWakeNode: effWakeNode,
-        onOpenHistory,
-        onNotify: panelOptions?.onNotify
-      },
+      effCbs,
       unsavedDescendantCount,
       thresholdsConfig,
       wolState,
@@ -1354,6 +1634,7 @@ export function renderDetailPanel(
   const alertControlsHost = hEl('div', 'sb-dp-alerts-slot');
   const telegramHost = hEl('div', 'sb-dp-telegram-slot');
   const aliasHost = hEl('div', 'sb-dp-alias-slot');
+  const locationHost = hEl('div', 'sb-dp-location-slot');
   const hypervisorHost = hEl('div', 'sb-dp-hypervisor-slot');
   const macLinkHost = hEl('div', 'sb-dp-maclink-slot');
   const iconHost = hEl('div', 'sb-dp-icon-slot');
@@ -1370,6 +1651,7 @@ export function renderDetailPanel(
     alertControlsHost,
     telegramHost,
     aliasHost,
+    locationHost,
     hypervisorHost,
     macLinkHost,
     iconHost,
@@ -1400,7 +1682,14 @@ export function renderDetailPanel(
           onOpenSettings: panelOptions.onOpenTelegramSettings
         })
       : null;
-  const aliasCleanup = effSaveAlias ? appendAliasEditor(aliasHost, node, effSaveAlias) : null;
+  const aliasCleanup = effSaveAlias
+    ? appendAliasEditor(aliasHost, node, effSaveAlias, effSaveIgnoreLabelDrift)
+    : null;
+  const effSaveNodeLocation = readOnly ? undefined : panelOptions?.onSaveNodeLocation;
+  const locationCleanup =
+    effSaveNodeLocation && node.type !== 'wan'
+      ? appendLocationEditor(locationHost, node, panelOptions?.locations ?? [], effSaveNodeLocation)
+      : null;
   const hypervisorCleanup =
     effSaveHypervisor && node.type === 'host'
       ? appendHypervisorEditor(hypervisorHost, node, effSaveHypervisor)
@@ -1434,8 +1723,11 @@ export function renderDetailPanel(
     readOnly,
     canConfigureTelegram,
     username: telegramUsername,
+    titleText: sigs.titleText,
+    chipsSig: sigs.chipsSig,
     globalSig: sigs.globalSig,
     aliasSig: sigs.aliasSig,
+    locationSig: sigs.locationSig,
     hypervisorSig: sigs.hypervisorSig,
     macLinkSig: sigs.macLinkSig,
     iconSig: sigs.iconSig,
@@ -1448,6 +1740,7 @@ export function renderDetailPanel(
     alertControlsHost,
     telegramHost,
     aliasHost,
+    locationHost,
     hypervisorHost,
     macLinkHost,
     iconHost,
@@ -1460,6 +1753,7 @@ export function renderDetailPanel(
     alertHandle,
     telegramHandle,
     aliasCleanup,
+    locationCleanup,
     hypervisorCleanup,
     macLinkCleanup,
     iconCleanup,
@@ -1472,6 +1766,7 @@ export function renderDetailPanel(
     session.alertHandle?.cleanup();
     session.telegramHandle?.cleanup();
     session.aliasCleanup?.();
+    session.locationCleanup?.();
     session.hypervisorCleanup?.();
     session.macLinkCleanup?.();
     session.iconCleanup?.();

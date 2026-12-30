@@ -61,7 +61,7 @@ function buildRetainedOfflineEntry(
     id: nodeId,
     type: off.node_type,
     name: displayName,
-    ...(custom ? { custom_name: custom, real_name: off.name } : {}),
+    ...(custom ? { custom_name: custom, host_name: off.name } : {}),
     ...(off.ip ? { ip: off.ip } : {}),
     ...(off.mac ? { mac: off.mac } : {}),
     ...(off.vendor ? { vendor: off.vendor } : {}),

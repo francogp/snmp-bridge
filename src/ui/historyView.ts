@@ -308,7 +308,7 @@ function buildNodeLabelMap(nodes?: readonly TopologyNode[]): Map<string, string>
     if (!label) continue;
     register(node.id, label);
     register(node.ip, label);
-    register(node.real_name, label);
+    register(node.host_name, label);
     register(node.name, label);
     if (node.type === 'nvr') register('nvr', label);
     if (node.type === 'router') {
@@ -836,7 +836,7 @@ function findNodeHistorySpecs(
   };
   addToken(node.id);
   addToken(node.name);
-  addToken(node.real_name);
+  addToken(node.host_name);
   addToken(node.ip);
   if (node.type === 'nvr') addToken('nvr');
   if (tokens.size === 0) return [];

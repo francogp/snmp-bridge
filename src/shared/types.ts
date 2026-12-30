@@ -443,7 +443,7 @@ export interface PrinterHistoryPoint {
 
 export interface LabelDriftInfo {
   readonly parent_tag: string;
-  readonly real_name: string;
+  readonly host_name: string;
 }
 
 export interface BaseTopologyNode {
@@ -470,9 +470,9 @@ export interface BaseTopologyNode {
   readonly vm_nic_vendor?: VmNicVendor;
   readonly vm_notes?: string | null;
   readonly zone?: NodeZone;
-  readonly real_name?: string | null;
+  readonly host_name?: string | null;
   readonly custom_name?: string | null;
-  readonly alias?: string | null;
+  readonly router_name?: string | null;
   readonly parent_tag?: string | null;
   readonly label_drift?: LabelDriftInfo | null;
   readonly ignore_label_drift?: boolean;

@@ -171,8 +171,8 @@ export function buildHostNode(
 ): TopologyNode {
   const ov = ctx.input.nodeOverrides?.get(opts.id);
   const lease = ctx.input.dhcpLeases.get(opts.mac);
-  const realNm = firstNonEmpty(linuxHostname(opts.stats), lease?.hostname);
-  const aliasNm = firstNonEmpty(lease?.comment);
+  const hostNm = firstNonEmpty(linuxHostname(opts.stats), lease?.hostname);
+  const routerNm = firstNonEmpty(lease?.comment);
   const customNm = firstNonEmpty(ov?.display_name);
   const resolvedIp = opts.ip ?? lease?.ip ?? null;
   const primaryName = resolveCanonicalNodeName({
@@ -198,9 +198,9 @@ export function buildHostNode(
     ...(isSnmpHypervisorStats(opts.stats) ? { is_hypervisor: true } : {}),
     ...(lease?.disabled ? { arp_disabled: true } : {}),
     zone: isPub ? 'public' : undefined,
-    real_name: realNm,
+    host_name: hostNm,
     custom_name: customNm,
-    alias: aliasNm,
+    router_name: routerNm,
     parent_tag: opts.parentTag ?? null,
     ...extractHostTelemetry(opts.stats)
   };

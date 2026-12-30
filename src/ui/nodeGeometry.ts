@@ -50,7 +50,7 @@ export function collectTrustEarSegments(n: TopologyNode): TrustEarSegment[] {
   if (n.ignore_label_drift && n.label_drift) {
     segments.push({
       key: 'label_drift_ignored',
-      label: `Etiqueta desincronizada ignorada (${n.label_drift.parent_tag} ≠ ${n.label_drift.real_name})`
+      label: `Etiqueta desincronizada ignorada (${n.label_drift.parent_tag} ≠ ${n.label_drift.host_name})`
     });
   }
   return segments;

@@ -473,43 +473,50 @@ describe('server/main all endpoints', () => {
     expect(cleared.display_name).toBe('Servidor Critico');
     expect(cleared.notes).toBe('rack A');
 
-    // Node alias API: validation, persistence, clearing, and no orphan rows
-    expect(db.setNodeAlias('host:never-existed', null)).toBeNull();
+    // Node custom name API: validation, persistence, clearing, and no orphan rows
+    expect(db.setNodeCustomName('host:never-existed', null)).toBeNull();
     expect(db.getNodeOverrides().get('host:never-existed')).toBeUndefined();
-    expect(() => db.setNodeAlias('host:aa:bb', 'bad\nname')).toThrow(/control characters/i);
+    expect(() => db.setNodeCustomName('host:aa:bb', 'bad\nname')).toThrow(/control characters/i);
 
-    const badAliasType = await fetch(`${base}/topology/node-alias`, {
+    const legacyAliasRes = await fetch(`${base}/topology/node-alias`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ id: 'host:aa:bb', alias: 123 })
+      body: JSON.stringify({ id: 'host:aa:bb', alias: 'Legacy' })
+    });
+    expect(legacyAliasRes.status).toBe(404);
+
+    const badAliasType = await fetch(`${base}/topology/node-custom-name`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ id: 'host:aa:bb', custom_name: 123 })
     });
     expect(badAliasType.status).toBe(400);
 
-    const badAliasCtrl = await fetch(`${base}/topology/node-alias`, {
+    const badAliasCtrl = await fetch(`${base}/topology/node-custom-name`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ id: 'host:aa:bb', alias: '  bad\t' })
+      body: JSON.stringify({ id: 'host:aa:bb', custom_name: '  bad\t' })
     });
     expect(badAliasCtrl.status).toBe(400);
 
-    const unknownAlias = await fetch(`${base}/topology/node-alias`, {
+    const unknownAlias = await fetch(`${base}/topology/node-custom-name`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ id: 'host:nope', alias: 'Nope' })
+      body: JSON.stringify({ id: 'host:nope', custom_name: 'Nope' })
     });
     expect(unknownAlias.status).toBe(404);
 
-    const saveAliasRes = await fetch(`${base}/topology/node-alias`, {
+    const saveAliasRes = await fetch(`${base}/topology/node-custom-name`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ id: 'host:aa:bb', alias: '  Alias Nuevo  ' })
+      body: JSON.stringify({ id: 'host:aa:bb', custom_name: '  Alias Nuevo  ' })
     });
     expect(saveAliasRes.status).toBe(200);
     expect(saveAliasRes.headers.get('ETag')).toBeTruthy();
     expect(db.getNodeOverrides().get('host:aa:bb')?.display_name).toBe('Alias Nuevo');
     expect(db.getNodeOverrides().get('host:aa:bb')?.notes).toBe('rack A');
 
-    // pushNode applies custom_name/real_name across router, ap, camera too
+    // pushNode applies custom_name/host_name across router, ap, camera too
     const multiAliasPayload = buildTopologyPayload({
       settings,
       devices: new Map([
@@ -563,7 +570,7 @@ describe('server/main all endpoints', () => {
     expect(rNode).toMatchObject({
       name: 'Router Principal',
       custom_name: 'Router Principal',
-      real_name: 'MikroTik-Core',
+      host_name: 'MikroTik-Core',
       saved: true,
       alert_mode: 'critical'
     });

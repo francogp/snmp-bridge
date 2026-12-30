@@ -70,10 +70,10 @@ function enrichNodeForPush(
   const addVmVendor = vmNicVendor !== 'unknown' && node.vm_nic_vendor !== vmNicVendor;
   const hypervisorName = ov?.hypervisor_name?.trim() || undefined;
   const vmNotes = ov?.notes?.trim() || undefined;
-  const realName = node.real_name ?? node.name;
+  const hostName = node.host_name ?? node.name;
   return {
     ...node,
-    ...(customName ? { name: customName, custom_name: customName, real_name: realName } : {}),
+    ...(customName ? { name: customName, custom_name: customName, host_name: hostName } : {}),
     saved,
     alert_mode: alertMode,
     ...(wolEnabled ? { wol_enabled: true } : {}),
@@ -108,7 +108,7 @@ type FallbackMetricFields = Pick<
   TopologyNode,
   | 'serial_number'
   | 'sys_descr'
-  | 'real_name'
+  | 'host_name'
   | 'cpu_pct'
   | 'mem_used_pct'
   | 'temp_c'
@@ -119,20 +119,20 @@ type FallbackMetricFields = Pick<
   | 'storage'
 >;
 
-function pickRealName(winner: TopologyNode, loser: TopologyNode): string | undefined {
-  const winnerReal = winner.real_name?.trim() || '';
+function pickHostName(winner: TopologyNode, loser: TopologyNode): string | undefined {
+  const winnerHost = winner.host_name?.trim() || '';
   const winnerCustom = winner.custom_name?.trim() || '';
-  const loserReal = loser.real_name?.trim() || '';
+  const loserHost = loser.host_name?.trim() || '';
   const loserCustom = loser.custom_name?.trim() || '';
-  if (winnerReal.length > 0 && winnerReal !== winnerCustom) return winner.real_name ?? undefined;
-  if (loserReal.length > 0 && loserReal !== loserCustom) return loser.real_name ?? undefined;
-  return winner.real_name ?? undefined;
+  if (winnerHost.length > 0 && winnerHost !== winnerCustom) return winner.host_name ?? undefined;
+  if (loserHost.length > 0 && loserHost !== loserCustom) return loser.host_name ?? undefined;
+  return winner.host_name ?? undefined;
 }
 
 function mergeFallbackMetrics(winner: TopologyNode, loser: TopologyNode): FallbackMetricFields {
   const serial = pickFallback(winner.serial_number, loser.serial_number);
   const sysDescr = pickFallback(winner.sys_descr, loser.sys_descr);
-  const realName = pickRealName(winner, loser);
+  const hostName = pickHostName(winner, loser);
   const cpu = pickFallback(winner.cpu_pct, loser.cpu_pct);
   const mem = pickFallback(winner.mem_used_pct, loser.mem_used_pct);
   const temp = pickFallback(winner.temp_c, loser.temp_c);
@@ -144,7 +144,7 @@ function mergeFallbackMetrics(winner: TopologyNode, loser: TopologyNode): Fallba
   return {
     ...(serial !== undefined ? { serial_number: serial } : {}),
     ...(sysDescr !== undefined ? { sys_descr: sysDescr } : {}),
-    ...(realName !== undefined ? { real_name: realName } : {}),
+    ...(hostName !== undefined ? { host_name: hostName } : {}),
     ...(cpu !== undefined ? { cpu_pct: cpu } : {}),
     ...(mem !== undefined ? { mem_used_pct: mem } : {}),
     ...(temp !== undefined ? { temp_c: temp } : {}),

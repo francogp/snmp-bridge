@@ -265,9 +265,9 @@ describe('ui/detailPanel', () => {
       type: 'hub',
       status: 'arp',
       mac_count: 5,
-      real_name: 'Switch Real',
+      host_name: 'Switch Real',
       custom_name: 'MyHub',
-      alias: 'HubAlias',
+      router_name: 'HubAlias',
       zone: 'public',
       vendor: 'TP-Link',
       source: 'fdb',
@@ -665,7 +665,7 @@ describe('ui/plugin', () => {
       ports_up: 4,
       ports_total: 26,
       alert_mode: 'critical',
-      label_drift: { parent_tag: 'Oficina-Tec/TEL', real_name: 'LAB-001313' }
+      label_drift: { parent_tag: 'Oficina-Tec/TEL', host_name: 'LAB-001313' }
     };
     showTooltip(tip, host, { clientX: 100, clientY: 100 }, node);
     expect(tip.querySelector('.sb-tt-title')?.textContent).toBe('LAB-001313');
@@ -760,8 +760,8 @@ describe('ui/plugin', () => {
       id: 'host:multi',
       name: 'Srv Custom',
       custom_name: 'Srv Custom',
-      real_name: 'SRV-REAL-01',
-      alias: 'DHCP Alias',
+      host_name: 'SRV-REAL-01',
+      router_name: 'DHCP Alias',
       type: 'host' as const,
       status: 'up' as const,
       saved: true,
@@ -771,11 +771,22 @@ describe('ui/plugin', () => {
     const onSaveAlias = vi.fn(async () => false);
     renderDetailPanel(panel, hostNode, undefined, () => {}, undefined, onSaveAlias);
     const chips = [...panel.querySelectorAll('.sb-dp-name-chip')].map((el) => el.textContent);
-    expect(chips).toEqual(['Personalizado: Srv Custom', 'Real: SRV-REAL-01', 'Alias: DHCP Alias']);
+    expect(chips).toEqual(['Local: Srv Custom', 'Equipo: SRV-REAL-01', 'Router: DHCP Alias']);
+    const chipTitles = [...panel.querySelectorAll('.sb-dp-name-chip')].map((el) =>
+      el.getAttribute('title')
+    );
+    expect(chipTitles).toEqual([
+      'Nombre guardado localmente en snmp-bridge',
+      'Hostname informado por el propio equipo (SNMP / agente)',
+      'Comentario DHCP / ARP configurado en el router; se edita ahí'
+    ]);
     const input = panel.querySelector('.sb-dp-alias-input') as HTMLInputElement;
+    const saveBtn = panel.querySelector('.sb-dp-alias-save') as HTMLButtonElement;
     expect(input.value).toBe('Srv Custom');
+    expect(saveBtn.disabled).toBe(true);
     input.value = 'Nuevo Borrador';
     input.dispatchEvent(new Event('input'));
+    expect(saveBtn.disabled).toBe(false);
     expect(isDetailAliasEditing(panel)).toBe(true);
     const form = panel.querySelector('.sb-dp-alias') as HTMLFormElement;
     form.dispatchEvent(new Event('submit', { cancelable: true }));
@@ -790,6 +801,36 @@ describe('ui/plugin', () => {
     clearBtn.click();
     await new Promise((r) => setTimeout(r, 10));
     expect(onSaveAlias).toHaveBeenCalledWith('host:multi', null);
+
+    // Empty custom_name: placeholder clarifies active name, Guardar stays disabled & submit is a no-op
+    const emptyPanel = document.createElement('div');
+    const onSaveEmpty = vi.fn(async () => true);
+    renderDetailPanel(
+      emptyPanel,
+      {
+        id: 'host:nas',
+        name: 'FRANCO-NAS',
+        host_name: 'FRANCO-NAS',
+        router_name: 'NAS Franco',
+        type: 'host' as const,
+        status: 'up' as const,
+        saved: true,
+        alert_mode: 'critical' as const
+      },
+      undefined,
+      () => {},
+      undefined,
+      onSaveEmpty
+    );
+    const emptyInput = emptyPanel.querySelector('.sb-dp-alias-input') as HTMLInputElement;
+    const emptySaveBtn = emptyPanel.querySelector('.sb-dp-alias-save') as HTMLButtonElement;
+    expect(emptyInput.placeholder).toBe('Usando "FRANCO-NAS" (opcional)');
+    expect(emptySaveBtn.disabled).toBe(true);
+    emptyPanel
+      .querySelector('.sb-dp-alias')
+      ?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onSaveEmpty).not.toHaveBeenCalled();
 
     // alert_mode: 'ignored' suppresses every alert regardless of status/metrics
     expect(
@@ -2036,7 +2077,7 @@ describe('ui/plugin', () => {
     const baseNode: TopologyNode = {
       id: 'dev:E4:5F:01:3E:99:28',
       name: 'ADMIN | 3 | Sistemas IT | Franco Pellegrini | Honeypot',
-      alias: 'Honeypot',
+      router_name: 'Honeypot',
       type: 'host',
       ip: '192.168.0.253',
       mac: 'E4:5F:01:3E:99:28',

@@ -22,7 +22,7 @@ import { isAlertMode } from '../shared/types.ts';
 import { handleActivityRoute } from './activityRoutes.ts';
 import { AuthService, type ResolvedSession } from './auth.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
-import { assertValidNodeId, LocationMutationError, MetricsDB, normalizeNodeAlias } from './db.ts';
+import { assertValidNodeId, LocationMutationError, MetricsDB, normalizeNodeText } from './db.ts';
 import { recordServerError } from './errorLogDb.ts';
 import { handleErrorLogRoute } from './errorLogRoutes.ts';
 import {
@@ -613,8 +613,8 @@ async function dispatchTopologyNodeMutation(
     await handleSetNodeState(req, res, state);
     return true;
   }
-  if (pathname === '/topology/node-alias' && method === 'PUT') {
-    await handleSetNodeAlias(req, res, state);
+  if (pathname === '/topology/node-custom-name' && method === 'PUT') {
+    await handleSetNodeCustomName(req, res, state);
     return true;
   }
   if (pathname === '/topology/node-hypervisor' && method === 'PUT') {
@@ -1210,28 +1210,30 @@ async function handleSetNodeIconKind(
   sendNodeMutationResult(res, () => state.setNodeIconKind(parsed.validId, iconKind));
 }
 
-async function handleSetNodeAlias(
+async function handleSetNodeCustomName(
   req: IncomingMessage,
   res: ServerResponse,
   state: BridgeState
 ): Promise<void> {
   const parsed = await readValidatedNodeBody(req, res);
   if (!parsed) return;
-  const rawAlias = parsed.body.alias;
-  if (rawAlias !== null && typeof rawAlias !== 'string') {
-    sendJson(res, HTTP_BAD_REQUEST, { detail: 'Expected { id: string, alias: string | null }' });
-    return;
-  }
-  let normalizedAlias: string | null;
-  try {
-    normalizedAlias = normalizeNodeAlias(rawAlias);
-  } catch (err) {
+  const rawCustomName = parsed.body.custom_name;
+  if (rawCustomName !== null && typeof rawCustomName !== 'string') {
     sendJson(res, HTTP_BAD_REQUEST, {
-      detail: err instanceof Error ? err.message : 'Invalid node alias'
+      detail: 'Expected { id: string, custom_name: string | null }'
     });
     return;
   }
-  sendNodeMutationResult(res, () => state.setNodeAlias(parsed.validId, normalizedAlias));
+  let normalizedCustomName: string | null;
+  try {
+    normalizedCustomName = normalizeNodeText(rawCustomName);
+  } catch (err) {
+    sendJson(res, HTTP_BAD_REQUEST, {
+      detail: err instanceof Error ? err.message : 'Invalid node custom name'
+    });
+    return;
+  }
+  sendNodeMutationResult(res, () => state.setNodeCustomName(parsed.validId, normalizedCustomName));
 }
 
 async function handleSetNodeHypervisor(
@@ -1255,11 +1257,11 @@ async function handleSetNodeHypervisor(
   let hv: string | null;
   let notes: string | null;
   try {
-    hv = normalizeNodeAlias(rawHv ?? null);
+    hv = normalizeNodeText(rawHv ?? null);
     if (rawNotes === undefined) {
       notes = state.nodeOverrides.get(parsed.validId)?.notes ?? null;
     } else {
-      notes = normalizeNodeAlias(rawNotes);
+      notes = normalizeNodeText(rawNotes);
     }
   } catch (err) {
     sendJson(res, HTTP_BAD_REQUEST, {

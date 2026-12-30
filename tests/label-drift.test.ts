@@ -75,25 +75,25 @@ describe('resolveNodeLabelDrift', () => {
     };
     expect(
       resolveNodeLabelDrift(
-        makeNode({ id: 'sw1', name: 'PLANTA-001008', real_name: 'PLANTA-001008' }),
+        makeNode({ id: 'sw1', name: 'PLANTA-001008', host_name: 'PLANTA-001008' }),
         link,
         parent
       )
     ).toBeNull();
     expect(
       resolveNodeLabelDrift(
-        makeNode({ id: 'sw1', name: 'PLANTA-001008', real_name: 'planta-001008' }),
+        makeNode({ id: 'sw1', name: 'PLANTA-001008', host_name: 'planta-001008' }),
         link,
         parent
       )
     ).toBeNull();
   });
 
-  it('returns null when parentTag or real_name is missing/generic', () => {
+  it('returns null when parentTag or host_name is missing/generic', () => {
     const parent = makeNode({ id: 'sw0', name: 'PLANTA-001008' });
     expect(
       resolveNodeLabelDrift(
-        makeNode({ id: 'r1', type: 'router', name: 'TEL-001383', real_name: 'TEL-001383' }),
+        makeNode({ id: 'r1', type: 'router', name: 'TEL-001383', host_name: 'TEL-001383' }),
         { source: parent.id, target: 'r1', label: 'GigabitEthernet4', status: 'up' },
         parent
       )
@@ -104,7 +104,7 @@ describe('resolveNodeLabelDrift', () => {
           id: 'h1',
           type: 'host',
           name: 'CENTRAL-ADMIN',
-          real_name: null,
+          host_name: null,
           parent_tag: 'CENTRAL-ADMIN'
         }),
         { source: parent.id, target: 'h1', label: 'Port2 (CENTRAL-ADMIN)', status: 'up' },
@@ -118,13 +118,13 @@ describe('resolveNodeLabelDrift', () => {
       id: 'router',
       type: 'router',
       name: 'OFI-CEVT-001361',
-      real_name: 'OFI-CEVT-001361'
+      host_name: 'OFI-CEVT-001361'
     });
     const dcCore = makeNode({
       id: 'sw-dc',
       type: 'switch',
       name: 'DC-CORE-000973',
-      real_name: 'DC-CORE-000973'
+      host_name: 'DC-CORE-000973'
     });
     expect(
       resolveNodeLabelDrift(
@@ -138,13 +138,13 @@ describe('resolveNodeLabelDrift', () => {
       id: 'router:itt',
       type: 'router',
       name: 'ITT-001386',
-      real_name: 'ITT-001386'
+      host_name: 'ITT-001386'
     });
     const swItt = makeNode({
       id: 'sw-itt',
       type: 'switch',
       name: 'SW-ITT-001387',
-      real_name: 'SW-ITT-001387'
+      host_name: 'SW-ITT-001387'
     });
     expect(
       resolveNodeLabelDrift(
@@ -166,7 +166,7 @@ describe('resolveNodeLabelDrift', () => {
     for (const type of ['wan', 'hub', 'camera', 'wifi_client'] as const) {
       expect(
         resolveNodeLabelDrift(
-          makeNode({ id: 'n1', type, name: 'REAL', real_name: 'REAL' }),
+          makeNode({ id: 'n1', type, name: 'REAL', host_name: 'REAL' }),
           link,
           parent
         )
@@ -174,7 +174,7 @@ describe('resolveNodeLabelDrift', () => {
     }
     expect(
       resolveNodeLabelDrift(
-        makeNode({ id: 'n1', type: 'host', name: 'REAL', real_name: 'REAL', status: 'down' }),
+        makeNode({ id: 'n1', type: 'host', name: 'REAL', host_name: 'REAL', status: 'down' }),
         link,
         parent
       )
@@ -185,7 +185,7 @@ describe('resolveNodeLabelDrift', () => {
           id: 'n1',
           type: 'host',
           name: 'REAL',
-          real_name: 'REAL',
+          host_name: 'REAL',
           source: 'offline_retained'
         }),
         link,
@@ -198,7 +198,7 @@ describe('resolveNodeLabelDrift', () => {
           id: 'n1',
           type: 'host',
           name: 'REAL',
-          real_name: 'REAL',
+          host_name: 'REAL',
           source: 'critical_retained'
         }),
         link,
@@ -208,19 +208,19 @@ describe('resolveNodeLabelDrift', () => {
   });
 
   it('detects real drift across router, switch, ap, and host', () => {
-    const sw = makeNode({ id: 'sw0', name: 'SW0', real_name: 'SW0' });
+    const sw = makeNode({ id: 'sw0', name: 'SW0', host_name: 'SW0' });
     expect(
       resolveNodeLabelDrift(
         makeNode({
           id: 'r1',
           type: 'router',
           name: 'OFI-CEVT-001361',
-          real_name: 'OFI-CEVT-001361'
+          host_name: 'OFI-CEVT-001361'
         }),
         { source: sw.id, target: 'r1', label: 'SFP1 (Oficina-CEVT-WAN)', status: 'up' },
         sw
       )
-    ).toEqual({ parent_tag: 'Oficina-CEVT-WAN', real_name: 'OFI-CEVT-001361' });
+    ).toEqual({ parent_tag: 'Oficina-CEVT-WAN', host_name: 'OFI-CEVT-001361' });
 
     expect(
       resolveNodeLabelDrift(
@@ -228,20 +228,20 @@ describe('resolveNodeLabelDrift', () => {
           id: 'sw1',
           type: 'switch',
           name: 'TAL-TEL-001216',
-          real_name: 'TAL-TEL-001216'
+          host_name: 'TAL-TEL-001216'
         }),
         { source: sw.id, target: 'sw1', label: 'SFP1 (Uplink-Lab-Tel)', status: 'up' },
         sw
       )
-    ).toEqual({ parent_tag: 'Uplink-Lab-Tel', real_name: 'TAL-TEL-001216' });
+    ).toEqual({ parent_tag: 'Uplink-Lab-Tel', host_name: 'TAL-TEL-001216' });
 
     expect(
       resolveNodeLabelDrift(
-        makeNode({ id: 'ap1', type: 'ap', name: 'Archer AX23', real_name: 'Archer AX23' }),
+        makeNode({ id: 'ap1', type: 'ap', name: 'Archer AX23', host_name: 'Archer AX23' }),
         { source: sw.id, target: 'ap1', label: 'Port4 (WIFI-001032)', status: 'up' },
         sw
       )
-    ).toEqual({ parent_tag: 'WIFI-001032', real_name: 'Archer AX23' });
+    ).toEqual({ parent_tag: 'WIFI-001032', host_name: 'Archer AX23' });
 
     expect(
       resolveNodeLabelDrift(
@@ -249,13 +249,13 @@ describe('resolveNodeLabelDrift', () => {
           id: 'h1',
           type: 'host',
           name: 'CEVT-001301',
-          real_name: 'monitoreo-1301',
+          host_name: 'monitoreo-1301',
           parent_tag: 'CEVT-001301'
         }),
         { source: sw.id, target: 'h1', label: 'Port2 (CEVT-001301)', status: 'up' },
         sw
       )
-    ).toEqual({ parent_tag: 'CEVT-001301', real_name: 'monitoreo-1301' });
+    ).toEqual({ parent_tag: 'CEVT-001301', host_name: 'monitoreo-1301' });
   });
 });
 
@@ -277,12 +277,12 @@ describe('label_drift alert registry, severities, and detail fields', () => {
   });
 
   it('emits warn alert in normal mode and crit alert in critical mode', () => {
-    const drift = { parent_tag: 'Uplink-Lab-Tel', real_name: 'TAL-TEL-001216' };
+    const drift = { parent_tag: 'Uplink-Lab-Tel', host_name: 'TAL-TEL-001216' };
     const normalAlerts = getNodeAlerts(
       makeNode({
         id: 'sw1',
         name: 'TAL-TEL-001216',
-        real_name: 'TAL-TEL-001216',
+        host_name: 'TAL-TEL-001216',
         alert_mode: 'normal',
         label_drift: drift
       })
@@ -291,7 +291,7 @@ describe('label_drift alert registry, severities, and detail fields', () => {
       makeNode({
         id: 'sw1',
         name: 'TAL-TEL-001216',
-        real_name: 'TAL-TEL-001216',
+        host_name: 'TAL-TEL-001216',
         alert_mode: 'critical',
         label_drift: drift
       })
@@ -305,8 +305,8 @@ describe('label_drift alert registry, severities, and detail fields', () => {
       makeNode({
         id: 'sw1',
         name: 'TAL-TEL-001216',
-        real_name: 'TAL-TEL-001216',
-        label_drift: { parent_tag: 'Uplink-Lab-Tel', real_name: 'TAL-TEL-001216' }
+        host_name: 'TAL-TEL-001216',
+        label_drift: { parent_tag: 'Uplink-Lab-Tel', host_name: 'TAL-TEL-001216' }
       })
     );
     expect(
@@ -450,7 +450,7 @@ describe('label_drift alert registry, severities, and detail fields', () => {
     expect(coreNode?.label_drift).toBeUndefined();
     expect(childNode?.label_drift).toEqual({
       parent_tag: 'Uplink-Lab-Tel',
-      real_name: 'TAL-TEL-001216'
+      host_name: 'TAL-TEL-001216'
     });
   });
 
@@ -459,10 +459,10 @@ describe('label_drift alert registry, severities, and detail fields', () => {
       id: 'dev:C0:74:AD:DE:E8:B7',
       type: 'host',
       name: 'CENTRAL-ADMIN',
-      real_name: 'UCM6302',
+      host_name: 'UCM6302',
       alert_mode: 'critical',
       ignore_label_drift: true,
-      label_drift: { parent_tag: 'CENTRAL-ADMIN', real_name: 'UCM6302' }
+      label_drift: { parent_tag: 'CENTRAL-ADMIN', host_name: 'UCM6302' }
     });
     const alerts = getNodeAlerts(node);
     expect(alerts.find((a) => a.category === 'label_drift')).toBeUndefined();

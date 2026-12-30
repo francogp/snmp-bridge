@@ -56,7 +56,7 @@ function buildOfflineNodeEntry(
   const parentLabel = rawLabel && !WIRED_ZERO_DBM_RE.test(rawLabel) ? rawLabel : (lastBand ?? null);
   return {
     node_id: id,
-    name: prev.real_name ?? prev.name,
+    name: prev.host_name ?? prev.name,
     node_type: prev.type,
     ip: prev.ip ?? null,
     mac: prev.mac ?? null,

@@ -298,9 +298,9 @@ export function appendSwitchNodes(
     pushNode({
       id: sw.id,
       name: primaryName,
-      real_name: sw.name,
+      host_name: sw.name,
       custom_name: customNm,
-      alias: firstNonEmpty(lease?.comment),
+      router_name: firstNonEmpty(lease?.comment),
       ...(lease?.disabled ? { arp_disabled: true } : {}),
       type: 'switch',
       ip: sw.ip,

@@ -1214,21 +1214,24 @@ export function mountTopologyWidget(
     return ok;
   };
 
-  const saveNodeAlias = async (nodeId: string, alias: string | null): Promise<boolean> => {
+  const saveNodeCustomName = async (
+    nodeId: string,
+    customName: string | null
+  ): Promise<boolean> => {
     const ok = await runNodeMutation(
       nodeId,
-      '/topology/node-alias',
-      { id: nodeId, alias },
+      '/topology/node-custom-name',
+      { id: nodeId, custom_name: customName },
       'updating node custom name',
       false
     );
     if (ok) {
       toasts.show({
         tone: 'ok',
-        title: alias ? 'Nombre actualizado' : 'Nombre personalizado quitado'
+        title: customName ? 'Nombre local guardado' : 'Nombre local quitado'
       });
     } else {
-      toasts.show({ tone: 'error', title: 'No se pudo guardar el nombre' });
+      toasts.show({ tone: 'error', title: 'No se pudo guardar el nombre local' });
     }
     return ok;
   };
@@ -1543,7 +1546,7 @@ export function mountTopologyWidget(
       inc,
       closeDetailPanel,
       admin ? saveNodeState : undefined,
-      admin ? saveNodeAlias : undefined,
+      admin ? saveNodeCustomName : undefined,
       admin ? saveRouterIntruderPolicy : undefined,
       admin ? saveNodeIconKind : undefined,
       admin ? deleteNode : undefined,

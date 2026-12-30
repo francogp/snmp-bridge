@@ -1659,13 +1659,13 @@ export class BridgeState {
     );
   }
 
-  public setNodeAlias(
+  public setNodeCustomName(
     nodeId: string,
-    alias: string | null
+    customName: string | null
   ): { topology: TopologyPayload; etag: string } {
     this.historyVersion += 1;
     return this.applyExistingNodeMutation(nodeId, (nowTs) =>
-      this.db.setNodeAlias(nodeId, alias, nowTs)
+      this.db.setNodeCustomName(nodeId, customName, nowTs)
     );
   }
 
@@ -2416,7 +2416,7 @@ export class BridgeState {
     const printerLabels: Array<[string, string]> = [];
     for (const n of this.topologyPayload.nodes) {
       if ('printer' in n && n.printer) {
-        printerLabels.push([n.id, n.alias || n.custom_name || n.real_name || n.name]);
+        printerLabels.push([n.id, n.router_name || n.custom_name || n.host_name || n.name]);
       }
     }
     return {

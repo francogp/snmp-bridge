@@ -28,7 +28,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [intruder.ts](intruder.ts) — Pure nearest-ancestor router BFS for intruder flagging and unsaved descendant counts.
 - [ipConflicts.ts](ipConflicts.ts) — Pure IP conflict detector (`active_arp_clash`, `arp_flip_flop`, `dhcp_conflict`) with multi-NIC/MLO exclusions.
 - [ipMacPairs.ts](ipMacPairs.ts) — Multi-IP / MAC pair deduplication and primary-first sorting helper.
-- [labelDrift.ts](labelDrift.ts) — Pure port-label vs. `real_name` drift detection helpers shared by topology builder and UI.
+- [labelDrift.ts](labelDrift.ts) — Pure port-label vs. `host_name` drift detection helpers shared by topology builder and UI.
 - [linkQuality.ts](linkQuality.ts) — Pure physical link quality evaluator (`evaluatePortQuality`, `mergeLinkQuality`, `formatLinkQualitySummary`) for fiber DDM and copper errors/duplex/flaps/uplink.
 - [linkQualityFormat.ts](linkQualityFormat.ts) — Summary formatter, reason sorting, and optical/rank helpers for `linkQuality.ts`.
 - [locations.ts](locations.ts) — Pure hierarchical location tree types, cycle-guarded path/parent metadata builder, DFS option flattener, and cycle detector.

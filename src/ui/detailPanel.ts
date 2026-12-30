@@ -55,7 +55,7 @@ export type SaveRouterIntruderPolicyHandler = (
   nodeId: string,
   detectIntruders: boolean
 ) => Promise<boolean>;
-export type SaveAliasHandler = (nodeId: string, alias: string | null) => Promise<boolean>;
+export type SaveCustomNameHandler = (nodeId: string, customName: string | null) => Promise<boolean>;
 export type SaveIconKindHandler = (nodeId: string, iconKind: DeviceKind | null) => Promise<boolean>;
 export type SaveWolEnabledHandler = (nodeId: string, wolEnabled: boolean) => Promise<boolean>;
 export type SaveIgnoreLabelDriftHandler = (nodeId: string, ignore: boolean) => Promise<boolean>;
@@ -328,30 +328,49 @@ function appendLocationEditor(
 function updateIdentityChips(chipsHost: HTMLElement, node: TopologyNode): void {
   chipsHost.textContent = '';
   const custom = node.custom_name?.trim() || '';
-  const real = node.real_name?.trim() || '';
-  const alias = node.alias?.trim() || '';
-  const chips: Array<{ cls: string; text: string }> = [];
-  if (custom)
-    chips.push({ cls: 'sb-dp-name-chip sb-dp-name-custom', text: `Personalizado: ${custom}` });
-  if (real && real !== custom) chips.push({ cls: 'sb-dp-name-chip', text: `Real: ${real}` });
-  if (alias && alias !== custom && alias !== real) {
-    chips.push({ cls: 'sb-dp-name-chip', text: `Alias: ${alias}` });
+  const hostName = node.host_name?.trim() || '';
+  const routerName = node.router_name?.trim() || '';
+  const chips: Array<{ cls: string; text: string; title: string }> = [];
+  if (custom) {
+    chips.push({
+      cls: 'sb-dp-name-chip sb-dp-name-custom',
+      text: `Local: ${custom}`,
+      title: 'Nombre guardado localmente en snmp-bridge'
+    });
+  }
+  if (hostName && hostName !== custom) {
+    chips.push({
+      cls: 'sb-dp-name-chip',
+      text: `Equipo: ${hostName}`,
+      title: 'Hostname informado por el propio equipo (SNMP / agente)'
+    });
+  }
+  if (routerName && routerName !== custom && routerName !== hostName) {
+    chips.push({
+      cls: 'sb-dp-name-chip',
+      text: `Router: ${routerName}`,
+      title: 'Comentario DHCP / ARP configurado en el router; se edita ahí'
+    });
   }
   chipsHost.style.display = chips.length > 0 ? '' : 'none';
-  for (const c of chips) chipsHost.appendChild(hEl('span', c.cls, c.text));
+  for (const c of chips) {
+    const el = hEl('span', c.cls, c.text);
+    el.title = c.title;
+    chipsHost.appendChild(el);
+  }
 }
 
 function appendAliasEditor(
   panel: HTMLElement,
   node: TopologyNode,
-  onSaveAlias: SaveAliasHandler,
+  onSaveCustomName: SaveCustomNameHandler,
   onSaveIgnoreLabelDrift?: SaveIgnoreLabelDriftHandler
 ): () => void {
   const form = globalThis.document.createElement('form');
   form.className = 'sb-dp-alias';
   aliasInputSeq += 1;
   const aliasInputId = `sb-dp-alias-input-${String(aliasInputSeq)}`;
-  const label = hEl('label', 'sb-dp-alias-label', 'Nombre personalizado');
+  const label = hEl('label', 'sb-dp-alias-label', 'Nombre local (solo en snmp-bridge)');
   label.htmlFor = aliasInputId;
   const row = hEl('div', 'sb-dp-alias-row');
   const input = globalThis.document.createElement('input');
@@ -362,10 +381,11 @@ function appendAliasEditor(
   input.maxLength = MAX_ALIAS_LEN;
   const initialVal = node.custom_name?.trim() ?? '';
   input.value = initialVal;
-  input.placeholder = node.real_name?.trim() || node.alias?.trim() || node.name;
+  input.placeholder = `Usando "${node.name}" (opcional)`;
 
   const saveBtn = hEl('button', 'sb-dp-alias-btn sb-dp-alias-save', 'Guardar');
   saveBtn.type = 'submit';
+  saveBtn.disabled = true;
   const clearBtn = node.custom_name?.trim()
     ? hEl('button', 'sb-dp-alias-btn sb-dp-alias-clear', 'Limpiar')
     : null;
@@ -373,13 +393,13 @@ function appendAliasEditor(
 
   const setBusy = (busy: boolean): void => {
     input.disabled = busy;
-    saveBtn.disabled = busy;
+    saveBtn.disabled = busy || input.value.trim() === initialVal;
     if (clearBtn) clearBtn.disabled = busy;
   };
 
   const runSave = (nextVal: string | null): void => {
     setBusy(true);
-    void onSaveAlias(node.id, nextVal)
+    void onSaveCustomName(node.id, nextVal)
       .then((ok) => {
         if (ok) {
           input.dataset.dirty = '0';
@@ -387,7 +407,7 @@ function appendAliasEditor(
       })
       .catch((err: unknown) => {
         // Error Toast is emitted by plugin.ts.
-        console.warn('[detailPanel] saveNodeAlias failed', err);
+        console.warn('[detailPanel] saveNodeCustomName failed', err);
       })
       .finally(() => {
         setBusy(false);
@@ -395,11 +415,14 @@ function appendAliasEditor(
   };
 
   const onInput = (): void => {
-    input.dataset.dirty = input.value.trim() !== initialVal ? '1' : '0';
+    const dirty = input.value.trim() !== initialVal;
+    input.dataset.dirty = dirty ? '1' : '0';
+    saveBtn.disabled = !dirty;
   };
   const onSubmit = (ev: Event): void => {
     ev.preventDefault();
     const trimmed = input.value.trim();
+    if (trimmed === initialVal) return;
     runSave(trimmed.length > 0 ? trimmed : null);
   };
   const onClear = (): void => {
@@ -1142,7 +1165,7 @@ interface DetailSignatures {
 interface DetailCallbacks {
   readonly onClose: () => void;
   readonly onSaveNodeState?: SaveNodeStateHandler;
-  readonly onSaveAlias?: SaveAliasHandler;
+  readonly onSaveCustomName?: SaveCustomNameHandler;
   readonly onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler;
   readonly onSaveIconKind?: SaveIconKindHandler;
   readonly onDeleteNode?: DeleteNodeHandler;
@@ -1191,8 +1214,8 @@ function computeDetailSignatures(
   const fields = buildNodeFields(node, linkInfo, thresholdsConfig);
   const aliasSig = JSON.stringify([
     node.custom_name ?? '',
-    node.real_name ?? '',
-    node.alias ?? '',
+    node.host_name ?? '',
+    node.router_name ?? '',
     node.name
   ]);
   const locationSig = JSON.stringify([
@@ -1204,8 +1227,8 @@ function computeDetailSignatures(
   ]);
   const chipsSig = JSON.stringify([
     node.custom_name?.trim() ?? '',
-    node.real_name?.trim() ?? '',
-    node.alias?.trim() ?? ''
+    node.host_name?.trim() ?? '',
+    node.router_name?.trim() ?? ''
   ]);
   const hypervisorSig =
     node.type === 'host' ? JSON.stringify([node.hypervisor_name ?? '', node.vm_notes ?? '']) : '';
@@ -1360,15 +1383,16 @@ function updateDetailSession(
   }
   existing.alertHandle?.sync(node, unsavedDescendantCount);
 
-  const onSaveAlias = cbs.onSaveAlias;
-  if (onSaveAlias) {
+  const onSaveCustomName = cbs.onSaveCustomName;
+  if (onSaveCustomName) {
     syncSlot(
       true,
       existing.aliasSig,
       sigs.aliasSig,
       existing.aliasHost,
       existing.aliasCleanup,
-      () => appendAliasEditor(existing.aliasHost, node, onSaveAlias, cbs.onSaveIgnoreLabelDrift),
+      () =>
+        appendAliasEditor(existing.aliasHost, node, onSaveCustomName, cbs.onSaveIgnoreLabelDrift),
       (c) => {
         existing.aliasCleanup = c;
         existing.aliasSig = sigs.aliasSig;
@@ -1505,7 +1529,7 @@ function resolveEffectiveDetailCallbacks(
   readOnly: boolean,
   onClose: () => void,
   onSaveNodeState?: SaveNodeStateHandler,
-  onSaveAlias?: SaveAliasHandler,
+  onSaveCustomName?: SaveCustomNameHandler,
   onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler,
   onSaveIconKind?: SaveIconKindHandler,
   onDeleteNode?: DeleteNodeHandler,
@@ -1517,7 +1541,7 @@ function resolveEffectiveDetailCallbacks(
   return {
     onClose,
     onSaveNodeState: readOnly ? undefined : onSaveNodeState,
-    onSaveAlias: readOnly ? undefined : onSaveAlias,
+    onSaveCustomName: readOnly ? undefined : onSaveCustomName,
     onSaveRouterIntruderPolicy: readOnly ? undefined : onSaveRouterIntruderPolicy,
     onSaveIconKind: readOnly ? undefined : onSaveIconKind,
     onDeleteNode: readOnly ? undefined : onDeleteNode,
@@ -1540,7 +1564,7 @@ export function renderDetailPanel(
   linkInfo: TopologyLink | undefined,
   onClose: () => void,
   onSaveNodeState?: SaveNodeStateHandler,
-  onSaveAlias?: SaveAliasHandler,
+  onSaveCustomName?: SaveCustomNameHandler,
   onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler,
   onSaveIconKind?: SaveIconKindHandler,
   onDeleteNode?: DeleteNodeHandler,
@@ -1556,7 +1580,7 @@ export function renderDetailPanel(
     readOnly,
     onClose,
     onSaveNodeState,
-    onSaveAlias,
+    onSaveCustomName,
     onSaveRouterIntruderPolicy,
     onSaveIconKind,
     onDeleteNode,
@@ -1567,7 +1591,7 @@ export function renderDetailPanel(
   );
   const {
     onSaveNodeState: effSaveNodeState,
-    onSaveAlias: effSaveAlias,
+    onSaveCustomName: effSaveCustomName,
     onSaveRouterIntruderPolicy: effSaveRouterIntruderPolicy,
     onSaveIconKind: effSaveIconKind,
     onDeleteNode: effDeleteNode,
@@ -1682,8 +1706,8 @@ export function renderDetailPanel(
           onOpenSettings: panelOptions.onOpenTelegramSettings
         })
       : null;
-  const aliasCleanup = effSaveAlias
-    ? appendAliasEditor(aliasHost, node, effSaveAlias, effSaveIgnoreLabelDrift)
+  const aliasCleanup = effSaveCustomName
+    ? appendAliasEditor(aliasHost, node, effSaveCustomName, effSaveIgnoreLabelDrift)
     : null;
   const effSaveNodeLocation = readOnly ? undefined : panelOptions?.onSaveNodeLocation;
   const locationCleanup =

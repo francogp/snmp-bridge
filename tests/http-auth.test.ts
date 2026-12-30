@@ -121,7 +121,7 @@ describe('HTTP authentication and RBAC matrix', () => {
       ['POST', '/topology/refresh'],
       ['PUT', '/topology/settings', '{}'],
       ['PUT', '/topology/node-state', '{"id":"x","saved":true,"alert_mode":"normal"}'],
-      ['PUT', '/topology/node-alias', '{"id":"x","alias":"a"}'],
+      ['PUT', '/topology/node-custom-name', '{"id":"x","custom_name":"a"}'],
       ['PUT', '/topology/node-wol', '{"id":"x","wol_enabled":true}'],
       ['POST', '/topology/node-wol', '{"id":"x"}'],
       ['DELETE', '/topology/node', '{"id":"x"}']

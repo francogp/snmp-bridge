@@ -20,7 +20,7 @@ function makeNodes(): TopologyNode[] {
     {
       id: 'wifi:poco',
       name: 'Celular Franco - Poco F8 Ultra',
-      real_name: 'Poco-F8',
+      host_name: 'Poco-F8',
       type: 'wifi_client',
       ip: '192.168.88.245',
       all_ips: ['192.168.88.245', '10.0.0.15'],

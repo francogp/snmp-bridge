@@ -154,9 +154,9 @@ function buildApTopologyNode(
       ip: ap.ip,
       mac: apMac
     }),
-    real_name: apRealName,
+    host_name: apRealName,
     custom_name: apCustomName,
-    alias: firstNonEmpty(apLease?.comment),
+    router_name: firstNonEmpty(apLease?.comment),
     ...(apLease?.disabled ? { arp_disabled: true } : {}),
     type: 'ap',
     ip: ap.ip,
@@ -337,9 +337,9 @@ export function appendWifiNodes(
         ip: resolvedIp,
         mac
       }),
-      real_name: clRealName,
+      host_name: clRealName,
       custom_name: clCustomName,
-      alias: firstNonEmpty(lease?.comment),
+      router_name: firstNonEmpty(lease?.comment),
       ...(lease?.disabled ? { arp_disabled: true } : {}),
       type: 'wifi_client',
       ip: resolvedIp,

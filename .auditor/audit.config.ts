@@ -2,7 +2,7 @@ import { defineAuditConfig } from '@francogp/auditor';
 
 export default defineAuditConfig({
   name: 'snmp-bridge',
-  auditorVersion: '10.27.14-build.20261230-161513',
+  auditorVersion: '10.27.15-build.20261230-171045',
   paths: {
     enabled: true,
     srcRoots: ['src'],

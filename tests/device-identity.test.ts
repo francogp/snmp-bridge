@@ -410,7 +410,7 @@ describe('createNodePusher manual linked MAC IP & telemetry merging (CENTRAL-ADM
     expect(Object.hasOwn(nodes[0]!, 'ip')).toBe(false);
   });
 
-  it('propagates sys_descr and real_name from SNMP loser into winner without sys_descr even when winner has custom_name', () => {
+  it('propagates sys_descr and host_name from SNMP loser into winner without sys_descr even when winner has custom_name', () => {
     const seen = new Set<string>();
     const nodes: TopologyNode[] = [];
     const oui = { lookup: () => null } as unknown as OuiResolver;
@@ -448,7 +448,7 @@ describe('createNodePusher manual linked MAC IP & telemetry merging (CENTRAL-ADM
     pushNode({
       id: 'dev:E4:5F:01:3E:99:28',
       name: 'honeypot.cevt.ar',
-      real_name: 'honeypot.cevt.ar',
+      host_name: 'honeypot.cevt.ar',
       type: 'host',
       ip: '192.168.1.253',
       mac: 'E4:5F:01:3E:99:28',
@@ -462,7 +462,7 @@ describe('createNodePusher manual linked MAC IP & telemetry merging (CENTRAL-ADM
     expect(nodes).toHaveLength(1);
     const merged = nodes[0];
     expect(merged?.sys_descr).toBe('Linux honeypot.cevt.ar 6.1 arm64');
-    expect(merged?.real_name).toBe('honeypot.cevt.ar');
+    expect(merged?.host_name).toBe('honeypot.cevt.ar');
     expect(merged?.cpu_pct).toBe(1);
     expect(merged?.mem_used_pct).toBe(5);
     expect(merged?.all_ips).toEqual(['192.168.0.253', '192.168.1.253']);

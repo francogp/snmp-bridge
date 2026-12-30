@@ -166,7 +166,7 @@ describe('ui/historyView', () => {
       {
         id: 'host:nas',
         name: 'NAS Franco',
-        real_name: 'TS-X53D',
+        host_name: 'TS-X53D',
         type: 'host',
         ip: '192.168.88.200',
         status: 'up'
@@ -174,7 +174,7 @@ describe('ui/historyView', () => {
       {
         id: 'sw:core',
         name: 'Switch Principal',
-        real_name: 'SW-CORE',
+        host_name: 'SW-CORE',
         type: 'switch',
         ip: '192.168.88.2',
         status: 'up'
@@ -182,7 +182,7 @@ describe('ui/historyView', () => {
       {
         id: 'wan:1',
         name: 'Fibertel WAN',
-        real_name: 'ether1-ISP',
+        host_name: 'ether1-ISP',
         type: 'wan',
         status: 'up'
       }

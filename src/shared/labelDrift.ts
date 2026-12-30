@@ -1,5 +1,5 @@
 /**
- * Pure port-label vs. device real_name drift detection helpers.
+ * Pure port-label vs. device host_name drift detection helpers.
  * Shared between topology assembly (server) and UI/tests with zero DOM or side effects.
  */
 import { normName } from './normalize.ts';
@@ -47,15 +47,15 @@ export function resolveNodeLabelDrift(
   if (node.status === 'down' || isRetainedOfflineSource(node.source)) {
     return null;
   }
-  const realName = node.real_name?.trim() ?? '';
-  if (!realName) return null;
+  const hostName = node.host_name?.trim() ?? '';
+  if (!hostName) return null;
   const parentTag = resolveParentTag(node, parentLink);
   if (!parentTag) return null;
   const normTag = normName(parentTag);
-  if (normTag === normName(realName)) return null;
+  if (normTag === normName(hostName)) return null;
   if (parentNode) {
-    if (parentNode.real_name && normTag === normName(parentNode.real_name)) return null;
+    if (parentNode.host_name && normTag === normName(parentNode.host_name)) return null;
     if (normTag === normName(parentNode.name)) return null;
   }
-  return { parent_tag: parentTag, real_name: realName };
+  return { parent_tag: parentTag, host_name: hostName };
 }

@@ -285,24 +285,24 @@ function pushNetworkFields(node: TopologyNode, push: FieldPusher): void {
 export function pushIdentityFields(node: TopologyNode, push: FieldPusher): void {
   push('Nombre', node.name, true);
   const curName = normName(node.name);
-  if (node.real_name && normName(node.real_name) !== curName) {
-    push('Nombre real', node.real_name, true);
+  if (node.host_name && normName(node.host_name) !== curName) {
+    push('Nombre del equipo', node.host_name, true);
   }
   if (node.label_drift) {
     push(
       'Etiqueta puerto',
-      `${node.label_drift.parent_tag} (desincronizado con ${node.label_drift.real_name})`,
+      `${node.label_drift.parent_tag} (desincronizado con ${node.label_drift.host_name})`,
       true
     );
   }
-  if (node.custom_name) push('Personalizado', node.custom_name, true);
+  if (node.custom_name) push('Nombre local', node.custom_name, true);
   if (node.location_path) push('Ubicación', node.location_path, true);
   if (
-    node.alias &&
-    normName(node.alias) !== curName &&
-    normName(node.alias) !== normName(node.real_name)
+    node.router_name &&
+    normName(node.router_name) !== curName &&
+    normName(node.router_name) !== normName(node.host_name)
   ) {
-    push('Alias', node.alias, true);
+    push('Nombre en router', node.router_name, true);
   }
   if (node.type === 'hub') pushHubFields(node, push);
   if (node.is_hypervisor) push('Rol', 'Hipervisor (SNMP)', true);

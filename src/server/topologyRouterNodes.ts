@@ -105,9 +105,9 @@ function appendSingleRouterNode(
   pushNode({
     id: r.id,
     name: primaryName,
-    real_name: r.name,
+    host_name: r.name,
     custom_name: customNm,
-    alias: firstNonEmpty(lease?.comment),
+    router_name: firstNonEmpty(lease?.comment),
     ...(lease?.disabled ? { arp_disabled: true } : {}),
     type: 'router',
     ip: r.ip,

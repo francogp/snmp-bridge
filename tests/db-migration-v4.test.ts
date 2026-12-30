@@ -186,7 +186,7 @@ describe('SQLite schema v3 -> v4 migration & node_identities', () => {
       openDbs.push(db);
       db.setNodeState('dev:08:B3:39:19:27:89', true, 'normal', 100);
       db.setNodeState('dev:08:B3:39:9C:27:89', false, 'critical', 200);
-      db.setNodeAlias('dev:08:B3:39:9C:27:89', 'Poco Secondary', 200);
+      db.setNodeCustomName('dev:08:B3:39:9C:27:89', 'Poco Secondary', 200);
 
       db.linkNodeIdentityWithMerge('dev:08:B3:39:19:27:89', '08:B3:39:9C:27:89', 300);
 

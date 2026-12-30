@@ -623,7 +623,7 @@ function pushLabelDriftAlert(node: TopologyNode, isCritical: boolean, alerts: No
   alerts.push({
     icon: 'labelDrift',
     level: isCritical ? 'crit' : 'warn',
-    label: `Etiqueta desincronizada (${drift.parent_tag} ≠ ${drift.real_name})`,
+    label: `Etiqueta desincronizada (${drift.parent_tag} ≠ ${drift.host_name})`,
     category: 'label_drift',
     signalKey: 'label_drift'
   });

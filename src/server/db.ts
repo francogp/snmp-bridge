@@ -386,21 +386,21 @@ export interface DbNodeOverride {
 }
 
 const MAX_NODE_ID_LEN = 256;
-const MAX_NODE_ALIAS_RAW_LEN = 256;
-const MAX_NODE_ALIAS_LEN = 128;
+const MAX_NODE_TEXT_RAW_LEN = 256;
+const MAX_NODE_TEXT_LEN = 128;
 
-export function normalizeNodeAlias(alias: string | null): string | null {
-  if (alias === null) return null;
-  if (hasControlChar(alias)) {
-    throw new Error('Invalid node alias: control characters are not allowed');
+export function normalizeNodeText(value: string | null): string | null {
+  if (value === null) return null;
+  if (hasControlChar(value)) {
+    throw new Error('Invalid node text: control characters are not allowed');
   }
-  if (alias.length > MAX_NODE_ALIAS_RAW_LEN) {
-    throw new Error('Invalid node alias: exceeds maximum length');
+  if (value.length > MAX_NODE_TEXT_RAW_LEN) {
+    throw new Error('Invalid node text: exceeds maximum length');
   }
-  const trimmed = alias.trim();
+  const trimmed = value.trim();
   if (trimmed.length === 0) return null;
-  if (trimmed.length > MAX_NODE_ALIAS_LEN) {
-    throw new Error(`Invalid node alias: maximum ${String(MAX_NODE_ALIAS_LEN)} characters`);
+  if (trimmed.length > MAX_NODE_TEXT_LEN) {
+    throw new Error(`Invalid node text: maximum ${String(MAX_NODE_TEXT_LEN)} characters`);
   }
   return trimmed;
 }
@@ -1476,8 +1476,8 @@ export class MetricsDB {
     notes: string | null,
     updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbNodeOverride | null {
-    const normHv = normalizeNodeAlias(hypervisorName);
-    const normNotes = normalizeNodeAlias(notes);
+    const normHv = normalizeNodeText(hypervisorName);
+    const normNotes = normalizeNodeText(notes);
     return this.upsertNullableNodeOverride(
       nodeId,
       normHv === null && normNotes === null,
@@ -1491,12 +1491,12 @@ export class MetricsDB {
     );
   }
 
-  public setNodeAlias(
+  public setNodeCustomName(
     nodeId: string,
-    alias: string | null,
+    customName: string | null,
     updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
   ): DbNodeOverride | null {
-    const normalized = normalizeNodeAlias(alias);
+    const normalized = normalizeNodeText(customName);
     return this.upsertNullableNodeOverride(
       nodeId,
       normalized === null,

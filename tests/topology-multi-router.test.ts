@@ -1177,9 +1177,9 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
     const telNode = res.payload.nodes.find((n) => n.id === telRouter.id);
     const edgeNode = res.payload.nodes.find((n) => n.id === edgeSw.id);
     expect(telNode?.name).toBe('TEL-001383');
-    expect(telNode?.real_name).toBe('TEL-001383');
+    expect(telNode?.host_name).toBe('TEL-001383');
     expect(edgeNode?.name).toBe('SW-EDGE-000100');
-    expect(edgeNode?.real_name).toBe('SW-EDGE-000100');
+    expect(edgeNode?.host_name).toBe('SW-EDGE-000100');
 
     const telLink = res.payload.links.find(
       (l) => l.source === parentSw.id && l.target === telRouter.id

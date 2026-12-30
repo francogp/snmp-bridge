@@ -24,9 +24,9 @@ export function buildSearchHaystack(node: TopologyNode, incomingLink?: TopologyL
   const parts: Array<string | null | undefined> = [
     node.id,
     node.name,
-    node.real_name,
+    node.host_name,
     node.custom_name,
-    node.alias,
+    node.router_name,
     node.location_name,
     node.location_path,
     node.ip,

@@ -135,7 +135,9 @@ function appendSingleAnchoredHost(
   const wolNode: TopologyNode = {
     ...node,
     status: 'down',
-    ...(off?.name && !node.custom_name && node.name === nid ? { name: off.name } : {}),
+    ...(off?.name && !node.host_name
+      ? { name: node.custom_name ?? off.name, host_name: off.name }
+      : {}),
     anchored_port: anchoredPort,
     wol_enabled: true,
     wol_standby: true

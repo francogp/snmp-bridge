@@ -9,6 +9,7 @@ import { clearTooltipActivityCache, showTooltip } from '../src/ui/renderer.ts';
 afterEach(() => {
   vi.useRealTimers();
   clearTooltipActivityCache();
+  globalThis.localStorage?.removeItem('sb_activity_range_days');
 });
 
 describe('ui/activityTimeline', () => {
@@ -356,5 +357,101 @@ describe('ui/activityTimeline', () => {
 
     handle.destroy();
     handle.element.remove();
+  });
+
+  it('persists selected range in localStorage across nodes and falls back on invalid values', async () => {
+    const nowSec = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000);
+    const makePayload = (nodeId: string): NodeActivityPayload => ({
+      node_id: nodeId,
+      from_ts: nowSec - 30 * 86_400,
+      to_ts: nowSec,
+      retention_days: 30,
+      uptime_pct: 99,
+      online_sec: 3600,
+      transitions: 0,
+      intervals: []
+    });
+
+    const urlsA: string[] = [];
+    const fetchA = vi.fn(async (input: RequestInfo | URL) => {
+      urlsA.push(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      );
+      return new Response(JSON.stringify(makePayload('dev:A')), { status: 200 });
+    });
+
+    const handleA = mountActivityTimeline({
+      nodeId: 'dev:A',
+      baseUrl: 'http://127.0.0.1:8010',
+      fetchFn: fetchA
+    });
+    document.body.appendChild(handleA.element);
+
+    await vi.waitFor(() => {
+      expect(urlsA.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(urlsA[0]).toContain('days=5');
+
+    const btn15 = [
+      ...handleA.element.querySelectorAll<HTMLButtonElement>('.sb-activity-range-btn')
+    ].find((b) => b.textContent === '15d');
+    btn15?.click();
+
+    await vi.waitFor(() => {
+      expect(urlsA[1]).toContain('days=15');
+    });
+    expect(globalThis.localStorage.getItem('sb_activity_range_days')).toBe('15');
+    handleA.destroy();
+    handleA.element.remove();
+
+    const urlsB: string[] = [];
+    const fetchB = vi.fn(async (input: RequestInfo | URL) => {
+      urlsB.push(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      );
+      return new Response(JSON.stringify(makePayload('dev:B')), { status: 200 });
+    });
+
+    const handleB = mountActivityTimeline({
+      nodeId: 'dev:B',
+      baseUrl: 'http://127.0.0.1:8010',
+      fetchFn: fetchB
+    });
+    document.body.appendChild(handleB.element);
+
+    await vi.waitFor(() => {
+      expect(urlsB.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(urlsB[0]).toContain('days=15');
+    const btn15B = [
+      ...handleB.element.querySelectorAll<HTMLButtonElement>('.sb-activity-range-btn')
+    ].find((b) => b.textContent === '15d');
+    expect(btn15B?.classList.contains('sb-active')).toBe(true);
+    handleB.destroy();
+    handleB.element.remove();
+
+    // Invalid stored value falls back to default (5d)
+    globalThis.localStorage.setItem('sb_activity_range_days', '999');
+    const urlsC: string[] = [];
+    const fetchC = vi.fn(async (input: RequestInfo | URL) => {
+      urlsC.push(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      );
+      return new Response(JSON.stringify(makePayload('dev:C')), { status: 200 });
+    });
+
+    const handleC = mountActivityTimeline({
+      nodeId: 'dev:C',
+      baseUrl: 'http://127.0.0.1:8010',
+      fetchFn: fetchC
+    });
+    document.body.appendChild(handleC.element);
+
+    await vi.waitFor(() => {
+      expect(urlsC.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(urlsC[0]).toContain('days=5');
+    handleC.destroy();
+    handleC.element.remove();
   });
 });

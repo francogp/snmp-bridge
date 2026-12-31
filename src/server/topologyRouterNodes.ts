@@ -25,7 +25,7 @@ function appendRouterWanNodes(
   for (const it of r.metrics?.interfaces ?? []) {
     if (!defaultWanIdx.has(it.if_index) && !WAN_NAME_RE.test(it.name)) continue;
     const wanId = `wan:${r.id}:${it.name}`;
-    pushNode({ id: wanId, name: it.name, type: 'wan', status: it.status });
+    pushNode({ id: wanId, name: it.name, host_name: it.name, type: 'wan', status: it.status });
     links.push({
       source: wanId,
       target: r.id,
@@ -89,9 +89,11 @@ function appendSingleRouterNode(
       wanIndices.has(it.if_index) ||
       WAN_NAME_RE.test(it.name) ||
       isUplinkPort(r, macsOnPort, managedMacs, managedNameToId, it.name, apMacs);
+    const alias = it.alias?.trim() || undefined;
     const base = {
       if_index: it.if_index,
       name: it.name,
+      ...(alias ? { alias } : {}),
       status: it.status,
       rx_mbps: it.rx_mbps ?? null,
       tx_mbps: it.tx_mbps ?? null,

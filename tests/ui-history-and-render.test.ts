@@ -395,4 +395,81 @@ describe('ui/renderer & detailTables', () => {
     expect(renderNodeHistoryCharts(detailPanel, node, { router: [] })).toBe(true);
     expect(slot.querySelector('.sb-detail-charts')).toBeNull();
   });
+
+  it('shows interactive crosshair and formatted values on pointermove/pointerdown and hides on pointerleave', () => {
+    const historyData = {
+      hours: 24,
+      devices: {
+        '192.168.0.253': [
+          { ts: 1_798_600_000, cpu_pct_avg: 12.5, cpu_pct_max: 24.0, mem_used_pct_avg: 48.2 },
+          { ts: 1_798_603_600, cpu_pct_avg: 35.1, cpu_pct_max: 60.4, mem_used_pct_avg: 50.8 }
+        ]
+      }
+    };
+    const container = document.createElement('div');
+    renderHistoryCharts(container, historyData);
+    const svg = container.querySelector<SVGSVGElement>('.sb-chart-svg');
+    const tooltip = container.querySelector<HTMLElement>('.sb-chart-tooltip');
+    expect(svg).not.toBeNull();
+    expect(tooltip).not.toBeNull();
+    expect(tooltip?.hidden).toBe(true);
+
+    Object.defineProperty(svg, 'getBoundingClientRect', {
+      value: () => ({ left: 0, width: 400, top: 0, height: 136, right: 400, bottom: 136 })
+    });
+
+    svg?.dispatchEvent(new Event('pointermove'));
+    expect(tooltip?.hidden).toBe(true);
+    // Dispatch synthetic MouseEvent-compatible pointermove with clientX near the second sample
+    const moveEv = new MouseEvent('pointermove', { bubbles: true, clientX: 385 });
+    svg?.dispatchEvent(moveEv);
+
+    expect(tooltip?.hidden).toBe(false);
+    expect(tooltip?.textContent).toContain('35.1 %');
+    expect(tooltip?.textContent).toContain('60.4 %');
+    expect(tooltip?.textContent).toContain('50.8 %');
+    expect(tooltip?.classList.contains('is-flip-left')).toBe(true);
+
+    const crosshair = svg?.querySelector<SVGLineElement>('.sb-chart-crosshair');
+    expect(crosshair?.style.display).not.toBe('none');
+    const dots = svg?.querySelectorAll<SVGCircleElement>('.sb-chart-hover-dot');
+    expect(dots?.length).toBe(3);
+
+    svg?.dispatchEvent(new MouseEvent('pointerleave', { bubbles: true }));
+    expect(tooltip?.hidden).toBe(true);
+    expect(crosshair?.style.display).toBe('none');
+
+    // Touch / pointerdown near the first sample shows first point values
+    svg?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 12 }));
+    expect(tooltip?.hidden).toBe(false);
+    expect(tooltip?.textContent).toContain('12.5 %');
+    expect(tooltip?.classList.contains('is-flip-left')).toBe(false);
+
+    // Node detail panel charts inherit the exact same interactive tooltip
+    const node: TopologyNode = {
+      id: 'dev:E4:5F:01:3E:99:28',
+      name: 'Honeypot',
+      type: 'host',
+      ip: '192.168.0.253'
+    };
+    const detailPanel = document.createElement('aside');
+    renderNodeHistoryCharts(detailPanel, node, historyData);
+    expect(detailPanel.querySelector('.sb-chart-tooltip')).not.toBeNull();
+
+    // Single-point chart aligns crosshair and hover dot directly on the plotted point (x = 10.0)
+    const singleContainer = document.createElement('div');
+    renderHistoryCharts(singleContainer, {
+      hours: 24,
+      devices: {
+        '192.168.0.253': [{ ts: 1_798_600_000, cpu_pct_avg: 42.0 }]
+      }
+    });
+    const singleSvg = singleContainer.querySelector<SVGSVGElement>('.sb-chart-svg');
+    Object.defineProperty(singleSvg, 'getBoundingClientRect', {
+      value: () => ({ left: 0, width: 400, top: 0, height: 136, right: 400, bottom: 136 })
+    });
+    singleSvg?.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 200 }));
+    expect(singleSvg?.querySelector('.sb-chart-crosshair')?.getAttribute('x1')).toBe('10.0');
+    expect(singleSvg?.querySelector('.sb-chart-hover-dot')?.getAttribute('cx')).toBe('10.0');
+  });
 });

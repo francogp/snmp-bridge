@@ -48,6 +48,28 @@ import type { LoadingState } from './loadingState.ts';
 import { hasSelectionInside, hEl } from './svgDom.ts';
 import type { ToastOptions } from './toast.ts';
 
+const DETAIL_TABS = ['info', 'config'] as const;
+type DetailTab = (typeof DETAIL_TABS)[number];
+const DETAIL_TAB_STORAGE_KEY = 'sb_dp_active_tab';
+
+function readStoredDetailTab(): DetailTab {
+  try {
+    return globalThis.localStorage?.getItem(DETAIL_TAB_STORAGE_KEY) === 'config'
+      ? 'config'
+      : 'info';
+  } catch {
+    return 'info';
+  }
+}
+
+function writeStoredDetailTab(tab: DetailTab): void {
+  try {
+    globalThis.localStorage?.setItem(DETAIL_TAB_STORAGE_KEY, tab);
+  } catch {
+    // Ignore storage quota or restricted contexts
+  }
+}
+
 export type SaveNodeStateHandler = (
   nodeId: string,
   saved: boolean,
@@ -69,13 +91,50 @@ function isWolEligibleNode(node: TopologyNode): boolean {
   return Boolean(node.mac && isEligiblePhysicalMac(node.mac));
 }
 
-function appendWolSection(
+function appendWolActionButton(
   host: HTMLElement,
   node: TopologyNode,
   wolState: WolUiState | undefined,
-  onSaveWolEnabled?: SaveWolEnabledHandler,
   onWakeNode?: WakeNodeHandler
 ): () => void {
+  if (node.wol_enabled !== true || isNodeWolOnline(node) || !onWakeNode) {
+    return () => {
+      // No active wake button to clean up
+    };
+  }
+  const wrap = hEl('div', 'sb-dp-wol-action');
+  const wakeBtn = hEl(
+    'button',
+    'sb-btn sb-dp-wol-btn',
+    wolState === 'sending' || wolState === 'waking' ? 'Despertando…' : 'Despertar (WoL)'
+  );
+  wakeBtn.type = 'button';
+  wakeBtn.title = formatWolUiState(wolState ?? 'idle');
+  wakeBtn.disabled = wolState === 'sending' || wolState === 'waking';
+  wakeBtn.prepend(
+    createFaIconSvg(FA_ALERT_ICONS.fanStopped, { size: PIN_RADIO_ICON_SIZE, ariaHidden: true })
+  );
+  const onWakeClick = (): void => {
+    onWakeNode(node);
+  };
+  wakeBtn.addEventListener('click', onWakeClick);
+  wrap.appendChild(wakeBtn);
+  host.appendChild(wrap);
+  return () => {
+    wakeBtn.removeEventListener('click', onWakeClick);
+  };
+}
+
+function appendWolSection(
+  host: HTMLElement,
+  node: TopologyNode,
+  onSaveWolEnabled?: SaveWolEnabledHandler
+): () => void {
+  if (!onSaveWolEnabled) {
+    return () => {
+      // No toggle to mount in read-only mode
+    };
+  }
   const box = hEl('div', 'sb-dp-wol');
   const label = hEl('label', 'sb-dp-trust-check sb-dp-trust-check-wol');
   const chk = globalThis.document.createElement('input');
@@ -83,7 +142,6 @@ function appendWolSection(
   chk.name = 'sb-dp-wol';
   chk.className = 'sb-dp-wol-checkbox';
   chk.checked = node.wol_enabled === true;
-  chk.disabled = !onSaveWolEnabled;
   chk.setAttribute('aria-label', 'Habilitar Wake-on-LAN');
   const powerIcon = createFaIconSvg(FA_ALERT_ICONS.fanStopped, {
     size: PIN_RADIO_ICON_SIZE,
@@ -94,7 +152,6 @@ function appendWolSection(
   label.append(chk, powerIcon, body);
 
   const onToggle = (): void => {
-    if (!onSaveWolEnabled) return;
     const next = chk.checked;
     chk.disabled = true;
     void onSaveWolEnabled(node.id, next)
@@ -113,32 +170,9 @@ function appendWolSection(
   chk.addEventListener('change', onToggle);
 
   box.appendChild(label);
-
-  let wakeBtn: HTMLButtonElement | null = null;
-  let onWakeClick: (() => void) | null = null;
-  if (node.wol_enabled === true && !isNodeWolOnline(node) && onWakeNode) {
-    wakeBtn = hEl(
-      'button',
-      'sb-btn sb-dp-wol-btn',
-      wolState === 'sending' || wolState === 'waking' ? 'Despertando…' : 'Despertar (WoL)'
-    );
-    wakeBtn.type = 'button';
-    wakeBtn.title = formatWolUiState(wolState ?? 'idle');
-    wakeBtn.disabled = wolState === 'sending' || wolState === 'waking';
-    wakeBtn.prepend(
-      createFaIconSvg(FA_ALERT_ICONS.fanStopped, { size: PIN_RADIO_ICON_SIZE, ariaHidden: true })
-    );
-    onWakeClick = (): void => {
-      onWakeNode(node);
-    };
-    wakeBtn.addEventListener('click', onWakeClick);
-    box.appendChild(wakeBtn);
-  }
-
   host.appendChild(box);
   return () => {
     chk.removeEventListener('change', onToggle);
-    if (wakeBtn && onWakeClick) wakeBtn.removeEventListener('click', onWakeClick);
   };
 }
 
@@ -187,6 +221,7 @@ interface DetailPanelSession {
   macLinkSig: string;
   iconSig: string;
   wolSig: string;
+  wolActionSig: string;
   kvSig: string;
   sectionsSig: string;
   deleteSig: string;
@@ -201,6 +236,7 @@ interface DetailPanelSession {
   macLinkHost: HTMLElement;
   iconHost: HTMLElement;
   wolHost: HTMLElement;
+  wolActionHost: HTMLElement;
   kvHost: HTMLElement;
   sectionsHost: HTMLElement;
   deleteHost: HTMLElement;
@@ -215,6 +251,8 @@ interface DetailPanelSession {
   macLinkCleanup: (() => void) | null;
   iconCleanup: (() => void) | null;
   wolCleanup: (() => void) | null;
+  wolActionCleanup: (() => void) | null;
+  tabCleanup: (() => void) | null;
   activityCleanup: (() => void) | null;
   deleteCleanup: (() => void) | null;
 }
@@ -1511,15 +1549,27 @@ function updateDetailSession(
     );
   }
   syncSlot(
-    Boolean((cbs.onSaveWolEnabled || cbs.onWakeNode) && isWolEligibleNode(node)),
+    Boolean(cbs.onSaveWolEnabled && isWolEligibleNode(node)),
     existing.wolSig,
     sigs.wolSig,
     existing.wolHost,
     existing.wolCleanup,
-    () => appendWolSection(existing.wolHost, node, wolState, cbs.onSaveWolEnabled, cbs.onWakeNode),
+    () => appendWolSection(existing.wolHost, node, cbs.onSaveWolEnabled),
     (c) => {
       existing.wolCleanup = c;
       existing.wolSig = sigs.wolSig;
+    }
+  );
+  syncSlot(
+    Boolean(cbs.onWakeNode && isWolEligibleNode(node)),
+    existing.wolActionSig,
+    sigs.wolSig,
+    existing.wolActionHost,
+    existing.wolActionCleanup,
+    () => appendWolActionButton(existing.wolActionHost, node, wolState, cbs.onWakeNode),
+    (c) => {
+      existing.wolActionCleanup = c;
+      existing.wolActionSig = sigs.wolSig;
     }
   );
   if (
@@ -1691,6 +1741,7 @@ export function renderDetailPanel(
   destroyDetailPanel(panel);
   panel.textContent = '';
 
+  const stickyTop = hEl('div', 'sb-dp-sticky-top');
   const head = hEl('div', 'sb-dp-head');
   const headText = hEl('div', 'sb-dp-head-text');
   const titleEl = hEl('div', 'sb-dp-title', sigs.titleText);
@@ -1704,6 +1755,75 @@ export function renderDetailPanel(
   closeBtn.setAttribute('aria-label', 'Cerrar detalle');
   head.appendChild(closeBtn);
 
+  const tabBar = hEl('div', 'sb-dp-tabs');
+  tabBar.setAttribute('role', 'tablist');
+  tabBar.setAttribute('aria-label', 'Secciones del detalle');
+  const tabInfoBtn = hEl('button', 'sb-dp-tab', 'Información');
+  tabInfoBtn.type = 'button';
+  tabInfoBtn.id = 'sb-dp-tab-info';
+  tabInfoBtn.dataset.dpTab = 'info';
+  tabInfoBtn.setAttribute('role', 'tab');
+  tabInfoBtn.setAttribute('aria-controls', 'sb-dp-panel-info');
+  const tabConfigBtn = hEl('button', 'sb-dp-tab', 'Configuración');
+  tabConfigBtn.type = 'button';
+  tabConfigBtn.id = 'sb-dp-tab-config';
+  tabConfigBtn.dataset.dpTab = 'config';
+  tabConfigBtn.setAttribute('role', 'tab');
+  tabConfigBtn.setAttribute('aria-controls', 'sb-dp-panel-config');
+  tabBar.append(tabInfoBtn, tabConfigBtn);
+  stickyTop.append(head, tabBar);
+
+  const infoPane = hEl('div', 'sb-dp-pane');
+  infoPane.id = 'sb-dp-panel-info';
+  infoPane.setAttribute('role', 'tabpanel');
+  infoPane.setAttribute('aria-labelledby', 'sb-dp-tab-info');
+  const configPane = hEl('div', 'sb-dp-pane');
+  configPane.id = 'sb-dp-panel-config';
+  configPane.setAttribute('role', 'tabpanel');
+  configPane.setAttribute('aria-labelledby', 'sb-dp-tab-config');
+
+  let activeTab: DetailTab = readStoredDetailTab();
+  const setActiveTab = (tab: DetailTab, persist = true): void => {
+    activeTab = tab;
+    const isInfo = tab === 'info';
+    tabInfoBtn.classList.toggle('is-active', isInfo);
+    tabInfoBtn.setAttribute('aria-selected', String(isInfo));
+    tabInfoBtn.tabIndex = isInfo ? 0 : -1;
+    tabConfigBtn.classList.toggle('is-active', !isInfo);
+    tabConfigBtn.setAttribute('aria-selected', String(!isInfo));
+    tabConfigBtn.tabIndex = isInfo ? -1 : 0;
+    infoPane.hidden = !isInfo;
+    configPane.hidden = isInfo;
+    if (persist) writeStoredDetailTab(tab);
+  };
+  setActiveTab(activeTab, false);
+  const onTabInfoClick = (): void => setActiveTab('info');
+  const onTabConfigClick = (): void => setActiveTab('config');
+  const onTabKeyDown = (ev: KeyboardEvent): void => {
+    let nextTab: DetailTab | null = null;
+    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+      const idx = DETAIL_TABS.indexOf(activeTab);
+      const delta = ev.key === 'ArrowRight' ? 1 : -1;
+      nextTab = DETAIL_TABS[(idx + delta + DETAIL_TABS.length) % DETAIL_TABS.length] ?? null;
+    } else if (ev.key === 'Home') {
+      nextTab = DETAIL_TABS[0];
+    } else if (ev.key === 'End') {
+      nextTab = DETAIL_TABS[DETAIL_TABS.length - 1] ?? null;
+    }
+    if (!nextTab) return;
+    ev.preventDefault();
+    setActiveTab(nextTab);
+    (nextTab === 'info' ? tabInfoBtn : tabConfigBtn).focus();
+  };
+  tabInfoBtn.addEventListener('click', onTabInfoClick);
+  tabConfigBtn.addEventListener('click', onTabConfigClick);
+  tabBar.addEventListener('keydown', onTabKeyDown);
+  const tabCleanup = (): void => {
+    tabInfoBtn.removeEventListener('click', onTabInfoClick);
+    tabConfigBtn.removeEventListener('click', onTabConfigClick);
+    tabBar.removeEventListener('keydown', onTabKeyDown);
+  };
+
   const alertControlsHost = hEl('div', 'sb-dp-alerts-slot');
   const telegramHost = hEl('div', 'sb-dp-telegram-slot');
   const aliasHost = hEl('div', 'sb-dp-alias-slot');
@@ -1713,29 +1833,27 @@ export function renderDetailPanel(
   const macLinkHost = hEl('div', 'sb-dp-maclink-slot');
   const iconHost = hEl('div', 'sb-dp-icon-slot');
   const wolHost = hEl('div', 'sb-dp-wol-slot');
+  const wolActionHost = hEl('div', 'sb-dp-wol-action-slot');
   const kvHost = hEl('div', 'sb-dp-kv');
   const sectionsHost = hEl('div', 'sb-dp-sections-slot');
   const deleteHost = hEl('div', 'sb-dp-delete-slot');
   const activityHost = hEl('div', 'sb-dp-activity-slot');
   const chartsHost = hEl('div', 'sb-dp-charts-slot');
 
-  panel.append(
-    head,
+  infoPane.append(wolActionHost, kvHost, sectionsHost, activityHost, chartsHost);
+  configPane.append(
     wolHost,
     alertControlsHost,
     telegramHost,
     aliasHost,
     nameSourceHost,
+    iconHost,
     locationHost,
     hypervisorHost,
     macLinkHost,
-    iconHost,
-    kvHost,
-    sectionsHost,
-    activityHost,
-    chartsHost,
     deleteHost
   );
+  panel.append(stickyTop, infoPane, configPane);
 
   const alertHandle =
     effSaveNodeState || effSaveRouterIntruderPolicy
@@ -1790,8 +1908,12 @@ export function renderDetailPanel(
     ? appendIconKindSelector(iconHost, node, effSaveIconKind)
     : null;
   const wolCleanup =
-    (effSaveWolEnabled || effWakeNode) && isWolEligibleNode(node)
-      ? appendWolSection(wolHost, node, wolState, effSaveWolEnabled, effWakeNode)
+    effSaveWolEnabled && isWolEligibleNode(node)
+      ? appendWolSection(wolHost, node, effSaveWolEnabled)
+      : null;
+  const wolActionCleanup =
+    effWakeNode && isWolEligibleNode(node)
+      ? appendWolActionButton(wolActionHost, node, wolState, effWakeNode)
       : null;
   renderKvFields(kvHost, node, linkInfo, thresholdsConfig);
   appendDetailSections(sectionsHost, node, onOpenHistory, thresholdsConfig);
@@ -1815,6 +1937,7 @@ export function renderDetailPanel(
     macLinkSig: sigs.macLinkSig,
     iconSig: sigs.iconSig,
     wolSig: sigs.wolSig,
+    wolActionSig: sigs.wolSig,
     kvSig: sigs.kvSig,
     sectionsSig: sigs.sectionsSig,
     deleteSig: sigs.deleteSig,
@@ -1829,6 +1952,7 @@ export function renderDetailPanel(
     macLinkHost,
     iconHost,
     wolHost,
+    wolActionHost,
     kvHost,
     sectionsHost,
     deleteHost,
@@ -1843,6 +1967,8 @@ export function renderDetailPanel(
     macLinkCleanup,
     iconCleanup,
     wolCleanup,
+    wolActionCleanup,
+    tabCleanup,
     activityCleanup,
     deleteCleanup
   };
@@ -1857,6 +1983,8 @@ export function renderDetailPanel(
     session.macLinkCleanup?.();
     session.iconCleanup?.();
     session.wolCleanup?.();
+    session.wolActionCleanup?.();
+    session.tabCleanup?.();
     session.activityCleanup?.();
     session.deleteCleanup?.();
   });

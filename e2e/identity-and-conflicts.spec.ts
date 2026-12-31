@@ -102,6 +102,7 @@ test('groups multi-IP chips, sorts IP conflicts after intruders, and links/unlin
 
     // Open detail panel and exercise link + unlink secondary MAC
     await page.locator('.sb-alert-item').nth(1).click();
+    await page.locator('.sb-detail-panel [data-dp-tab="config"]').click();
     const macInput = page.locator('input[name="sb-dp-maclink"]');
     await expect(macInput).toBeVisible();
     await macInput.fill('DE:AD:BE:EF:00:01');

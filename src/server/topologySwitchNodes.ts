@@ -104,9 +104,11 @@ function placeMultiMacPort(opts: {
     hubOv ?? null,
     discoveryPending
   );
+  const hubHostName = firstNonEmpty(pCustomLbl, plbl);
   pushNode({
     id: hubId,
     name: hubOv?.display_name ?? pCustomLbl ?? plbl,
+    ...(hubHostName ? { host_name: hubHostName } : {}),
     type: 'hub',
     hub_kind: cls.kind as HubKind,
     mac_count: remainingMacs.length,

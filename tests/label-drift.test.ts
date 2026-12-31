@@ -247,15 +247,16 @@ describe('resolveNodeLabelDrift', () => {
     ).toBeNull();
   });
 
-  it('ignores non-applicable types and offline/retained nodes', () => {
+  it('ignores non-applicable synthetic types, non-switch/router parents, and offline/retained nodes', () => {
     const parent = makeNode({ id: 'sw0', name: 'SW0' });
+    const nvrParent = makeNode({ id: 'nvr:main', type: 'nvr', name: 'Camaras NVR' });
     const link: TopologyLink = {
       source: parent.id,
       target: 'n1',
       label: 'Port1 (WRONG)',
       status: 'up'
     };
-    for (const type of ['wan', 'hub', 'camera', 'wifi_client'] as const) {
+    for (const type of ['wan', 'hub'] as const) {
       expect(
         resolveNodeLabelDrift(
           makeNode({ id: 'n1', type, name: 'REAL', host_name: 'REAL' }),
@@ -263,6 +264,24 @@ describe('resolveNodeLabelDrift', () => {
           parent
         )
       ).toBeNull();
+    }
+    // Cameras attached to an NVR (not directly to switch/router) stay ignored
+    expect(
+      resolveNodeLabelDrift(
+        makeNode({ id: 'cam:1', type: 'camera', name: 'D1 Castelli', host_name: 'D1 Castelli' }),
+        { source: nvrParent.id, target: 'cam:1', status: 'up' },
+        nvrParent
+      )
+    ).toBeNull();
+    // NVR and directly wired camera/wifi_client on a switch/router DO trigger label_drift
+    for (const type of ['nvr', 'camera', 'wifi_client'] as const) {
+      expect(
+        resolveNodeLabelDrift(
+          makeNode({ id: 'n1', type, name: 'REAL', host_name: 'REAL' }),
+          link,
+          parent
+        )
+      ).toEqual({ parent_tag: 'WRONG', host_name: 'REAL' });
     }
     expect(
       resolveNodeLabelDrift(

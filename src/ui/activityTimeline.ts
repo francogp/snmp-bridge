@@ -22,6 +22,26 @@ export interface ActivityTimelineHandle {
 }
 
 const RANGE_OPTIONS: readonly number[] = [1, 5, 15, 30];
+const ACTIVITY_RANGE_STORAGE_KEY = 'sb_activity_range_days';
+
+function readStoredActivityDays(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(ACTIVITY_RANGE_STORAGE_KEY);
+    if (!raw) return DEFAULT_ACTIVITY_VIEW_DAYS;
+    const parsed = Number.parseInt(raw, 10);
+    return RANGE_OPTIONS.includes(parsed) ? parsed : DEFAULT_ACTIVITY_VIEW_DAYS;
+  } catch {
+    return DEFAULT_ACTIVITY_VIEW_DAYS;
+  }
+}
+
+function writeStoredActivityDays(days: number): void {
+  try {
+    globalThis.localStorage?.setItem(ACTIVITY_RANGE_STORAGE_KEY, String(days));
+  } catch {
+    // Ignore storage quota or restricted contexts
+  }
+}
 const MS_PER_SEC = 1000;
 const SEC_PER_MIN = 60;
 const SEC_PER_HOUR = 3600;
@@ -77,7 +97,7 @@ export function mountActivityTimeline(opts: ActivityTimelineOptions): ActivityTi
   }
   root.append(header, kpiRow, bodyEl, axisEl);
 
-  let currentDays = DEFAULT_ACTIVITY_VIEW_DAYS;
+  let currentDays = readStoredActivityDays();
   let knownRetentionDays = DEFAULT_ACTIVITY_VIEW_DAYS;
   let hasLoadedOnce = false;
   let activeAbort: AbortController | null = null;
@@ -234,6 +254,7 @@ export function mountActivityTimeline(opts: ActivityTimelineOptions): ActivityTi
     rangeGroup.appendChild(btn);
     bind(btn, 'click', () => {
       if (days === currentDays) return;
+      writeStoredActivityDays(days);
       void load(days);
     });
   }

@@ -10,6 +10,7 @@ import { type HostBuildCtx, resolveWifiClientStats } from './topologyNodes.ts';
 import {
   extractHostFromSetting,
   extractHostTelemetry,
+  findLeaseForDevice,
   firstNonEmpty,
   formatWifiClientLinkLabel,
   MAX_STALE_MISSES,
@@ -40,9 +41,26 @@ export function appendNvrNodes(
     return { cam, everOnline, dropped };
   });
   const camerasDroppedCount = cameraRows.filter((r) => r.dropped).length;
+  const nvrLink = resolveDevicePortLink(nvrMac, linkCtx);
+  const nvrLease = findLeaseForDevice(input.dhcpLeases, nvrMac ? [nvrMac] : []);
+  const nvrOv = input.nodeOverrides?.get(nvrId);
+  const nvrCustomName = firstNonEmpty(nvrOv?.display_name);
+  const nvrHostName = firstNonEmpty(nvr.device_name, nvrLease?.hostname);
+  const nvrRouterComment = firstNonEmpty(nvrLease?.comment);
   pushNode({
     id: nvrId,
-    name: firstNonEmpty(nvr.device_name, input.settings.nvrHost) ?? nvrId,
+    name: resolveCanonicalNodeName({
+      id: nvrId,
+      customName: nvrCustomName,
+      lease: nvrLease,
+      deviceName: nvr.device_name,
+      ip: input.settings.nvrHost,
+      mac: nvrMac
+    }),
+    ...(nvrHostName ? { host_name: nvrHostName } : {}),
+    ...(nvrCustomName ? { custom_name: nvrCustomName } : {}),
+    ...(nvrRouterComment ? { router_comment: nvrRouterComment } : {}),
+    ...(nvrLease?.disabled ? { arp_disabled: true } : {}),
     type: 'nvr',
     ip: input.settings.nvrHost,
     mac: nvrMac,
@@ -80,7 +98,6 @@ export function appendNvrNodes(
       }))
     }
   });
-  const nvrLink = resolveDevicePortLink(nvrMac, linkCtx);
   if (nvrLink.source) {
     links.push({
       source: nvrLink.source,
@@ -92,9 +109,11 @@ export function appendNvrNodes(
   for (const { cam, everOnline, dropped } of cameraRows) {
     const camId = `cam:${cam.id}`;
     const camStatus = cam.online ? 'up' : 'down';
+    const camName = `${cam.label} ${cam.name}`.trim();
     pushNode({
       id: camId,
-      name: `${cam.label} ${cam.name}`,
+      name: camName,
+      ...(camName ? { host_name: camName } : {}),
       type: 'camera',
       ip: cam.ip,
       status: camStatus,

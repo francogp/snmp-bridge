@@ -218,7 +218,8 @@ function appendRouterInterfaces(
   const tbl = createDetailTable(['Interfaz', 'Estado', 'RX/TX Mbps', 'Salud']);
   for (const it of interfaces) {
     const tr = hEl('tr');
-    tr.appendChild(hEl('td', '', it.name));
+    const ifLabel = it.alias?.trim() ? `${it.name} (${it.alias.trim()})` : it.name;
+    tr.appendChild(hEl('td', '', ifLabel));
     const itLabel = formatPortStatus(it.status);
     tr.appendChild(
       createBadgeCell(

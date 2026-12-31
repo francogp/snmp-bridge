@@ -13,7 +13,7 @@ import type {
   TopologyNode
 } from '../shared/types.ts';
 import { formatPrinterInkColor, formatPrinterSupplyKind } from './detailLabels.ts';
-import { hasSelectionInside, hEl, svgEl } from './svgDom.ts';
+import { createDomEventBinder, hasSelectionInside, hEl, svgEl } from './svgDom.ts';
 
 export interface ChartTitle {
   readonly primary: string;
@@ -82,6 +82,11 @@ const CHART_PLOT_W = 380;
 const CHART_PLOT_X_OFFSET = 10;
 const CHART_PLOT_BOTTOM_Y = 105;
 const CHART_PLOT_H = 90;
+const CHART_VIEWBOX_W = 400;
+const CHART_VIEWBOX_H = 136;
+const CHART_HOVER_DOT_R = 3.2;
+const CHART_TOOLTIP_FLIP_FRAC = 0.55;
+const PCT_SCALE = 100;
 const SPARK_W = 220;
 const SPARK_H = 44;
 const SPARK_PAD = 4;
@@ -674,10 +679,151 @@ function collectHistorySpecs(
   return specs.map((s) => ({ ...s, hours }));
 }
 
-function renderChartCard(spec: AnyChartSpec): HTMLElement {
+const chartCleanupsByHost = new WeakMap<HTMLElement, Array<() => void>>();
+
+function runChartCleanups(host: HTMLElement): void {
+  const cleanups = chartCleanupsByHost.get(host);
+  if (!cleanups) return;
+  while (cleanups.length > 0) cleanups.pop()?.();
+  chartCleanupsByHost.delete(host);
+}
+
+function buildChartTooltipContent(
+  spec: AnyChartSpec,
+  idx: number,
+  ts: number,
+  hours: number
+): DocumentFragment {
+  const frag = globalThis.document.createDocumentFragment();
+  frag.appendChild(hEl('div', 'sb-chart-tooltip-ts', formatChartAxisTimestamp(ts, hours)));
+  for (const s of spec.series) {
+    const val = s.values[idx] ?? null;
+    const row = hEl('div', 'sb-chart-tooltip-row');
+    const swatch = hEl('i', 'sb-chart-swatch');
+    swatch.style.background = s.color;
+    const lbl = hEl('span', 'sb-chart-tooltip-lbl', s.label);
+    const valEl = hEl(
+      'strong',
+      'sb-chart-tooltip-val',
+      val === null ? '—' : `${formatChartValue(val, spec.unit)} ${spec.unit}`
+    );
+    row.append(swatch, lbl, valEl);
+    frag.appendChild(row);
+  }
+  return frag;
+}
+
+function attachChartTooltip(
+  plot: HTMLElement,
+  svg: SVGSVGElement,
+  spec: AnyChartSpec,
+  minVal: number,
+  span: number,
+  cleanups: Array<() => void>
+): void {
+  const count = spec.points.length;
+  if (count === 0) return;
+
+  const crosshair = svgEl('line', {
+    class: 'sb-chart-crosshair',
+    x1: 0,
+    y1: CHART_PLOT_BOTTOM_Y - CHART_PLOT_H,
+    x2: 0,
+    y2: CHART_PLOT_BOTTOM_Y
+  });
+  crosshair.style.display = 'none';
+  svg.appendChild(crosshair);
+
+  const dots = spec.series.map((s) => {
+    const dot = svgEl('circle', {
+      class: 'sb-chart-hover-dot',
+      cx: 0,
+      cy: 0,
+      r: CHART_HOVER_DOT_R,
+      fill: s.color
+    });
+    dot.style.display = 'none';
+    svg.appendChild(dot);
+    return dot;
+  });
+
+  const tooltip = hEl('div', 'sb-chart-tooltip');
+  tooltip.hidden = true;
+  plot.appendChild(tooltip);
+
+  const hours = spec.hours ?? DEFAULT_HISTORY_HOURS;
+  const stepX = count > 1 ? CHART_PLOT_W / (count - 1) : 0;
+
+  const hide = (): void => {
+    crosshair.style.display = 'none';
+    for (const dot of dots) dot.style.display = 'none';
+    tooltip.hidden = true;
+  };
+
+  let lastIdx = -1;
+  const showAtClientX = (clientX: number): void => {
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const svgX = ((clientX - rect.left) / rect.width) * CHART_VIEWBOX_W;
+    const clampedFrac = Math.min(1, Math.max(0, (svgX - CHART_PLOT_X_OFFSET) / CHART_PLOT_W));
+    const idx = count === 1 ? 0 : Math.round(clampedFrac * (count - 1));
+    const pt = spec.points[idx];
+    if (!pt) {
+      hide();
+      return;
+    }
+    const x = CHART_PLOT_X_OFFSET + idx * stepX;
+    const xStr = x.toFixed(1);
+    crosshair.setAttribute('x1', xStr);
+    crosshair.setAttribute('x2', xStr);
+    crosshair.style.display = '';
+
+    spec.series.forEach((s, si) => {
+      const dot = dots[si];
+      if (!dot) return;
+      const val = s.values[idx] ?? null;
+      if (val === null) {
+        dot.style.display = 'none';
+        return;
+      }
+      const y = CHART_PLOT_BOTTOM_Y - ((val - minVal) / span) * CHART_PLOT_H;
+      dot.setAttribute('cx', xStr);
+      dot.setAttribute('cy', y.toFixed(1));
+      dot.style.display = '';
+    });
+
+    if (idx !== lastIdx) {
+      lastIdx = idx;
+      tooltip.replaceChildren(buildChartTooltipContent(spec, idx, pt.ts, hours));
+    }
+
+    const xFrac = x / CHART_VIEWBOX_W;
+    tooltip.style.left = `${(xFrac * PCT_SCALE).toFixed(2)}%`;
+    tooltip.classList.toggle('is-flip-left', xFrac > CHART_TOOLTIP_FLIP_FRAC);
+    tooltip.hidden = false;
+  };
+
+  const onPointer = (ev: Event): void => {
+    if (!('clientX' in ev) || typeof ev.clientX !== 'number') return;
+    showAtClientX(ev.clientX);
+  };
+
+  const bind = createDomEventBinder(cleanups);
+  bind(svg, 'pointermove', onPointer);
+  bind(svg, 'pointerdown', onPointer);
+  bind(svg, 'pointerleave', hide);
+  bind(svg, 'pointercancel', hide);
+}
+
+function renderChartCard(spec: AnyChartSpec, cleanups: Array<() => void>): HTMLElement {
   const card = hEl('div', 'sb-chart-card');
   card.appendChild(buildChartHeading(spec.title));
-  const svg = svgEl('svg', { class: 'sb-chart-svg', viewBox: '0 0 400 136' });
+  const plot = hEl('div', 'sb-chart-plot');
+  const svg = svgEl('svg', {
+    class: 'sb-chart-svg',
+    viewBox: `0 0 ${String(CHART_VIEWBOX_W)} ${String(CHART_VIEWBOX_H)}`
+  });
+  plot.appendChild(svg);
   if (!spec.points.length) {
     svg.appendChild(
       svgEl(
@@ -692,7 +838,7 @@ function renderChartCard(spec: AnyChartSpec): HTMLElement {
         'Sin datos todavía'
       )
     );
-    card.appendChild(svg);
+    card.appendChild(plot);
     return card;
   }
 
@@ -737,7 +883,8 @@ function renderChartCard(spec: AnyChartSpec): HTMLElement {
     appendSeriesGraphic(svg, coords, s.color, CHART_STROKE_W, CHART_DOT_R);
   }
   appendChartXAxis(svg, spec.points, spec.hours ?? DEFAULT_HISTORY_HOURS);
-  card.appendChild(svg);
+  attachChartTooltip(plot, svg, spec, minVal, span, cleanups);
+  card.appendChild(plot);
 
   const legend = hEl('div', 'sb-chart-legend');
   for (const s of spec.series) {
@@ -895,6 +1042,7 @@ export function renderHistoryCharts(
 ): void {
   if (hasSelectionInside(container)) return;
   const prevScrollTop = container.scrollTop;
+  runChartCleanups(container);
   container.textContent = '';
   const needle = filter.trim().toLowerCase();
   const specs = collectHistorySpecs(data, nodes, thresholdsConfig).filter((s) =>
@@ -906,9 +1054,11 @@ export function renderHistoryCharts(
     }
     return;
   }
+  const cleanups: Array<() => void> = [];
   for (const spec of specs) {
-    container.appendChild(renderChartCard(spec));
+    container.appendChild(renderChartCard(spec, cleanups));
   }
+  if (cleanups.length > 0) chartCleanupsByHost.set(container, cleanups);
   if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
 }
 
@@ -921,6 +1071,7 @@ export function renderNodeHistoryCharts(
   const prevScrollTop = container.scrollTop;
   const host = container.querySelector<HTMLElement>('.sb-dp-charts-slot') ?? container;
   if (hasSelectionInside(host)) return false;
+  runChartCleanups(host);
   host.querySelector('.sb-detail-charts')?.remove();
   if (!data) {
     if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
@@ -939,9 +1090,11 @@ export function renderNodeHistoryCharts(
       `Histórico (${formatRangeLabel(data.hours ?? DEFAULT_HISTORY_HOURS)})`
     )
   );
+  const cleanups: Array<() => void> = [];
   for (const spec of specs) {
-    section.appendChild(renderChartCard(spec));
+    section.appendChild(renderChartCard(spec, cleanups));
   }
+  if (cleanups.length > 0) chartCleanupsByHost.set(host, cleanups);
   host.appendChild(section);
   if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
   return true;

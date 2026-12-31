@@ -34,7 +34,7 @@ function resolveParentTag(node: TopologyNode, parentLink?: TopologyLink): string
 }
 
 export function isLabelDriftEligibleType(type: TopologyNode['type']): boolean {
-  return type === 'router' || type === 'switch' || type === 'ap' || type === 'host';
+  return type !== 'wan' && type !== 'hub';
 }
 
 export function formatLabelDriftText(drift: LabelDriftInfo): string {

@@ -75,6 +75,7 @@ test('settings gear tab edits server temp threshold and persists across reload',
 
     // Detail panel uses renamed label "Clasificación del equipo"
     await page.click('.sb-layer-nodes g[data-node-id="host:srv-hot"]');
+    await page.locator('.sb-detail-panel [data-dp-tab="config"]').click();
     await expect(page.locator('.sb-detail-panel')).toContainText('Clasificación del equipo');
   } finally {
     await srv.close();

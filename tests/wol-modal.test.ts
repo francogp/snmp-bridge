@@ -195,6 +195,62 @@ describe('Option F anchoring UI & native <dialog> WoL modal', () => {
     expect(wolSlot!.compareDocumentPosition(alertsSlot!) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     );
+
+    // Toggling wol_enabled=true on an existing offline ARP detail session must mount Despertar (WoL)
+    const arpBase: TopologyNode = {
+      id: 'dev:00:45:E2:D2:64:57',
+      name: '192.168.88.36',
+      type: 'host',
+      ip: '192.168.88.36',
+      mac: '00:45:E2:D2:64:57',
+      status: 'arp',
+      source: 'arp_fallback',
+      wol_enabled: false
+    };
+    const opts = {
+      wolState: 'idle' as const,
+      onSaveWolEnabled: vi.fn().mockResolvedValue(true),
+      onWakeNode: vi.fn()
+    };
+    const wakePanel = document.createElement('aside');
+    renderDetailPanel(
+      wakePanel,
+      arpBase,
+      undefined,
+      vi.fn(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      0,
+      undefined,
+      undefined,
+      undefined,
+      opts
+    );
+    expect(wakePanel.querySelector('#sb-dp-panel-info .sb-dp-wol-btn')).toBeNull();
+    renderDetailPanel(
+      wakePanel,
+      { ...arpBase, wol_enabled: true },
+      undefined,
+      vi.fn(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      0,
+      undefined,
+      undefined,
+      undefined,
+      opts
+    );
+    expect(wakePanel.querySelector('#sb-dp-panel-info .sb-dp-wol-btn')?.textContent).toContain(
+      'Despertar (WoL)'
+    );
   });
 
   it('shows interactive WOL badge on ARP-only wol_enabled node and read-only WOL badge on online node', () => {

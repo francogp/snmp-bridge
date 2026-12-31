@@ -83,12 +83,14 @@ test('renders Option C trust pill, Animation 1C halo, intruder filter chip, disa
   await page.locator('.sb-layer-nodes [data-node-id="host:intruder"] text').first().click();
   const detailPanel = page.locator('.sb-detail-panel');
   await expect(detailPanel).toBeVisible();
+  await detailPanel.locator('[data-dp-tab="config"]').click();
   await expect(
     detailPanel.locator('.sb-dp-alert-mode input[type="radio"][value="ignored"]')
   ).toBeDisabled();
 
   // Clicking the saved router opens detail panel with Detectar intrusos checkbox
   await page.locator('.sb-layer-nodes [data-node-id="router:1"] text').first().click();
+  await detailPanel.locator('[data-dp-tab="config"]').click();
   await expect(detailPanel).toContainText('Detectar intrusos');
 
   // Clicking Guardado keeps it checked until inline alertdialog confirmation

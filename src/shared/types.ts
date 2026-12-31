@@ -152,6 +152,7 @@ export interface PortQualityMetrics {
 export interface InterfaceDetail {
   readonly if_index?: number;
   readonly name: string;
+  readonly alias?: string | null;
   readonly status: string;
   readonly rx_mbps?: number | null;
   readonly tx_mbps?: number | null;

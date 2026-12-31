@@ -68,6 +68,7 @@ test('Detail panel collapsible Telegram section saves per-node opt-in alert', as
     await page.check('input[type="checkbox"]:near(:text("Expandir hosts"))');
     await page.waitForSelector('g[data-node-id="h1"]');
     await page.click('g[data-node-id="h1"]');
+    await page.locator('.sb-detail-panel [data-dp-tab="config"]').click();
 
     const toggle = page.locator('.sb-tg-node-toggle');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');

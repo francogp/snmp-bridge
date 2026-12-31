@@ -217,13 +217,11 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
       onDelete
     );
 
-    const slots = Array.from(panel.children);
-    const lastSlot = slots.at(-1);
-    const chartsSlot = panel.querySelector('.sb-dp-charts-slot');
-    expect(lastSlot?.className).toBe('sb-dp-delete-slot');
-    expect(lastSlot && chartsSlot ? chartsSlot.compareDocumentPosition(lastSlot) : 0).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING
-    );
+    const infoPane = panel.querySelector('#sb-dp-panel-info');
+    const configPane = panel.querySelector('#sb-dp-panel-config');
+    expect(infoPane?.querySelector('.sb-dp-charts-slot')).not.toBeNull();
+    const lastConfigSlot = configPane ? Array.from(configPane.children).at(-1) : undefined;
+    expect(lastConfigSlot?.className).toBe('sb-dp-delete-slot');
 
     const deleteBtn = Array.from(panel.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Eliminar nodo')

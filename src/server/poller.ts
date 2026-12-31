@@ -2240,6 +2240,24 @@ export class BridgeState {
     this.telegramClient.setDeliveryAllowedChecker(isDeliveryAllowed);
   }
 
+  private shouldTrackRetainedFallback(n: TopologyNode): boolean {
+    if (n.type === 'hub' || n.type === 'wan') return false;
+    if (this.offlineNodes.has(n.id)) return false;
+    if (isMacLinkedToOtherNode(n.id, n.mac, this.nodeIdentities)) return false;
+    const ov = this.nodeOverrides.get(n.id);
+    return isRetainedState(ov?.saved ?? false, ov?.alert_mode ?? 'normal');
+  }
+
+  private trackFallbackNode(
+    n: TopologyNode,
+    linkByTarget: ReadonlyMap<string, TopologyLink>,
+    fallbackTs: number
+  ): void {
+    if (!this.shouldTrackRetainedFallback(n)) return;
+    if (!this.lastOnlineTs.has(n.id)) this.lastOnlineTs.set(n.id, fallbackTs);
+    this.recordLastKnownNode(n, linkByTarget);
+  }
+
   private recordLastKnownNode(
     n: TopologyNode,
     linkByTarget: ReadonlyMap<string, TopologyLink>
@@ -2541,7 +2559,10 @@ export class BridgeState {
       if (isRetainedOfflineSource(n.source)) continue;
       if (this.deletedDuringPoll.has(n.id)) continue;
       presentIds.add(n.id);
-      if (!isNodeLiveConnected(n)) continue;
+      if (!isNodeLiveConnected(n)) {
+        this.trackFallbackNode(n, linkByTarget, nowTs);
+        continue;
+      }
       liveConnectedIds.add(n.id);
       this.lastOnlineTs.set(n.id, nowTs);
       if (this.offlineNodes.has(n.id)) {
@@ -2817,7 +2838,10 @@ export class BridgeState {
           hasPrinter: 'printer' in n && n.printer !== undefined
         });
       }
-      if (!isNodeLiveConnected(n)) continue;
+      if (!isNodeLiveConnected(n)) {
+        this.trackFallbackNode(n, linkByTarget, restored.savedAt);
+        continue;
+      }
       if (!this.lastOnlineTs.has(n.id)) continue;
       this.recordLastKnownNode(n, linkByTarget);
     }

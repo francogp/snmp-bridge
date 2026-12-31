@@ -698,4 +698,98 @@ describe('UI intruder alerts, badges, animation layers, and router un-save dialo
     const vbParts = (cardA.getAttribute('viewBox') ?? '').split(/\s+/);
     expect(cardA.style.aspectRatio).toBe(`${vbParts[2]} / ${vbParts[3]}`);
   });
+
+  it('retains saved arp_fallback nodes in offline_nodes after restart and ARP expiration', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sb-arp-retain-'));
+    tempDirs.push(dir);
+    const dbPath = join(dir, 'metrics.sqlite');
+    const settings = makeTestSettings(dbPath);
+    const db = trackDb(dbPath);
+    const savedMac = 'A0:36:BC:AC:E5:1A';
+    const savedId = `dev:${savedMac}`;
+    db.setNodeState(savedId, true, 'normal', 1000);
+
+    // Simulate runtime_snapshot_v1 where router is up, Franco-PC is arp_fallback (status: 'arp') and NOT in offline_nodes
+    const snapshot = {
+      version: 3,
+      site_name: settings.siteName,
+      saved_at: 1_700_000_000,
+      devices: [
+        {
+          id: 'router',
+          ip: '192.168.88.1',
+          name: 'MikroTik-Franco',
+          role: 'router',
+          version: '3',
+          sys_descr: 'RouterOS',
+          last_ok_ts: 1_700_000_000,
+          miss_count: 0,
+          macs: ['08:55:31:34:13:46'],
+          metrics: {
+            cpu_pct: 5,
+            mem_used_pct: 30,
+            temp_c: 45,
+            fan_rpm: null,
+            uptime_sec: 1000,
+            interfaces: []
+          },
+          topo: {
+            bridge_mac: '08:55:31:34:13:46',
+            default_wan_if_indices: [],
+            arp: [],
+            fdb: []
+          }
+        }
+      ],
+      topology: {
+        generated_at: 1_700_000_000,
+        nodes: [
+          {
+            id: 'router',
+            type: 'router',
+            name: 'MikroTik-Franco',
+            ip: '192.168.88.1',
+            mac: '08:55:31:34:13:46',
+            status: 'up'
+          },
+          {
+            id: savedId,
+            type: 'host',
+            name: 'Franco-PC',
+            host_name: 'Franco-PC',
+            ip: '192.168.88.250',
+            mac: savedMac,
+            status: 'arp',
+            source: 'arp_fallback',
+            saved: true,
+            alert_mode: 'normal'
+          }
+        ],
+        links: [{ source: 'router', target: savedId, label: 'ARP', status: 'arp' }]
+      },
+      collectors: {},
+      last_online_ts: { router: 1_700_000_000 },
+      dhcp_leases: {},
+      router_queues_rest: []
+    };
+    db.setMeta('runtime_snapshot_v1', JSON.stringify(snapshot));
+
+    const state = new BridgeState(
+      settings,
+      db,
+      {} as unknown as SnmpClient,
+      {} as unknown as ConstructorParameters<typeof BridgeState>[3]
+    );
+    state.nodeOverrides = db.getNodeOverrides();
+    expect(state.loadSnapshotFromDb()).toBe(true);
+    // Router ARP is now empty (expired) -> first rebuildTopology moves saved Franco-PC into offline_nodes
+    state.rebuildTopology(1_700_000_060, [], 'poll');
+    expect(db.getOfflineNodes().has(savedId)).toBe(true);
+    // Next rebuildTopology emits it as offline_retained
+    state.rebuildTopology(1_700_000_120, [], 'poll');
+    const retainedNode = state.topologyPayload.nodes.find((n) => n.id === savedId);
+    expect(retainedNode).toBeTruthy();
+    expect(retainedNode?.status).toBe('down');
+    expect(retainedNode?.source).toBe('offline_retained');
+  });
 });

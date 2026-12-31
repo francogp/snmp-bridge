@@ -2,7 +2,7 @@
  * Pure runtime-snapshot restoration helpers extracted from `poller.ts`.
  */
 import { normalizeMac } from '../shared/mac.ts';
-import type { TopologyNode, TopologyPayload } from '../shared/types.ts';
+import { isConfirmedOnlineNode, type TopologyNode, type TopologyPayload } from '../shared/types.ts';
 import type { DbNodeIdentity } from './db.ts';
 import { isDerivedFromDeviceId } from './deviceEngineId.ts';
 import { isMacLinkedToOtherNode } from './nodeIdentityGuard.ts';
@@ -35,7 +35,7 @@ export function seedWarmHostState(
         error: null
       });
     }
-    if (n.type !== 'host' || !n.ip) continue;
+    if (n.type !== 'host' || !n.ip || !isConfirmedOnlineNode(n)) continue;
     const mac = normalizeMac(n.mac);
     if (mac && target.isInLanCidrs(n.ip)) {
       target.lastLocalArpByMac.set(mac, { ip: n.ip, mac, seenTs: nowTs });

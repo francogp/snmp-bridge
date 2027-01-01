@@ -58,6 +58,10 @@ docker compose -f compose.dev.yaml watch
 npm run dev:docker -- --rebuild
 ```
 
+- `npm run dev` (alias of `npm run dev:docker`) starts both `snmp-bridge` and `snmp-bridge-sensor` automatically whenever `SENSOR_TOKENS` is set in `.env` (using the `sensor` Compose profile in `compose.dev.yaml`).
+- On Windows Docker Desktop, `snmp-bridge-sensor` is attached to the Docker bridge network (`172.18.0.0/16`) and can only validate the capture/upload/UI pipeline locally; real LAN Layer 2 capture (`192.168.88.0/24`) requires a Linux host with `network_mode: host` (e.g. `minisforum`).
+- Pass `--rebuild` directly to `node scripts/dev.ts --rebuild` when rebuilding images after `Dockerfile` / `Dockerfile.sensor` changes.
+
 ### Linux Production (`compose.yaml`)
 
 Uses `network_mode: host` for direct LAN SNMP/ARP discovery without NAT and runs the compiled `dist/` artifacts without bind mounts:

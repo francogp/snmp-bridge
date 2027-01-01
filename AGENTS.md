@@ -37,6 +37,8 @@ Architecture governance and directives for AI agents in this repository.
 - Always run local integration/test servers via Docker (follow `.agents/skills/snmp-bridge-dev-env/SKILL.md`): `net-snmp-tools` is bundled only in `Dockerfile`; on Windows Docker Desktop publish `127.0.0.1:8010:8010` with bridge `ALLOWED_CIDRS` instead of host networking.
 - Keep `build.sourcemap: 'hidden'` in `vite.ui.config.ts` because `Dockerfile` strips `*.map` files from the runtime image (emitting `//# sourceMappingURL` causes DevTools/Lighthouse 404s on `valid-source-maps`).
 - Run UI tests, browser audits, and `/debug-optimize-loop` against local dev (`http://127.0.0.1:8010/topology`), never against production (`minisforum`) except to verify a specific live bug.
+- **Arcane / GHCR-only production deployments**: Never transfer production Docker images manually via `docker save | ssh docker load`. Every production image (including sidecars such as `snmp-bridge-sensor`) must be built, Trivy-scanned, and published by `.github/workflows/docker-publish.yml` on `v*` tags and pulled in `minisforum` `compose.yaml` with `pull_policy: always`.
+- **No empty-state-only verification**: Never mark a feature or sidecar verified using only an empty/unconfigured UI state or mocked calls. Build and run the real container/service, emit or observe real traffic/data, inspect the populated UI screenshot via `chrome-devtools` MCP, and check console errors for TDZ/runtime failures.
 - Never commit skills shipped by `@francogp/auditor` (listed in `.agents/skills/.gitignore`); keep local git EOL set to `core.autocrlf=input` and `core.eol=lf`.
 
 ## Verification

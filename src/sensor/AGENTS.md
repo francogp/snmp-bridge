@@ -14,6 +14,8 @@ Decoupled, least-privilege passive Layer 2 sensor sidecar (`snmp-bridge-sensor`)
 - Pseudo-interface `any` is unconditionally rejected; only real Ethernet/VLAN interfaces are accepted.
 - Routed non-ARP IPv4 packets outside the interface's direct IPv4 CIDRs are skipped (`stripRoutedGatewayMac`).
 - Keep zero DB, SNMP, RouterOS, or Telegram credentials inside the sidecar.
+- Send an empty heartbeat batch every `30 s` when idle so healthy sensors on quiet segments never flip to `stale`.
+- Always normalize interface CIDRs through `maskIpv4Cidr()` before emitting `ifaces[].subnet` (e.g. `172.18.0.0/16`, never host IP `172.18.0.3/16`).
 
 ## Key Files
 

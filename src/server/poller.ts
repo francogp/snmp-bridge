@@ -87,7 +87,7 @@ import {
   detectManagedIdentityMismatch,
   detectSysnameDrift
 } from './securityAnomalyDetector.ts';
-import { applySensorEnrichmentToPayload } from './sensorEnrichment.ts';
+import { applySensorEnrichmentToPayload, collectDeviceMacOwners } from './sensorEnrichment.ts';
 import { SensorStore } from './sensorStore.ts';
 import { IF_TYPE_IEEE80211 } from './snmpOids.ts';
 import { SFP_PORT_NUM_RE } from './snmpPortFormat.ts';
@@ -2604,7 +2604,8 @@ export class BridgeState {
       ? applySensorEnrichmentToPayload(
           payload,
           this.sensorStore.listHosts(nowTs),
-          this.nodeOverrides
+          this.nodeOverrides,
+          collectDeviceMacOwners(this.devices)
         )
       : payload;
     const finalJson =

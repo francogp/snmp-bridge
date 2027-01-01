@@ -589,6 +589,84 @@ describe('sensorRoutes and sensorEnrichment integration', () => {
     expect(silentLink?.source).toBe('r2');
   });
 
+  it('matches router own MACs and linked MACs without creating fake intruders, while keeping unknown gateway MACs flagged', () => {
+    const payload: TopologyPayload = {
+      generated_at: 1_700_000_000,
+      nodes: [
+        {
+          id: 'router',
+          type: 'router',
+          name: 'MikroTik-Franco',
+          ip: '192.168.88.1',
+          mac: '08:55:31:34:13:46',
+          status: 'up',
+          saved: true,
+          detect_intruders: true
+        },
+        {
+          id: 'host-linked',
+          type: 'host',
+          name: 'Multi-NIC Host',
+          ip: '192.168.88.20',
+          mac: 'AA:BB:CC:00:00:01',
+          linked_macs: ['AA:BB:CC:00:00:02'],
+          status: 'up',
+          saved: true
+        }
+      ],
+      links: [{ source: 'router', target: 'host-linked' }]
+    };
+
+    const extraMacOwners = new Map<string, string>([['4C:5E:0C:D8:70:35', 'router']]);
+    const enriched = applySensorEnrichmentToPayload(
+      payload,
+      [
+        {
+          mac: '4C:5E:0C:D8:70:35',
+          ip: '192.168.88.1',
+          iface: 'enp197s0',
+          subnet: '192.168.88.0/24',
+          sensor_id: 'homelab-lan',
+          last_seen_ts: 1_700_000_010,
+          passive_names: [],
+          dhcp_fingerprint: null
+        },
+        {
+          mac: 'AA:BB:CC:00:00:02',
+          ip: '192.168.88.20',
+          iface: 'enp197s0',
+          subnet: '192.168.88.0/24',
+          sensor_id: 'homelab-lan',
+          last_seen_ts: 1_700_000_020,
+          passive_names: ['MultiNIC.local'],
+          dhcp_fingerprint: null
+        },
+        {
+          mac: 'DE:AD:BE:EF:00:01',
+          ip: '192.168.88.1',
+          iface: 'enp197s0',
+          subnet: '192.168.88.0/24',
+          sensor_id: 'homelab-lan',
+          last_seen_ts: 1_700_000_030,
+          passive_names: [],
+          dhcp_fingerprint: null
+        }
+      ],
+      new Map(),
+      extraMacOwners
+    );
+
+    expect(enriched.nodes.find((n) => n.id === '4c:5e:0c:d8:70:35')).toBeUndefined();
+    expect(enriched.nodes.find((n) => n.id === 'router')?.last_sensor_seen_ts).toBe(1_700_000_010);
+    expect(enriched.nodes.find((n) => n.id === 'aa:bb:cc:00:00:02')).toBeUndefined();
+    expect(enriched.nodes.find((n) => n.id === 'host-linked')?.passive_names).toEqual([
+      'MultiNIC.local'
+    ]);
+    const spoof = enriched.nodes.find((n) => n.id === 'de:ad:be:ef:00:01');
+    expect(spoof?.source).toBe('sensor_arp');
+    expect(spoof?.is_intruder).toBe(true);
+  });
+
   it('migrates v20 security_anomaly_logs CHECK constraint to v21 preserving rows', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-v21-mig-'));
     const dbPath = join(dir, 'test.db');

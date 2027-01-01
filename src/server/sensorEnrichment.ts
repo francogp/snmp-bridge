@@ -36,10 +36,59 @@ function findMatchingRouterId(
   return fallback;
 }
 
+export function collectDeviceMacOwners(
+  devices: ReadonlyMap<
+    string,
+    {
+      readonly macs?: Iterable<string>;
+      readonly topo?: { readonly router_macs?: readonly string[] } | null;
+    }
+  >
+): Map<string, string> {
+  const owners = new Map<string, string>();
+  for (const [id, dev] of devices) {
+    if (dev.macs) {
+      for (const raw of dev.macs) {
+        const mac = normalizeMac(raw);
+        if (mac) owners.set(mac, id);
+      }
+    }
+    for (const raw of dev.topo?.router_macs ?? []) {
+      const mac = normalizeMac(raw);
+      if (mac) owners.set(mac, id);
+    }
+  }
+  return owners;
+}
+
+function findMatchingSensorHost(
+  node: TopologyNode,
+  byMac: ReadonlyMap<string, PassiveNodeEnrichment>,
+  extraMacsByNodeId: ReadonlyMap<string, readonly string[]>,
+  matchedMacs: Set<string>
+): PassiveNodeEnrichment | null {
+  let best: PassiveNodeEnrichment | null = null;
+  const checkMac = (raw: string | null | undefined): void => {
+    const mac = normalizeMac(raw);
+    if (!mac) return;
+    const info = byMac.get(mac);
+    if (!info) return;
+    matchedMacs.add(mac);
+    if (best === null || info.last_seen_ts > best.last_seen_ts) {
+      best = info;
+    }
+  };
+  checkMac(node.mac);
+  for (const linked of node.linked_macs ?? []) checkMac(linked);
+  for (const owned of extraMacsByNodeId.get(node.id) ?? []) checkMac(owned);
+  return best;
+}
+
 export function applySensorEnrichmentToPayload(
   payload: TopologyPayload,
   sensorHosts: readonly PassiveNodeEnrichment[],
-  nodeOverrides: ReadonlyMap<string, DbNodeOverride>
+  nodeOverrides: ReadonlyMap<string, DbNodeOverride>,
+  extraMacOwners?: ReadonlyMap<string, string>
 ): TopologyPayload {
   if (sensorHosts.length === 0) {
     return payload;
@@ -49,14 +98,24 @@ export function applySensorEnrichmentToPayload(
     const key = normalizeMac(host.mac);
     if (key) byMac.set(key, host);
   }
+  const extraMacsByNodeId = new Map<string, string[]>();
+  if (extraMacOwners) {
+    for (const [rawMac, nodeId] of extraMacOwners) {
+      const mac = normalizeMac(rawMac);
+      if (!mac) continue;
+      let list = extraMacsByNodeId.get(nodeId);
+      if (!list) {
+        list = [];
+        extraMacsByNodeId.set(nodeId, list);
+      }
+      list.push(mac);
+    }
+  }
 
   const matchedMacs = new Set<string>();
   const enrichedNodes: TopologyNode[] = payload.nodes.map((node) => {
-    const mac = normalizeMac(node.mac);
-    if (!mac) return node;
-    const info = byMac.get(mac);
+    const info = findMatchingSensorHost(node, byMac, extraMacsByNodeId, matchedMacs);
     if (!info) return node;
-    matchedMacs.add(mac);
     return {
       ...node,
       passive_names: info.passive_names,

@@ -37,7 +37,8 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [nodeDisplayName.ts](nodeDisplayName.ts) — Canonical node display name source resolution, preference guards, and global priority order validation.
 - [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
 - [routerFallbackLabels.ts](routerFallbackLabels.ts) — Single source of truth for synthetic router fallback link labels shared between server and UI.
-- [securityAnomalies.ts](securityAnomalies.ts) — Shared security anomaly DTOs (`sysname_drift`, `managed_identity_mismatch`, `mac_spoof_simultaneous`, `mac_spoof_flapping`), severity/kind guards, and quota constants (`SECURITY_LOG_MAX_ROWS = 1000`).
+- [securityAnomalies.ts](securityAnomalies.ts) — Shared security anomaly DTOs (`sysname_drift`, `managed_identity_mismatch`, `mac_spoof_simultaneous`, `mac_spoof_flapping`, `rogue_dhcp`, `sensor_arp_spoof`), severity/kind guards, and quota constants (`SECURITY_LOG_MAX_ROWS = 1000`).
+- [sensor.ts](sensor.ts) — Shared domain types, bounds constants, and strict runtime validator (`validateSensorBatch`) for the passive multi-network sensor sidecar.
 - [serialSanitizer.ts](serialSanitizer.ts) — OEM serial number and SMBIOS UUID sanitizer rejecting dummy vendor placeholders.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
 - [telegram.ts](telegram.ts) — Shared Telegram DTOs, validation bounds, `normalizeTelegramChatId()`, role-clamped cooldown helper, and `isTelegramMePayload()` guard (`can_edit_chat_id`, `protect_content`).

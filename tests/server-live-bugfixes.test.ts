@@ -229,8 +229,8 @@ describe('live bugfixes regression suite', () => {
     const db = new MetricsDB(dbPath, 7);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(20);
-      expect(db.getMeta('schema_version')).toBe('20');
+      expect(SCHEMA_VERSION).toBe(21);
+      expect(db.getMeta('schema_version')).toBe('21');
       expect(db.getNodeOverrides().get('host:AA:BB')?.display_name).toBe('Saved PC');
       expect(db.getNodeOverrides().get('host:AA:BB')?.alert_mode).toBe('critical');
       expect(db.getOfflineNodes().get('host:AA:BB')?.last_band).toBeNull();

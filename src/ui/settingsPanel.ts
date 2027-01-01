@@ -6,6 +6,7 @@ import { DEVICE_KIND_LABELS_ES, DEVICE_KINDS, type DeviceKind } from '../shared/
 import type { ErrorLogListPayload } from '../shared/errorLog.ts';
 import type { LocationRecord } from '../shared/locations.ts';
 import { DEFAULT_NODE_NAME_ORDER, type NodeNameSource } from '../shared/nodeDisplayName.ts';
+import type { SensorHeartbeatInfo } from '../shared/sensor.ts';
 import type {
   BulkTelegramBody,
   TelegramMePayload,
@@ -693,8 +694,87 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     createSkeletonFormRow(2),
     createSkeletonFormRow(2)
   );
+  const secSensors = hEl('section', 'sb-settings-card');
+  const sensorsHeader = hEl('div', 'sb-settings-backup-row');
+  const sensorsTitleWrap = hEl('div', 'sb-settings-kind-title-wrap');
+  sensorsTitleWrap.append(
+    hEl('h3', 'sb-settings-card-title', 'Sensores pasivos'),
+    hEl(
+      'p',
+      'sb-settings-card-desc',
+      'Estado en tiempo real de los sidecars Layer 2 que reportan ARP, DHCP y descubrimiento a este servidor.'
+    )
+  );
+  const sensorsRefreshBtn = hEl('button', 'sb-btn sb-btn-sm', 'Actualizar');
+  sensorsRefreshBtn.type = 'button';
+  sensorsHeader.append(sensorsTitleWrap, sensorsRefreshBtn);
+
+  const sensorsEmptyEl = hEl('p', 'sb-settings-card-desc', 'Sin sensores pasivos reportando.');
+  const sensorsListWrap = hEl('div', 'sb-settings-runtime-list');
+  sensorsListWrap.hidden = true;
+  secSensors.append(sensorsHeader, sensorsEmptyEl, sensorsListWrap);
+
+  const loadPassiveSensors = (): void => {
+    const fetchFn = options.locationsFetchFn ?? fetch;
+    const baseUrl = (options.locationsBaseUrl ?? '').replace(/\/+$/, '');
+    void fetchFn(`${baseUrl}/topology/sensors`, { credentials: 'same-origin' })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as { readonly sensors?: readonly SensorHeartbeatInfo[] };
+        const sensors = Array.isArray(data.sensors) ? data.sensors : [];
+        if (sensors.length === 0) {
+          sensorsEmptyEl.hidden = false;
+          sensorsListWrap.hidden = true;
+          sensorsListWrap.replaceChildren();
+          return;
+        }
+        sensorsEmptyEl.hidden = true;
+        sensorsListWrap.hidden = false;
+        sensorsListWrap.replaceChildren(
+          ...sensors.map((s) => {
+            const row = hEl('div', 'sb-settings-runtime-row');
+            const meta = hEl('div', 'sb-settings-kind-title-wrap');
+            const titleLine = hEl('div', 'sb-settings-row-label');
+            const nameEl = hEl('strong', undefined, s.sensor_id);
+            const badge = hEl(
+              'span',
+              s.stale ? 'sb-badge sb-badge-override' : 'sb-badge sb-badge-db',
+              s.stale ? 'Inactivo' : 'Activo'
+            );
+            titleLine.append(nameEl, ' ', badge);
+            const ifaces = s.ifaces
+              .map((ifaceInfo: SensorHeartbeatInfo['ifaces'][number]) =>
+                ifaceInfo.subnet ? `${ifaceInfo.iface} (${ifaceInfo.subnet})` : ifaceInfo.iface
+              )
+              .join(', ');
+            const desc = hEl('span', 'sb-settings-card-desc', ifaces || 'Sin interfaces');
+            meta.append(titleLine, desc);
+            const countBadge = hEl(
+              'span',
+              'sb-badge sb-badge-default',
+              `${String(s.events_accepted_total)} eventos`
+            );
+            row.append(meta, countBadge);
+            return row;
+          })
+        );
+      })
+      .catch((err: unknown) => {
+        console.warn('[settings] failed to fetch passive sensors:', err);
+      });
+  };
+  sensorsRefreshBtn.addEventListener('click', loadPassiveSensors);
+
   const generalBody = hEl('div', 'sb-settings-general-body');
-  generalBody.append(secGlobal, secKind, secNameOrder, secRuntime, actionsBar, secBackup);
+  generalBody.append(
+    secGlobal,
+    secKind,
+    secNameOrder,
+    secRuntime,
+    actionsBar,
+    secBackup,
+    secSensors
+  );
   generalWrap.append(
     generalLoadingRegion.announcer,
     generalLoadingRegion.syncSlot,
@@ -856,6 +936,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       tabBtn: generalTabBtn,
       panelEl: generalWrap,
       isVisible: () => !isAuthenticated || isAdminRole,
+      onOpen: () => {
+        loadPassiveSensors();
+      },
       setLoading: applyGeneralLoading,
       reset: () => applyGeneralLoading('idle'),
       destroy: () => generalLoadingRegion.destroy()
@@ -1627,6 +1710,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   backupBtn.disabled = !options.onDownloadBackup;
   backupBtn.addEventListener('click', onBackupClick);
   cleanups.push(() => backupBtn.removeEventListener('click', onBackupClick));
+  cleanups.push(() => sensorsRefreshBtn.removeEventListener('click', loadPassiveSensors));
 
   return {
     element: root,
@@ -1634,6 +1718,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       if ((dirty || validationError.length > 0) && !force && serverPayload !== null) return;
       applyGeneralLoading('idle');
       loadFromPayload(payload);
+      loadPassiveSensors();
     },
     setLoading: (state) => {
       applyGeneralLoading(state);

@@ -1,6 +1,7 @@
 /**
  * Core polling orchestrator, multi-device tree inference, and topology builder.
  */
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
@@ -27,6 +28,7 @@ import {
   type NodeNameSource
 } from '../shared/nodeDisplayName.ts';
 import type { SecurityAnomalyEvent } from '../shared/securityAnomalies.ts';
+import type { SensorBatchPayload, SensorHeartbeatInfo } from '../shared/sensor.ts';
 import {
   DEFAULT_THRESHOLDS,
   type RuntimeSettingsOverrides,
@@ -85,11 +87,15 @@ import {
   detectManagedIdentityMismatch,
   detectSysnameDrift
 } from './securityAnomalyDetector.ts';
+import { applySensorEnrichmentToPayload } from './sensorEnrichment.ts';
+import { SensorStore } from './sensorStore.ts';
 import { IF_TYPE_IEEE80211 } from './snmpOids.ts';
 import { SFP_PORT_NUM_RE } from './snmpPortFormat.ts';
 import type { TelegramClient } from './telegramClient.ts';
 import { deleteTelegramNodeData, pruneTelegramDeliveryState } from './telegramDb.ts';
 import type { TelegramEvaluator } from './telegramEvaluator.ts';
+
+const SENSOR_REBUILD_DEBOUNCE_MS = 3000;
 
 export type RebuildReason = 'poll' | 'mutation' | 'discovery_progress' | 'wol_probe';
 
@@ -353,6 +359,8 @@ export class BridgeState {
   private firstPollAllDone = false;
   private firstPrinterPollSettled: boolean;
   private telegramStopInFlight: Promise<void> | null = null;
+  private sensorRebuildTimer: NodeJS.Timeout | null = null;
+  public readonly sensorStore: SensorStore;
   public readonly telegramClient: TelegramClient;
   public readonly telegramEvaluator: TelegramEvaluator;
 
@@ -372,6 +380,11 @@ export class BridgeState {
     const tg = initPollerTelegram(settings, db, () => this.s);
     this.telegramClient = tg.client;
     this.telegramEvaluator = tg.evaluator;
+    this.sensorStore = new SensorStore({
+      maxHosts: settings.sensor.maxHosts,
+      hostTtlSec: settings.sensor.hostTtlSec,
+      allowedDhcpServers: settings.sensor.allowedDhcpServers
+    });
     this.oui = new OuiResolver(
       db,
       settings.ouiSourceUrl,
@@ -516,10 +529,7 @@ export class BridgeState {
       clearTimeout(this.cleanupTimer);
       this.cleanupTimer = null;
     }
-    if (this.snapshotTimer !== null) {
-      clearTimeout(this.snapshotTimer);
-      this.snapshotTimer = null;
-    }
+    this.clearPendingSnapshotTimers();
     if (this.wolProbeTimer !== null) {
       clearTimeout(this.wolProbeTimer);
       this.wolProbeTimer = null;
@@ -2590,13 +2600,67 @@ export class BridgeState {
       this.syncActivityIntervals(payload.nodes, health, nowTs);
       this.evaluatePollAlerts(payload, securityAnomalies, health, nowTs);
     }
-    this.topologyPayload = payload;
-    this.topologyEtag = etag;
-    this.topologyJson = json;
+    const finalPayload = this.s.sensor.enabled
+      ? applySensorEnrichmentToPayload(
+          payload,
+          this.sensorStore.listHosts(nowTs),
+          this.nodeOverrides
+        )
+      : payload;
+    const finalJson =
+      finalPayload === payload ? json : Buffer.from(JSON.stringify(finalPayload), 'utf8');
+    const finalEtag =
+      finalPayload === payload
+        ? etag
+        : `"${createHash('sha256').update(finalJson).digest('hex').slice(0, 16)}"`;
+    this.topologyPayload = finalPayload;
+    this.topologyEtag = finalEtag;
+    this.topologyJson = finalJson;
     this.topologyGzip = null;
     this.topologyGzipEtag = '';
-    this.scheduleTopologyGzip(json, etag);
+    this.scheduleTopologyGzip(finalJson, finalEtag);
     this.scheduleSnapshotSave();
+  }
+
+  public ingestSensorBatch(batch: SensorBatchPayload): {
+    readonly accepted: number;
+    readonly anomalies_triggered: number;
+  } {
+    const nowSec = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    const res = this.sensorStore.ingestBatch(batch, nowSec);
+    for (const ev of res.anomalies) {
+      this.recordSecurityAnomaly(ev);
+    }
+    if (!this.stopped && this.sensorRebuildTimer === null) {
+      this.sensorRebuildTimer = setTimeout(() => {
+        this.sensorRebuildTimer = null;
+        if (!this.stopped) {
+          this.rebuildTopology(
+            Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND),
+            undefined,
+            'mutation'
+          );
+        }
+      }, SENSOR_REBUILD_DEBOUNCE_MS);
+      this.sensorRebuildTimer.unref();
+    }
+    return { accepted: res.accepted, anomalies_triggered: res.anomalies.length };
+  }
+
+  public listSensorHeartbeats(): readonly SensorHeartbeatInfo[] {
+    const nowSec = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    return this.sensorStore.listHeartbeats(nowSec);
+  }
+
+  private clearPendingSnapshotTimers(): void {
+    if (this.snapshotTimer !== null) {
+      clearTimeout(this.snapshotTimer);
+      this.snapshotTimer = null;
+    }
+    if (this.sensorRebuildTimer !== null) {
+      clearTimeout(this.sensorRebuildTimer);
+      this.sensorRebuildTimer = null;
+    }
   }
 
   private closeAndEvictActivityInterval(nodeId: string, nowTs: number): void {
@@ -2735,10 +2799,7 @@ export class BridgeState {
   }
 
   public flushSnapshot(): void {
-    if (this.snapshotTimer !== null) {
-      clearTimeout(this.snapshotTimer);
-      this.snapshotTimer = null;
-    }
+    this.clearPendingSnapshotTimers();
     if (!this.snapshotDirty) return;
     const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
     try {

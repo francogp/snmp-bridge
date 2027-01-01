@@ -91,6 +91,7 @@ const SOURCE_EXACT_LABELS: ReadonlyMap<string, string> = new Map([
   ['offline_retained', 'Retenido (desconectado)'],
   ['critical_retained', 'Retenido (crítico desconectado)'],
   ['arp_fallback', 'Solo caché ARP'],
+  ['sensor_arp', 'Sensor pasivo (L2 / ARP)'],
   ['arp', 'Caché ARP'],
   ['fdb', 'Tabla de puertos (switch)'],
   ['fdb+arp', 'Tabla de puertos + ARP'],

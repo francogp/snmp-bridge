@@ -86,7 +86,8 @@ const SCHEMA_V16 = 16;
 const SCHEMA_V17 = 17;
 const SCHEMA_V18 = 18;
 const SCHEMA_V19 = 19;
-export const SCHEMA_VERSION = 20;
+const SCHEMA_V20 = 20;
+export const SCHEMA_VERSION = 21;
 
 export type LocationMutationErrorCode = 'conflict' | 'not_found' | 'invalid';
 
@@ -706,7 +707,8 @@ export class MetricsDB {
         storedVersion === SCHEMA_V16 ||
         storedVersion === SCHEMA_V17 ||
         storedVersion === SCHEMA_V18 ||
-        storedVersion === SCHEMA_V19)
+        storedVersion === SCHEMA_V19 ||
+        storedVersion === SCHEMA_V20)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -732,7 +734,26 @@ export class MetricsDB {
   private runAdditiveMigration(
     db: Database,
     tables: ReadonlyArray<{ name?: string }>,
-    storedVersion: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19,
+    storedVersion:
+      | 2
+      | 3
+      | 4
+      | 5
+      | 6
+      | 7
+      | 8
+      | 9
+      | 10
+      | 11
+      | 12
+      | 13
+      | 14
+      | 15
+      | 16
+      | 17
+      | 18
+      | 19
+      | 20,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -792,8 +813,11 @@ export class MetricsDB {
       if (storedVersion < SCHEMA_V19) {
         this.migrateV18ToV19(db);
       }
-      if (storedVersion < SCHEMA_VERSION) {
+      if (storedVersion < SCHEMA_V20) {
         this.migrateV19ToV20(db);
+      }
+      if (storedVersion < SCHEMA_VERSION) {
+        this.migrateV20ToV21(db);
       }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
@@ -806,6 +830,27 @@ export class MetricsDB {
       this.conn = null;
       throw err;
     }
+  }
+
+  private migrateV20ToV21(db: Database): void {
+    db.exec(`
+      CREATE TABLE security_anomaly_logs_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('sysname_drift', 'managed_identity_mismatch', 'mac_spoof_simultaneous', 'mac_spoof_flapping', 'rogue_dhcp', 'sensor_arp_spoof')),
+        severity TEXT NOT NULL CHECK (severity IN ('warn', 'crit')),
+        node_id TEXT NOT NULL,
+        node_name TEXT NOT NULL,
+        ip TEXT,
+        mac TEXT,
+        detail TEXT NOT NULL
+      );
+      INSERT INTO security_anomaly_logs_new (id, ts, kind, severity, node_id, node_name, ip, mac, detail)
+      SELECT id, ts, kind, severity, node_id, node_name, ip, mac, detail FROM security_anomaly_logs;
+      DROP TABLE security_anomaly_logs;
+      ALTER TABLE security_anomaly_logs_new RENAME TO security_anomaly_logs;
+      CREATE INDEX IF NOT EXISTS idx_security_anomaly_logs_kind_id ON security_anomaly_logs(kind, id DESC);
+    `);
   }
 
   private migrateWifiRssiEntry(rawWarn: unknown, label: string): { warn: number; crit: number } {

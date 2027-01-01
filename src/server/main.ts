@@ -34,6 +34,7 @@ import {
 } from './historyExecutor.ts';
 import { BridgeState, NodeMutationError, WolMutationError } from './poller.ts';
 import { handleSecurityAnomalyLogRoute } from './securityAnomalyLogRoutes.ts';
+import { handleSensorEventsPost, handleTopologySensorsGet } from './sensorRoutes.ts';
 import { SnmpClient } from './snmpClient.ts';
 import { handleTelegramRoute } from './telegramRoutes.ts';
 import { handleTelegramSendLogRoute } from './telegramSendLogRoutes.ts';
@@ -867,8 +868,7 @@ async function handleTopologyRequest(
     );
     return;
   }
-  if (pathname === '/topology/locations' && method === 'GET') {
-    sendJson(res, HTTP_OK, { locations: state.listLocations() });
+  if (dispatchTopologyReadRoute(res, pathname, method, state)) {
     return;
   }
   if (pathname === '/topology/settings' && (method === 'GET' || method === 'PUT')) {
@@ -883,6 +883,23 @@ async function handleTopologyRequest(
     return;
   }
   sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
+}
+
+function dispatchTopologyReadRoute(
+  res: ServerResponse,
+  pathname: string,
+  method: string,
+  state: BridgeState
+): boolean {
+  if (pathname === '/topology/locations' && method === 'GET') {
+    sendJson(res, HTTP_OK, { locations: state.listLocations() });
+    return true;
+  }
+  if (pathname === '/topology/sensors' && method === 'GET') {
+    handleTopologySensorsGet(res, state, sendJson);
+    return true;
+  }
+  return false;
 }
 
 async function readValidatedNodeBody(
@@ -1444,6 +1461,10 @@ async function dispatchRequest(
   }
   if (pathname === '/health' && method === 'GET') {
     sendJson(res, HTTP_OK, state.getHealth());
+    return;
+  }
+  if (pathname === '/api/sensor/events' && method === 'POST') {
+    await handleSensorEventsPost(req, res, settings, state, readRawJsonBody, sendJson);
     return;
   }
   if (pathname.startsWith('/api/')) {

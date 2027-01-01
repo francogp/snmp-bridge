@@ -443,6 +443,13 @@ export interface PrinterHistoryPoint {
   readonly alert_count: number;
 }
 
+export const SENSOR_ARP_SOURCE = 'sensor_arp' as const;
+
+export interface PassiveDhcpFingerprint {
+  readonly option55: readonly number[];
+  readonly option60: string | null;
+}
+
 export interface LabelDriftInfo {
   readonly parent_tag: string | null;
   readonly host_name: string;
@@ -478,6 +485,9 @@ export interface BaseTopologyNode {
   readonly name_source?: NodeNamePreference;
   readonly parent_tag?: string | null;
   readonly label_drift?: LabelDriftInfo | null;
+  readonly passive_names?: readonly string[];
+  readonly dhcp_fingerprint?: PassiveDhcpFingerprint | null;
+  readonly last_sensor_seen_ts?: number | null;
   readonly ignore_label_drift?: boolean;
   readonly location_id?: number | null;
   readonly location_name?: string | null;

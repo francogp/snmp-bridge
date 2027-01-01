@@ -35,6 +35,9 @@ Repository maintainers ensuring behavioral parity and coverage threshold complia
 - [server-errors-http.test.ts](server-errors-http.test.ts) — HTTP integration tests for `/topology/errors` and `/topology/admin/errors` explicit `resolvedUser` auth guard, body cap, and rate limiting.
 - [security-anomaly-detector.test.ts](security-anomaly-detector.test.ts) — Pure unit tests for `sysname_drift`, `managed_identity_mismatch`, `mac_spoof_simultaneous`, and `mac_spoof_flapping` detection.
 - [security-anomaly-http.test.ts](security-anomaly-http.test.ts) — HTTP integration tests for `/topology/admin/security-anomalies` RBAC, CSRF, filtering, and `BridgeState` forensic baseline preservation.
+- [sensor-interfaces.test.ts](sensor-interfaces.test.ts) — Unit tests for `tcpdump -D` parsing, `any` rejection, kernel BPF builder, stderr filter, and daemon config validation.
+- [sensor-pcap-and-decoders.test.ts](sensor-pcap-and-decoders.test.ts) — Unit and `fast-check` fuzz tests for classic pcap LE/BE reading, 802.1Q ARP/GARP, DHCP Opt 55/60/12 & rogue offers, and `stripRoutedGatewayMac`.
+- [sensor-routes-and-store.test.ts](sensor-routes-and-store.test.ts) — Unit tests for shared sensor validation, `sensorConfig`, `SensorStore` LRU/TTL, `ALLOWED_DHCP_SERVERS`, and `sensor_arp_spoof` detection.
 - [ui-users.test.ts](ui-users.test.ts) — JSDOM tests for `Opciones → Usuarios`, WCAG 2.2 `tablist`/`tabpanel` keyboard nav, inline password reset, and 2-step delete.
 - [ui-toast.test.ts](ui-toast.test.ts) — JSDOM tests for the global toast host (`popover="manual"`, persistent `aria-live`, FIFO cap, dedupe, and pause-on-hover/focus).
 - [ui-errors-tab.test.ts](ui-errors-tab.test.ts) — JSDOM tests for `Opciones → Errores` filtering, row selection, Markdown/JSON copy fallback, and inline clear confirmation.

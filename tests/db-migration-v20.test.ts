@@ -44,10 +44,10 @@ describe('DB migration v19 -> v20 (node_overrides.name_source)', () => {
       `);
       legacy.close();
 
-      expect(SCHEMA_VERSION).toBe(20);
+      expect(SCHEMA_VERSION).toBe(21);
       const db = new MetricsDB(tmp.path, 7);
       db.open();
-      expect(db.getMeta('schema_version')).toBe('20');
+      expect(db.getMeta('schema_version')).toBe('21');
       const existing = db.getNodeOverrides().get('dev:aa:bb:cc:dd:ee:01');
       expect(existing?.display_name).toBe('Aire Estudio');
       expect(existing?.name_source).toBe('auto');

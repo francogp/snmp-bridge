@@ -60,8 +60,8 @@ describe('DB migration v18 -> v19 (locations.sort_order)', () => {
     const upgraded = new MetricsDB(dbPath, 30);
     upgraded.open();
     try {
-      expect(SCHEMA_VERSION).toBe(20);
-      expect(upgraded.getMeta('schema_version')).toBe('20');
+      expect(SCHEMA_VERSION).toBe(21);
+      expect(upgraded.getMeta('schema_version')).toBe('21');
       const locs = upgraded.listLocations();
       expect(locs.map((l) => [l.id, l.name, l.sort_order])).toEqual([
         [1, 'Octavo Piso', 0],

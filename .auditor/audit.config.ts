@@ -314,7 +314,7 @@ export default defineAuditConfig({
   packageHygiene: {
     enabled: true,
     ignoreDependencies: [],
-    ignoreBinaries: []
+    ignoreBinaries: ['tcpdump']
   },
   packageDistribution: {
     enabled: false,

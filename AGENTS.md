@@ -49,6 +49,7 @@ Architecture governance and directives for AI agents in this repository.
 
 - [e2e/AGENTS.md](e2e/AGENTS.md) — Playwright E2E tests verifying the standalone TS/Vite topology UI (`dist/ui/index.html`).
 - [scripts/auditors/AGENTS.md](scripts/auditors/AGENTS.md) — Custom host auditor extension plugins.
+- [src/sensor/AGENTS.md](src/sensor/AGENTS.md) — Decoupled passive multi-network Layer 2 sensor sidecar (`snmp-bridge-sensor`).
 - [src/server/AGENTS.md](src/server/AGENTS.md) — Node.js 26 backend server, collectors, SQLite storage, and HTTP API.
 - [src/shared/AGENTS.md](src/shared/AGENTS.md) — Shared domain types and formatting utilities.
 - [src/ui/AGENTS.md](src/ui/AGENTS.md) — Topology SVG renderer, layout engine, gauges, and UI controllers.

@@ -317,4 +317,18 @@ export function pushIdentityFields(node: TopologyNode, push: FieldPusher): void 
   }
   if (node.model) push('Modelo', node.model);
   if (node.firmware_version) push('Firmware', node.firmware_version);
+  if (node.passive_names?.length) {
+    push('Nombres pasivos', node.passive_names.join(' · '));
+  }
+  if (node.dhcp_fingerprint) {
+    const fpParts: string[] = [];
+    if (node.dhcp_fingerprint.option60) fpParts.push(node.dhcp_fingerprint.option60);
+    if (node.dhcp_fingerprint.option55.length > 0) {
+      fpParts.push(`Opt55: ${node.dhcp_fingerprint.option55.join(',')}`);
+    }
+    if (fpParts.length > 0) push('Huella DHCP', fpParts.join(' · '));
+  }
+  if (node.last_sensor_seen_ts) {
+    push('Último evento sensor', formatTimestampEs(node.last_sensor_seen_ts));
+  }
 }

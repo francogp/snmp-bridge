@@ -51,6 +51,40 @@ services:
       retries: 3
       start_period: 20s
 
+  snmp-bridge-sensor:
+    profiles: ['sensor']
+    image: snmp-bridge-sensor:dev
+    build:
+      context: .
+      dockerfile: Dockerfile.sensor
+    container_name: snmp-bridge-sensor
+    restart: 'no'
+    user: '${PUID:-1000}:${PGID:-1000}'
+    read_only: true
+    tmpfs:
+      - /tmp:size=${TMPFS_SIZE:-16m},mode=1777
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+    # Do NOT set no-new-privileges:true here: it blocks setcap cap_net_raw+ep on tcpdump for non-root UID
+    environment:
+      SENSOR_ID: ${SENSOR_ID:-homelab-dev}
+      SENSOR_TOKEN: ${SENSOR_TOKEN:-}
+      SENSOR_CENTRAL_URL: http://snmp-bridge:${BRIDGE_PORT:-8010}
+      SENSOR_INTERFACES: ${SENSOR_INTERFACES:-eth0}
+      SENSOR_PROMISC: ${SENSOR_PROMISC:-false}
+    depends_on:
+      snmp-bridge:
+        condition: service_healthy
+    mem_limit: 64m
+    cpus: 0.25
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-10m}
+        max-file: '${LOG_MAX_FILE:-3}'
+
 volumes:
   snmp-bridge-data:
     name: ${DATA_VOLUME_NAME:-snmp-bridge-data}

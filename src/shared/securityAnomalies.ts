@@ -10,7 +10,9 @@ export const SECURITY_ANOMALY_KINDS = [
   'sysname_drift',
   'managed_identity_mismatch',
   'mac_spoof_simultaneous',
-  'mac_spoof_flapping'
+  'mac_spoof_flapping',
+  'rogue_dhcp',
+  'sensor_arp_spoof'
 ] as const;
 
 export type SecurityAnomalyKind = (typeof SECURITY_ANOMALY_KINDS)[number];

@@ -1,6 +1,6 @@
 {
   "name": "snmp-bridge",
-  "version": "2.7.1-build.20261231-153156",
+  "version": "2.8.0-build.20270101-053122",
   "description": "TypeScript SNMP/EasyMesh/ISAPI network monitoring bridge and embeddable topology widget",
   "license": "MIT",
   "type": "module",
@@ -16,11 +16,13 @@
     "./plugin.css": "./dist/plugin/index.css"
   },
   "scripts": {
-    "build": "npm run auditor:full && npm run build:ui && npm run build:plugin && npm run build:server && npm run auditor:post-build",
+    "build": "npm run auditor:full && npm run build:ui && npm run build:plugin && npm run build:server && npm run build:sensor && npm run auditor:post-build",
     "build:ui": "vp build --config vite.ui.config.ts",
     "build:plugin": "vp build --config vite.plugin.config.ts && sass src/ui/styles/topology.scss dist/plugin/index.css --style=compressed --no-source-map && tsc -p tsconfig.plugin.json --emitDeclarationOnly",
     "build:server": "tsc -p tsconfig.server.json",
+    "build:sensor": "tsc -p tsconfig.sensor.json",
     "start": "node dist/server/main.js",
+    "dev": "npm run dev:docker",
     "dev:docker": "node scripts/dev.ts",
     "dev:ui": "vp build --config vite.ui.config.ts --watch",
     "test": "vp test run && npm run test:e2e",
@@ -157,6 +159,7 @@
     "auditor:family:persistence": "auditor family=persistence"
   },
   "dependencies": {
+    "dns-packet": "^5.6.1",
     "fast-xml-parser": "^5.12.1",
     "undici": "^8.14.1"
   },

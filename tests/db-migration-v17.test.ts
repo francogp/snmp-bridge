@@ -48,8 +48,8 @@ describe('SQLite schema v16 -> v17 migration (ignore_label_drift)', () => {
     const db = new MetricsDB(dbPath, 7);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(20);
-      expect(db.getMeta('schema_version')).toBe('20');
+      expect(SCHEMA_VERSION).toBe(21);
+      expect(db.getMeta('schema_version')).toBe('21');
 
       const existing = db.getNodeOverrides().get('dev:AA:BB:CC:DD:EE:01');
       expect(existing?.display_name).toBe('LegacyNode');

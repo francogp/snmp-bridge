@@ -36,6 +36,7 @@ import {
   type PrinterSnmpTarget
 } from './printerConfig.ts';
 import { parseRouterRestTargets, type RouterRestTarget } from './routerRestConfig.ts';
+import { parseSensorConfig, type SensorConfig } from './sensorConfig.ts';
 
 export type { PrinterSnmpTarget } from './printerConfig.ts';
 
@@ -223,6 +224,7 @@ export interface Settings {
   readonly telegramTimeoutSeconds: number;
   readonly telegramHoldDownSeconds: number;
   readonly telegramCooldownSeconds: number;
+  readonly sensor: SensorConfig;
 }
 
 const TELEGRAM_BOT_TOKEN_RE = /^[0-9]{6,15}:[A-Za-z0-9_-]{20,80}$/;
@@ -910,6 +912,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     wolBroadcastAddr,
     wolCooldownSeconds: wolCooldownRaw,
     ...authSettings,
-    ...telegramSettings
+    ...telegramSettings,
+    sensor: parseSensorConfig(env)
   };
 }

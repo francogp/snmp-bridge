@@ -104,6 +104,10 @@ Backend engineers maintaining polling, storage, security, and device protocol ad
 - [securityAnomalyDetector.ts](securityAnomalyDetector.ts) — Pure zero-overhead detectors for SNMP `sysName` drift, managed identity spoofing, and access-port MAC cloning/flapping.
 - [securityAnomalyLogDb.ts](securityAnomalyLogDb.ts) — SQLite persistence for `security_anomaly_logs` (schema v14) with configurable max row cap and atomic scalar-cutoff pruning.
 - [securityAnomalyLogRoutes.ts](securityAnomalyLogRoutes.ts) — Admin-only HTTP handlers for `/topology/admin/security-anomalies` (`GET`/`DELETE` with CSRF).
+- [sensorConfig.ts](sensorConfig.ts) — Environment parser for `SENSOR_TOKENS` (SHA-256 hashed), `ALLOWED_DHCP_SERVERS`, and cache bounds.
+- [sensorEnrichment.ts](sensorEnrichment.ts) — Ephemeral passive metadata merger and `sensor_arp` host synthesizer reusing `resolveNearestRouterIntruders`.
+- [sensorRoutes.ts](sensorRoutes.ts) — HTTP handlers for `POST /api/sensor/events` (token + CIDR + rate limit) and `GET /topology/sensors`.
+- [sensorStore.ts](sensorStore.ts) — Bounded LRU/TTL in-memory store evaluating `rogue_dhcp` allowlists and real-time ARP/GARP spoof bursts.
 - [telegramClient.ts](telegramClient.ts) — Outgoing Telegram Bot API client with secret redaction, 15s batching, queue caps, rate limits, circuit breakers, and bounded shutdown.
 - [telegramDb.ts](telegramDb.ts) — SQLite persistence helpers for per-user Telegram settings, per-alert mode subscriptions, and delivery state (`SCHEMA_VERSION = 12`).
 - [telegramEvaluator.ts](telegramEvaluator.ts) — Stateful Telegram alert evaluator with RAM cache, silent startup baseline, hold-down, hysteresis, anti-cascade suppression, and topology-move tracking.

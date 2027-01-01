@@ -28,6 +28,8 @@ update-*.ps1
 *.md
 LICENSE
 Dockerfile
+Dockerfile.sensor
+docs
 compose*.yaml
 .env
 .env.*

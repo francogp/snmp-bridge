@@ -148,11 +148,14 @@ interface TooltipCache {
   thresholdsRef: ThresholdsConfig | undefined;
   ttW: number;
   ttH: number;
+  lastClientX: number;
+  lastClientY: number;
   hostContainer: HTMLElement;
   hostRect: DOMRect | null;
   rafId: number | null;
   resizeObserver: ResizeObserver | null;
   onInvalidate: () => void;
+  reposition: (() => void) | null;
 }
 
 const tooltipCaches = new WeakMap<HTMLElement, TooltipCache>();
@@ -194,8 +197,14 @@ export function destroyTooltipCache(tooltip: HTMLElement): void {
   tooltipCaches.delete(tooltip);
 }
 
-const TOOLTIP_HEADER_KEYS = new Set(['Nombre', 'IP', 'Fabricante', 'Tiempo activo', 'Alertas']);
-const TOOLTIP_CHIP_KEYS = new Set([
+const TOOLTIP_HEADER_KEYS = new Set<string>([
+  'Nombre',
+  'IP',
+  'Fabricante',
+  'Tiempo activo',
+  'Alertas'
+]);
+const TOOLTIP_CHIP_KEYS = new Set<string>([
   'Estado',
   'CPU',
   'RAM',
@@ -210,6 +219,38 @@ const TOOLTIP_CHIP_KEYS = new Set([
   'Tráfico',
   'Ventilador'
 ]);
+const TOOLTIP_ROW_KEYS = new Set<string>([
+  'MAC',
+  'Enlace',
+  'Puerto anclado',
+  'Ubicación',
+  'Modelo',
+  'Virtualización',
+  'Hipervisor / Host',
+  'Conflicto de IP',
+  'Zona',
+  'Última vez visto',
+  'MACs detectadas',
+  'Fabricantes IEEE',
+  'Puertos uplink',
+  'Rol'
+]);
+const MAX_TOOLTIP_ROWS = 5;
+
+function isTooltipChipField(fieldKey: string): boolean {
+  return TOOLTIP_CHIP_KEYS.has(fieldKey) || fieldKey.startsWith('Disco (');
+}
+
+function isTooltipRowField(field: { readonly k: string; readonly critical: boolean }): boolean {
+  if (TOOLTIP_ROW_KEYS.has(field.k)) return true;
+  if (!field.critical) return false;
+  return (
+    field.k === 'Descripción del equipo' ||
+    field.k === 'Estado HDD' ||
+    field.k.startsWith('HDD ') ||
+    field.k.startsWith('SMART HDD ')
+  );
+}
 
 const TOOLTIP_ACTIVITY_TTL_MS = 60_000;
 const TOOLTIP_ACTIVITY_CACHE_MAX_ENTRIES = 200;
@@ -400,6 +441,10 @@ function appendTooltipActivitySection(
     const active = tooltipCaches.get(tooltip);
     if (active?.node.id === requestedNodeId && section.isConnected) {
       renderTooltipActivityBody(bodyEl, pctEl, payload);
+      active.ttW = tooltip.offsetWidth;
+      active.ttH = tooltip.offsetHeight;
+      active.hostRect = null;
+      active.reposition?.();
     }
   });
 }
@@ -447,14 +492,18 @@ function renderTooltipContent(
   const remaining = allFields.filter(
     (f) => !TOOLTIP_HEADER_KEYS.has(f.k) && !(hasDriftAlert && f.k === 'Etiqueta puerto')
   );
-  const chipFields = remaining.filter((f) => TOOLTIP_CHIP_KEYS.has(f.k));
-  const rowFields = remaining.filter((f) => !TOOLTIP_CHIP_KEYS.has(f.k));
+  const chipFields = remaining.filter((f) => isTooltipChipField(f.k));
+  const candidateRows = remaining.filter((f) => !isTooltipChipField(f.k));
+  const allowedRows = candidateRows.filter(isTooltipRowField);
+  const rowFields = allowedRows.slice(0, MAX_TOOLTIP_ROWS);
+  const omittedCount = candidateRows.length - rowFields.length;
 
   if (chipFields.length) {
     const chips = hEl('div', 'sb-tt-chips');
     for (const f of chipFields) {
       const chip = hEl('span', 'sb-tt-chip');
-      chip.appendChild(hEl('span', 'sb-tt-chip-k', f.k));
+      const chipLabel = f.k.startsWith('Disco (') ? 'Disco' : f.k;
+      chip.appendChild(hEl('span', 'sb-tt-chip-k', chipLabel));
       chip.appendChild(hEl('strong', 'sb-tt-chip-v', f.v));
       chips.appendChild(chip);
     }
@@ -474,6 +523,9 @@ function renderTooltipContent(
 
   renderNodeHistorySparklines(tooltip, node, history);
   appendTooltipActivitySection(tooltip, node, activityOpts);
+  if (omittedCount > 0 && !tooltip.querySelector('.sb-tooltip-sparkline-more')) {
+    tooltip.appendChild(hEl('div', 'sb-tt-more-hint', 'Clic para ver ficha completa'));
+  }
 }
 
 export function showTooltip(
@@ -517,13 +569,16 @@ export function showTooltip(
       thresholdsRef: thresholdsConfig,
       ttW: tooltip.offsetWidth,
       ttH: tooltip.offsetHeight,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
       hostContainer,
       hostRect: null,
       rafId: null,
       resizeObserver: null,
       onInvalidate: () => {
         activeCache.hostRect = null;
-      }
+      },
+      reposition: null
     };
     activeCache.node = node;
     activeCache.linkInfo = linkInfo;
@@ -531,6 +586,8 @@ export function showTooltip(
     activeCache.thresholdsRef = thresholdsConfig;
     activeCache.ttW = tooltip.offsetWidth;
     activeCache.ttH = tooltip.offsetHeight;
+    activeCache.lastClientX = event.clientX;
+    activeCache.lastClientY = event.clientY;
     activeCache.hostRect = null;
     if (!reused) {
       tooltipCaches.set(tooltip, activeCache);
@@ -538,17 +595,17 @@ export function showTooltip(
     }
   } else {
     activeCache = existing;
+    activeCache.lastClientX = event.clientX;
+    activeCache.lastClientY = event.clientY;
     tooltip.style.display = 'block';
   }
 
-  const clientX = event.clientX;
-  const clientY = event.clientY;
   const applyPosition = (): void => {
     activeCache.rafId = null;
     const rect = activeCache.hostRect ?? hostContainer.getBoundingClientRect();
     activeCache.hostRect = rect;
-    const mouseX = clientX - rect.left;
-    const mouseY = clientY - rect.top;
+    const mouseX = activeCache.lastClientX - rect.left;
+    const mouseY = activeCache.lastClientY - rect.top;
 
     let left = mouseX + TOOLTIP_OFFSET;
     if (left + activeCache.ttW + TOOLTIP_PAD > rect.width) {
@@ -566,13 +623,15 @@ export function showTooltip(
     tooltip.style.transform = `translate3d(${String(clampedX)}px, ${String(clampedY)}px, 0)`;
     tooltip.style.visibility = 'visible';
   };
-
-  if (typeof globalThis.requestAnimationFrame === 'function') {
-    if (activeCache.rafId !== null) globalThis.cancelAnimationFrame(activeCache.rafId);
-    activeCache.rafId = globalThis.requestAnimationFrame(applyPosition);
-  } else {
-    applyPosition();
-  }
+  activeCache.reposition = () => {
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      if (activeCache.rafId !== null) globalThis.cancelAnimationFrame(activeCache.rafId);
+      activeCache.rafId = globalThis.requestAnimationFrame(applyPosition);
+    } else {
+      applyPosition();
+    }
+  };
+  activeCache.reposition();
 }
 
 const ARP_HDR_RX = 6;

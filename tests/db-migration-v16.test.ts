@@ -30,7 +30,7 @@ describe('SQLite schema v15 -> v16 additive migration', () => {
     const db = new MetricsDB(dbPath, 30);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(21);
+      expect(SCHEMA_VERSION).toBe(30);
       const conn = db.getConnection();
       const ver = conn.prepare('SELECT value FROM meta WHERE key = ?').get('schema_version') as {
         value: string;
@@ -38,7 +38,7 @@ describe('SQLite schema v15 -> v16 additive migration', () => {
       const kept = conn.prepare('SELECT value FROM meta WHERE key = ?').get('keep_me') as {
         value: string;
       };
-      expect(ver.value).toBe('21');
+      expect(ver.value).toBe('30');
       expect(kept.value).toBe('yes');
       expect(db.loadOpenActivityIntervals().size).toBe(0);
       expect(db.queryTelegramSendLogs({}, true, 100).total).toBe(0);

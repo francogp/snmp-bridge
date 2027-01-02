@@ -7,7 +7,6 @@ import { Database } from 'node:sqlite';
 
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
@@ -17,7 +16,7 @@ import { SnmpClient } from '../src/server/snmpClient.ts';
 import type { LldpNeighbor } from '../src/server/snmpTypes.ts';
 import { buildTopologyPayload, inferMultiDeviceTree } from '../src/server/topologyBuilder.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
-import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { loginTestAdmin, TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const servers: Server[] = [];
@@ -34,7 +33,7 @@ afterEach(async () => {
 });
 
 function makeSettings(dbPath: string, overrides: Record<string, string> = {}) {
-  return loadSettings({
+  return loadTestSettings({
     ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     BRIDGE_DB_PATH: dbPath,
@@ -123,51 +122,71 @@ describe('server/topologyBuilder', () => {
       ['switch', sw]
     ]);
     const { payload, etag } = buildTopologyPayload({
-      settings,
+      settings: {
+        ...settings,
+        nvrEnabled: true,
+        nvrTargets: [
+          {
+            host: 'https://192.168.88.34',
+            hostKey: '192.168.88.34',
+            user: 'admin',
+            pass: 'pass',
+            verifyTls: false,
+            timeoutSec: 5
+          }
+        ]
+      },
       devices,
       lldpById: new Map(),
       lastParents: new Map(),
       oui,
-      nvrData: {
-        device_name: 'NVR',
-        model: 'DS-7608',
-        firmware_version: '4.0',
-        uptime_sec: 1000,
-        mem_used_pct: 50,
-        memory_used_mb: 512,
-        memory_avail_mb: 512,
-        hdd: {
-          status: 'ok',
-          capacity_mb: 4000000,
-          free_mb: 2000000,
-          temp_c: 40,
-          drives: [
-            {
-              id: '1',
-              status: 'ok',
-              capacity_mb: 4000000,
-              free_mb: 2000000,
-              property: 'RW',
-              smart_status: 'ok',
-              temp_c: 40
-            }
-          ]
-        },
-        cameras: [
+      nvrResults: new Map([
+        [
+          '192.168.88.34',
           {
-            id: '1',
-            label: 'D1',
-            name: 'Front',
-            ip: '192.168.88.50',
-            protocol: 'HIK',
-            port: 8000,
-            online: true
+            data: {
+              device_name: 'NVR',
+              model: 'DS-7608',
+              firmware_version: '4.0',
+              uptime_sec: 1000,
+              mem_used_pct: 50,
+              memory_used_mb: 512,
+              memory_avail_mb: 512,
+              hdd: {
+                status: 'ok',
+                capacity_mb: 4000000,
+                free_mb: 2000000,
+                temp_c: 40,
+                drives: [
+                  {
+                    id: '1',
+                    status: 'ok',
+                    capacity_mb: 4000000,
+                    free_mb: 2000000,
+                    property: 'RW',
+                    smart_status: 'ok',
+                    temp_c: 40
+                  }
+                ]
+              },
+              cameras: [
+                {
+                  id: '1',
+                  label: 'D1',
+                  name: 'Front',
+                  ip: '192.168.88.50',
+                  protocol: 'HIK',
+                  port: 8000,
+                  online: true
+                }
+              ],
+              cameras_online: 1,
+              cameras_total: 1
+            },
+            lastErr: null
           }
-        ],
-        cameras_online: 1,
-        cameras_total: 1
-      },
-      nvrLastErr: null,
+        ]
+      ]),
       wifiData: {
         aps: [
           {
@@ -203,6 +222,8 @@ describe('server/topologyBuilder', () => {
     expect(payload.nodes.some((n) => n.type === 'hub')).toBe(true);
     expect(payload.nodes.some((n) => n.type === 'nvr')).toBe(true);
     expect(payload.nodes.some((n) => n.type === 'camera')).toBe(true);
+    const nvrNode = payload.nodes.find((n) => n.id === 'nvr:main');
+    expect(nvrNode?.ip).toBe('192.168.88.34');
     const nvrLink = payload.links.find((l) => l.target === 'nvr:main');
     if (nvrLink) expect(nvrLink.status).toBe('up');
     const camLink = payload.links.find((l) => l.target.startsWith('cam:'));
@@ -214,6 +235,79 @@ describe('server/topologyBuilder', () => {
       )
     ).toBe(true);
     db.close();
+  });
+
+  it('builds 2 NVRs with non-colliding IDs, bare IPs, and independent status', () => {
+    const baseSettings = loadTestSettings({
+      ...TEST_AUTH_ENV,
+      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234'
+    });
+    const settings = {
+      ...baseSettings,
+      nvrEnabled: true,
+      nvrTargets: [
+        {
+          host: 'https://192.168.88.34',
+          hostKey: '192.168.88.34',
+          user: 'admin',
+          pass: 'pass',
+          verifyTls: false,
+          timeoutSec: 5
+        },
+        {
+          host: 'https://192.168.88.35',
+          hostKey: '192.168.88.35',
+          user: 'admin',
+          pass: 'pass',
+          verifyTls: false,
+          timeoutSec: 5
+        }
+      ]
+    };
+    const mkNvrPayload = (name: string) => ({
+      device_name: name,
+      model: 'DS-7608',
+      firmware_version: '4.0',
+      uptime_sec: 1000,
+      mem_used_pct: 50,
+      memory_used_mb: 512,
+      memory_avail_mb: 512,
+      hdd: { status: 'ok', capacity_mb: 1000, free_mb: 500, drives: [] },
+      cameras: [
+        {
+          id: '1',
+          label: 'D1',
+          name: `${name}-Cam1`,
+          ip: '192.168.254.2',
+          protocol: 'HIK',
+          port: 8000,
+          online: true
+        }
+      ],
+      cameras_online: 1,
+      cameras_total: 1
+    });
+    const { payload } = buildTopologyPayload({
+      settings,
+      devices: new Map(),
+      lldpById: new Map(),
+      lastParents: new Map(),
+      oui: { lookup: () => null } as unknown as OuiResolver,
+      nvrResults: new Map([
+        ['192.168.88.34', { data: mkNvrPayload('NVR-A'), lastErr: null }],
+        ['192.168.88.35', { data: mkNvrPayload('NVR-B'), lastErr: 'timeout' }]
+      ]),
+      wifiData: { aps: [], clients: [], stale: false },
+      dhcpLeases: new Map()
+    });
+    const nvrA = payload.nodes.find((n) => n.id === 'nvr:main');
+    const nvrB = payload.nodes.find((n) => n.id === 'nvr:192.168.88.35');
+    expect(nvrA?.ip).toBe('192.168.88.34');
+    expect(nvrA?.status).toBe('up');
+    expect(nvrB?.ip).toBe('192.168.88.35');
+    expect(nvrB?.status).toBe('stale');
+    expect(payload.nodes.some((n) => n.id === 'cam:1')).toBe(true);
+    expect(payload.nodes.some((n) => n.id === 'cam:192.168.88.35:1')).toBe(true);
   });
 
   it('infers multi-device tree via LLDP, FDB, and cached parent fallback', () => {
@@ -445,8 +539,7 @@ describe('server/main all endpoints', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(db, '', 30, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeOverrides: db.getNodeOverrides(),
@@ -544,8 +637,7 @@ describe('server/main all endpoints', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(db, '', 30, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeOverrides: new Map([
@@ -603,48 +695,29 @@ describe('server/main all endpoints', () => {
     expect(ignoredOv?.alert_mode).toBe('ignored');
     expect(ignoredOv?.display_name).toBe('Alias Nuevo');
 
-    // icon_kind API: validation, preservation of existing overrides (including node_kind), and null reset
-    const badIconEmpty = await fetch(`${base}/topology/icon-kind`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ id: 'host:aa:bb', icon_kind: '' })
-    });
-    expect(badIconEmpty.status).toBe(400);
-
-    const badIconUnknown = await fetch(`${base}/topology/icon-kind`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ id: 'host:aa:bb', icon_kind: 'toaster' })
-    });
-    expect(badIconUnknown.status).toBe(400);
-
-    const missingNodeIcon = await fetch(`${base}/topology/icon-kind`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ id: 'host:does-not-exist', icon_kind: 'printer' })
-    });
-    expect(missingNodeIcon.status).toBe(404);
-
-    const setIcon = await fetch(`${base}/topology/icon-kind`, {
+    // Legacy PUT /topology/icon-kind was removed (Option A1: unified via device_profiles)
+    const removedIcon = await fetch(`${base}/topology/icon-kind`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ id: 'host:aa:bb', icon_kind: 'printer' })
     });
-    expect(setIcon.status).toBe(200);
-    expect(setIcon.headers.get('ETag')).toBeTruthy();
-    const iconOv = db.getNodeOverrides().get('host:aa:bb');
-    expect(iconOv?.icon_kind).toBe('printer');
-    expect(iconOv?.display_name).toBe('Alias Nuevo');
-    expect(iconOv?.alert_mode).toBe('ignored');
+    expect(removedIcon.status).toBe(404);
 
-    const resetIcon = await fetch(`${base}/topology/icon-kind`, {
-      method: 'PUT',
+    // Approve description endpoint returns 404 for unknown node and 200 for existing node
+    const approveMissing = await fetch(`${base}/topology/node/approve-description`, {
+      method: 'POST',
       headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ id: 'host:aa:bb', icon_kind: null })
+      body: JSON.stringify({ id: 'host:does-not-exist' })
     });
-    expect(resetIcon.status).toBe(200);
-    expect(db.getNodeOverrides().get('host:aa:bb')?.icon_kind).toBeNull();
-    expect(db.getNodeOverrides().get('host:aa:bb')?.display_name).toBe('Alias Nuevo');
+    expect(approveMissing.status).toBe(404);
+
+    const approveOk = await fetch(`${base}/topology/node/approve-description`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ id: 'host:aa:bb' })
+    });
+    expect(approveOk.status).toBe(200);
+    expect(approveOk.headers.get('ETag')).toBeTruthy();
 
     const disabledPoll = await tplink.poll();
     expect(disabledPoll.aps).toEqual([]);
@@ -1050,8 +1123,7 @@ describe('server/topologyBuilder regressions', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(db, '', 30, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map([
         [
@@ -1114,8 +1186,7 @@ describe('server/topologyBuilder regressions', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(db, '', 30, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeOverrides: new Map([
@@ -1190,8 +1261,7 @@ describe('server/topologyBuilder regressions', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(db, '', 30, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       offlineNodes,
@@ -1211,8 +1281,7 @@ describe('server/topologyBuilder regressions', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(db, '', 30, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       offlineNodes,

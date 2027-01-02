@@ -194,7 +194,29 @@ export const METRIC_APPLICABILITY_BY_KIND: Readonly<Record<DeviceKind, readonly 
   ap: ['cpu', 'mem', 'temp', 'fan', 'wifi_rssi'],
   hub: [],
   wan: [],
-  generic: ALL_METRICS
+  generic: ALL_METRICS,
+  hypervisor: SERVER_NO_WIFI,
+  pbx: ['cpu', 'mem', 'temp', 'disk'],
+  radio: ['cpu', 'mem', 'temp', 'wifi_rssi'],
+  firewall: ['cpu', 'mem', 'temp', 'disk', 'fan', ...LINK_QUALITY_METRICS],
+  access: IOT_WIFI_METRICS,
+  bmc: ['cpu', 'mem', 'temp', 'fan'],
+  ereader: IOT_WIFI_METRICS,
+  container: ['cpu', 'mem', 'disk'],
+  pos: CLIENT_WIFI_METRICS,
+  scanner: IOT_WIFI_METRICS,
+  solar: ['temp', 'wifi_rssi'],
+  meter: ['temp', 'wifi_rssi'],
+  intercom: IOT_WIFI_METRICS,
+  alarm: IOT_WIFI_METRICS,
+  lock: IOT_WIFI_METRICS,
+  satellite: IOT_WIFI_METRICS,
+  media: IOT_WIFI_METRICS,
+  robot: IOT_WIFI_METRICS,
+  thermostat: IOT_WIFI_METRICS,
+  irrigation: IOT_WIFI_METRICS,
+  ev: IOT_WIFI_METRICS,
+  printer3d: IOT_WIFI_METRICS
 };
 
 export function resolveThresholdsForKind(

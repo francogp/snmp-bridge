@@ -8,7 +8,6 @@ import { Database } from 'node:sqlite';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB, SCHEMA_VERSION } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
@@ -26,7 +25,7 @@ import { computeLayout } from '../src/ui/layout.ts';
 import { isInactiveOrArpHost } from '../src/ui/layoutHostState.ts';
 import { renderTopologySvg } from '../src/ui/renderer.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
-import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { loginTestAdmin, TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const openDbs: MetricsDB[] = [];
@@ -41,7 +40,7 @@ function trackDb(dbPath: string, retentionDays = 30): MetricsDB {
 }
 
 function makeTestSettings(dbPath: string, offlineRetentionHours = '72') {
-  return loadSettings({
+  return loadTestSettings({
     ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     DB_PATH: dbPath,
@@ -500,7 +499,6 @@ describe('UI intruder alerts, badges, animation layers, and router un-save dialo
       vi.fn(async () => true),
       undefined,
       undefined,
-      undefined,
       2
     );
     const ignoreRadio = panel.querySelector(
@@ -545,7 +543,6 @@ describe('UI intruder alerts, badges, animation layers, and router un-save dialo
       onSaveNodeState,
       undefined,
       onSavePolicy,
-      undefined,
       undefined,
       undefined,
       3

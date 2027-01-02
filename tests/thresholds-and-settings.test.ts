@@ -8,7 +8,6 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
@@ -24,7 +23,7 @@ import {
 import type { TopologyNode } from '../src/shared/types.ts';
 import { ALERT_ICON_KEYS, FA_ALERT_ICONS } from '../src/ui/deviceIcons.ts';
 import { nodeGauges } from '../src/ui/gauges.ts';
-import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { loginTestAdmin, TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const openDbs: MetricsDB[] = [];
 const tempDirs: string[] = [];
@@ -177,7 +176,7 @@ describe('db cleanup override & /topology/settings HTTP API', () => {
   it('serves GET/PUT /topology/settings with partial patch, null revert, and 400 fail-loud', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-settings-api-'));
     tempDirs.push(dir);
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-1234567890-abcdef',
       DB_PATH: join(dir, 'metrics.db'),

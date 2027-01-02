@@ -12,7 +12,7 @@ Lightweight Node.js 26 / TypeScript bridge (migrated from the legacy FastAPI ref
 - **Windows hosts** (optional, auto-discovered): `windows_exporter v0.32.2` (`:9182`) with `dmi` (`windows_dmi_info`) and `performancecounter` (`Thermal Zone Information`).
 - **Hikvision NVR** (optional, `ISAPI HTTP Digest`), **TP-Link EasyMesh** (optional, comma-separated `TPLINK_HOST` multi-controller URLs sharing `TPLINK_PASSWORD`, native modular TypeScript port of [`tplinkrouterc6u`](https://github.com/AlexandrErohin/TP-Link-Archer-C6U) / [PyPI](https://pypi.org/project/tplinkrouterc6u/) supporting `TplinkRouterSG`, `AX`, and `classic` dialects), and **multi-router RouterOS v7 REST API** (optional, comma-separated `ROUTER_REST_URL` with shared defaults + optional per-router `ROUTER_REST_CREDENTIALS` JSON overrides for DHCP leases, ARP comments, and per-router Simple Queue hierarchy).
 
-Stores raw history for `min(RETENTION_DAYS, 7)` days and hourly rollups (plus full `RETENTION_DAYS` raw `printer_samples`) up to `RETENTION_DAYS` (`<= 365`) in local SQLite (`WAL`, `SCHEMA_VERSION = 10`), offloads history serialization/gzip/ETag and IEEE OUI parsing to `worker_threads`, protects the web UI with sliding 7-day `HttpOnly` session auth (immutable super-admin in `.env` + managed SQLite `admin`/`viewer` accounts in `Settings -> Users`, Option B split-screen NOC login), supports per-user opt-in **Telegram** alert notifications (`TELEGRAM_*` in `.env`, dynamic alert registry, per-user `viewer` Chat ID whitelist, default OFF), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + multi-range (`24h`/`7d`/`30d`/`90d`) charts UI (`/topology?embed=1`).
+Stores raw history for `min(RETENTION_DAYS, 7)` days and hourly rollups (plus full `RETENTION_DAYS` raw `printer_samples`) up to `RETENTION_DAYS` (`<= 365`) in local SQLite (`WAL`, `SCHEMA_VERSION = 30`), offloads history serialization/gzip/ETag and IEEE OUI parsing to `worker_threads`, manages device and integration credentials inside the AES-256-GCM encrypted SQLite Credential Vault (`VAULT_MASTER_KEY`, migrated once via `npm run vault:import`), includes 60 default Device Profile Templates with 47 `DeviceKind` icons and `protocol_missing` compliance alerts, protects the web UI with sliding 7-day `HttpOnly` session auth (immutable super-admin in `.env` + managed SQLite `admin`/`viewer` accounts in `Settings -> Users`, Option B split-screen NOC login), supports per-user opt-in **Telegram** alert notifications (dynamic alert registry, per-user `viewer` Chat ID whitelist, default OFF), serves `X-API-Key`-protected JSON endpoints for **Homarr v2** Custom Widgets, and hosts a zero-CDN interactive dark-mode SVG topology + multi-range (`24h`/`7d`/`30d`/`90d`) charts UI (`/topology?embed=1`).
 
 ## Interactive Topology UI Controls (`/topology`)
 
@@ -23,7 +23,7 @@ Stores raw history for `min(RETENTION_DAYS, 7)` days and hourly rollups (plus fu
 - **`Refrescar`**: clears negative discovery cache, reloads `node_overrides`, re-probes `sysName`/`sysDescr` for all known devices, polls metrics/topology, and rebuilds the graph.
 - **`Mostrar estados`** (browser-persisted checkbox next to `Expandir hosts` in `localStorage` via `src/ui/localPrefs.ts`, default ON — legacy `/topology/prefs` removed): toggles the integrated right-side **Rack Ear** trust/status strip (`Guardado`, `Crítico`, `Intruso`, `Ignorar alarmas`) while keeping alert badges visible.
 - **Session authentication, multi-user SQLite & RBAC (`AUTH_*` in `.env` + `/topology/admin/users`)**: requires `AUTH_ADMIN_USER` / `AUTH_ADMIN_PASS` as the immutable root super-admin in `.env` (`AUTH_VIEWER_USER` / `AUTH_VIEWER_PASS` were removed and fail loudly at startup if set). Additional `admin` and `viewer` accounts are managed live from **Settings → `Usuarios`** (`auth_users` SQLite table, `scrypt` async hashing, immediate session + Telegram revocation on deactivate/delete). Set `AUTH_PUBLIC_VIEWER=true` to allow read-only LAN access without login (`/topology/admin/users` and `/topology/me/telegram*` still return `401` unconditionally when unauthenticated). Sliding 7-day `HttpOnly; SameSite=Lax` sessions (`12h` renewal throttle, `AUTH_COOKIE_SECURE=auto|true|false`) are stored hashed in SQLite `auth_sessions`.
-- **Node trust & intruder model (`SCHEMA_VERSION = 10`)**: supports `Guardado` (never pruned), `Normal`, `Crítico` (red offline alert), and `Ignorar alarmas` (requires `Guardado`), plus per-router `Detectar intrusos` policy (nearest-ancestor BFS). `wan` nodes can be saved/marked critical; only `hub` is rejected (`HTTP 400`). Unused empty NVR camera slots are excluded from intruder detection. Intruders are never hidden in collapsed groups or `Caché ARP / Desconectados`, and offline/ARP intruders keep a dashed red border. **Migration note**: upgrading from `v2..v9` runs inside `BEGIN IMMEDIATE` (preserving `node_overrides`, history, and `auth_users`; `v9 -> v10` resets Telegram tables to the per-alert `mode` schema); older legacy schemas drop and recreate SQLite tables.
+- **Node trust, Device Profiles & intruder model (`SCHEMA_VERSION = 30`)**: supports `Guardado` (never pruned), `Normal`, `Crítico` (red offline alert), and `Ignorar alarmas` (requires `Guardado`), plus per-router `Detectar intrusos` policy (nearest-ancestor BFS), 60 default Device Profile Templates (`device_profiles`), 47 `DeviceKind` icons, `protocol_missing` compliance alerts, and `host_description_changed` drift alerts. `wan` nodes can be saved/marked critical; only `hub` is rejected (`HTTP 400`). Unused empty NVR camera slots are excluded from intruder detection. Intruders are never hidden in collapsed groups or `Caché ARP / Desconectados`, and offline/ARP intruders keep a dashed red border. **Migration note**: upgrading from `v2..v29` runs inside `BEGIN IMMEDIATE` (preserving `node_overrides`, history, `auth_users`, and vault profiles); legacy credential `.env` vars must be migrated once via `npm run vault:import` and removed (startup fails loudly if left in `.env`).
 - **Per-user Telegram opt-in alerts (`TELEGRAM_*` in `.env`, `/topology/me/telegram*`)**: both `Admin` and `Viewer` can configure their own Telegram chat/thread destination, global events (`new_intruder`, `topology_move`, recovery), and per-node alert subscriptions (default OFF) from the collapsible section in the node detail drawer or bulk-edit them from **Settings → Telegram**. Alert types are derived dynamically from `src/shared/alertRegistry.ts` and `src/shared/nodeAlerts.ts`. See [TELEGRAM.md](TELEGRAM.md) for the step-by-step setup guide and [docs/designs/telegram-opt-in-alerts.md](docs/designs/telegram-opt-in-alerts.md) for the full design.
 - **Grouped legend & AP contrast**: legend entries are grouped under `Equipos`, `Cableado y estado`, `Inalámbrico`, and `Alertas`; AP EasyMesh uses magenta (`#ec4899`) to contrast clearly against Wi-Fi 2.4 GHz (`#14b8a6`).
 
@@ -71,7 +71,7 @@ volumes:
 
 ### 2. `.env`
 
-Copy `.env.example` to `.env` and lock permissions (`chmod 600 .env`). Only credentials, subnets, and tuning belong in `.env` — all devices are discovered automatically (`ROUTER_HOST` and `SWITCH_HOST` are optional seeds):
+Copy `.env.example` to `.env` and lock permissions (`chmod 600 .env`). Only infrastructure settings, `VAULT_MASTER_KEY`, subnets, and polling tuning belong in `.env` — device/integration credentials (SNMPv3, SNMPv2c, RouterOS REST, SwOS HTTP, NVR ISAPI, TP-Link EasyMesh, Windows/Linux exporters, Telegram bot token) live inside the encrypted SQLite Credential Vault (**Settings → `Credenciales`**). Legacy credential `.env` keys fail loudly on startup after migrating once with `npm run vault:import`:
 
 ```env
 TZ=America/Argentina/Buenos_Aires
@@ -108,31 +108,10 @@ OUI_FETCH_TIMEOUT_SECONDS=15
 OFFLINE_RETENTION_HOURS=336
 DB_CLEANUP_HOUR=0
 
-# SNMPv3 authPriv credentials (routers + Linux/QNAP hosts)
-ROUTER_ENABLED=true
-ROUTER_HOST=
-ROUTER_SNMP_USER=snmp_readonly
-ROUTER_SNMP_AUTH_PROTO=SHA
-ROUTER_SNMP_AUTH_PASS=your-auth-passphrase
-ROUTER_SNMP_PRIV_PROTO=AES
-ROUTER_SNMP_PRIV_PASS=your-priv-passphrase
-
-# SNMPv2c credentials (switches)
-SWITCH_ENABLED=true
-SWITCH_HOST=
-SWITCH_SNMP_COMMUNITY=your-private-community
-
-# RouterOS v7 REST API (multi-router DHCP leases, ARP comments & Simple Queues)
-ROUTER_REST_ENABLED=false
-# Comma-separated URLs (uses shared credentials unless overridden in ROUTER_REST_CREDENTIALS)
-ROUTER_REST_URL=https://192.168.0.1:8443,https://192.168.1.1:8443
-ROUTER_REST_USER=readonly_api
-ROUTER_REST_PASS=your-router-api-password
-ROUTER_REST_VERIFY_TLS=false
-ROUTER_REST_TIMEOUT_SECONDS=5
-# Optional JSON map keyed by full URL or hostname for per-router credentials/TLS/timeout:
-# ROUTER_REST_CREDENTIALS={"https://192.168.1.1:8443":{"user":"router2_api","pass":"secret","verifyTls":false,"timeoutSec":5}}
-ROUTER_REST_CREDENTIALS=
+# Encrypted Credential Vault master key (32-byte base64 or 64-char hex)
+VAULT_MASTER_KEY=change-me-to-a-32-byte-base64-key
+# Optional one-time rotation key while re-wrapping vault entries
+VAULT_MASTER_KEY_PREVIOUS=
 ```
 
 See [.env.example](.env.example) for the complete list (TP-Link EasyMesh, Hikvision NVR, RouterOS REST API, `windows_exporter`).

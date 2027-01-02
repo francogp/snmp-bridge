@@ -30,6 +30,7 @@ export interface DhcpCollectorState {
   readonly routerNamesByHost: Map<string, Map<string, DhcpLeaseEntry>>;
   readonly routerQueuesByHost: Map<string, SimpleQueueRestEntry[]>;
   readonly routerWifiByHost: Map<string, Map<string, RouterWifiClient>>;
+  readonly routerRestOkHosts?: Set<string>;
   dhcpLeases: Map<string, DhcpLeaseEntry>;
   routerWifiClients: Map<string, RouterWifiClient>;
   dhcpConflicts: DhcpConflictEntry[];
@@ -100,6 +101,15 @@ export async function collectDhcpBatch(state: DhcpCollectorState): Promise<strin
       }
       if (wifiRes.status === 'fulfilled') {
         state.routerWifiByHost.set(target.hostname, wifiRes.value);
+      }
+      if (state.routerRestOkHosts) {
+        const anyOk =
+          leasesRes.status === 'fulfilled' ||
+          arpRes.status === 'fulfilled' ||
+          queuesRes.status === 'fulfilled' ||
+          wifiRes.status === 'fulfilled';
+        if (anyOk) state.routerRestOkHosts.add(target.hostname);
+        else state.routerRestOkHosts.delete(target.hostname);
       }
     })
   );

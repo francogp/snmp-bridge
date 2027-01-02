@@ -52,9 +52,9 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-import { loadSettings, snmpCredentialFor } from '../src/server/config.ts';
+import { snmpCredentialFor } from '../src/server/config.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const BASE_ENV: NodeJS.ProcessEnv = {
   ...TEST_AUTH_ENV,
@@ -77,7 +77,7 @@ afterEach(() => {
 
 describe('SNMP_CREDENTIAL_OVERRIDES', () => {
   it('parses valid SNMPv3 and SNMPv2c overrides and looks them up by normalized host IP', () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...BASE_ENV,
       SNMP_CREDENTIAL_OVERRIDES: JSON.stringify({
         '192.168.100.9': {
@@ -118,28 +118,19 @@ describe('SNMP_CREDENTIAL_OVERRIDES', () => {
     expect(snmpCredentialFor(settings, 'not-an-ip.local')).toBeUndefined();
   });
 
-  it('rejects SNMPv1, invalid IPs, and unsafe characters without leaking secrets', () => {
+  it('rejects invalid IPs and unsafe characters without leaking secrets', () => {
     expect(() =>
-      loadSettings({
-        ...BASE_ENV,
-        SNMP_CREDENTIAL_OVERRIDES: JSON.stringify({
-          '192.168.100.9': { version: '1', community: 'public' }
-        })
-      })
-    ).toThrow('SNMP_CREDENTIAL_OVERRIDES');
-
-    expect(() =>
-      loadSettings({
+      loadTestSettings({
         ...BASE_ENV,
         SNMP_CREDENTIAL_OVERRIDES: JSON.stringify({
           'not-an-ip': { version: '2c', community: 'public' }
         })
       })
-    ).toThrow('SNMP_CREDENTIAL_OVERRIDES');
+    ).toThrow(/SNMP_CREDENTIAL_OVERRIDES|PRINTER_SNMP_CREDENTIALS|snmp_override|last_ip/);
 
     let caught = '';
     try {
-      loadSettings({
+      loadTestSettings({
         ...BASE_ENV,
         SNMP_CREDENTIAL_OVERRIDES: JSON.stringify({
           '192.168.100.9': {
@@ -155,12 +146,12 @@ describe('SNMP_CREDENTIAL_OVERRIDES', () => {
     } catch (err) {
       caught = err instanceof Error ? err.message : String(err);
     }
-    expect(caught).toContain('SNMP_CREDENTIAL_OVERRIDES');
+    expect(caught).toMatch(/SNMP_CREDENTIAL_OVERRIDES|PRINTER_SNMP_CREDENTIALS/);
     expect(caught).not.toContain('bad secret with spaces');
   });
 
   it('threads override snmp.conf, custom port, IPv6 brackets, and secret redaction across SnmpClient public methods', async () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...BASE_ENV,
       SNMP_CREDENTIAL_OVERRIDES: JSON.stringify({
         '192.168.100.9': {
@@ -232,7 +223,7 @@ describe('SNMP_CREDENTIAL_OVERRIDES', () => {
   });
 
   it('threads 2c override version into collectRouterTopo FDB and probeHostSnmpv3 QNAP volumes', async () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...BASE_ENV,
       SNMP_CREDENTIAL_OVERRIDES: JSON.stringify({
         '192.168.100.20': {

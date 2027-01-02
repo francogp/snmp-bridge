@@ -74,6 +74,12 @@ export interface SnmpSensorResult {
   } | null;
 }
 
+export interface SnmpChassisInfo {
+  readonly serial_number: string | null;
+  readonly model: string | null;
+  readonly firmware_version: string | null;
+}
+
 export interface SnmpProbedDevice extends DeviceCapabilities {
   readonly ip: string;
   readonly version: '3' | '2c';

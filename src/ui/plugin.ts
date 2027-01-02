@@ -10,7 +10,6 @@ import {
   type HistoryRangeHours,
   isHistoryRangeHours
 } from '../shared/auth.ts';
-import type { DeviceKind } from '../shared/deviceKinds.ts';
 import type { ErrorLogListPayload } from '../shared/errorLog.ts';
 import { countUnsavedDescendantsForRouter } from '../shared/intruder.ts';
 import type { LocationRecord } from '../shared/locations.ts';
@@ -1143,7 +1142,7 @@ export function mountTopologyWidget(
     payload: Record<string, unknown>,
     errorLabel: string,
     removeIfMissing: boolean,
-    method: 'PUT' | 'DELETE' = 'PUT'
+    method: 'PUT' | 'POST' | 'DELETE' = 'PUT'
   ): Promise<boolean> => {
     detailMutationInFlight = true;
     try {
@@ -1335,18 +1334,16 @@ export function mountTopologyWidget(
     return ok;
   };
 
-  const saveNodeIconKind = async (
-    nodeId: string,
-    iconKind: DeviceKind | null
-  ): Promise<boolean> => {
+  const approveNodeDescription = async (nodeId: string): Promise<boolean> => {
     const ok = await runNodeMutation(
       nodeId,
-      '/topology/icon-kind',
-      { id: nodeId, icon_kind: iconKind },
-      'updating node icon_kind',
-      false
+      '/topology/node/approve-description',
+      { id: nodeId },
+      'approving node host description',
+      false,
+      'POST'
     );
-    if (!ok) toasts.show({ tone: 'error', title: 'No se pudo cambiar la clasificación' });
+    if (!ok) toasts.show({ tone: 'error', title: 'No se pudo aprobar la nueva descripción' });
     return ok;
   };
 
@@ -1569,7 +1566,6 @@ export function mountTopologyWidget(
       admin ? saveNodeState : undefined,
       admin ? saveNodeCustomName : undefined,
       admin ? saveRouterIntruderPolicy : undefined,
-      admin ? saveNodeIconKind : undefined,
       admin ? deleteNode : undefined,
       admin ? saveNodeHypervisor : undefined,
       unsavedCount,
@@ -1583,6 +1579,7 @@ export function mountTopologyWidget(
         },
         wolState: wolStates.get(node.id),
         onSaveWolEnabled: admin ? saveNodeWolEnabled : undefined,
+        onApproveDescription: admin ? approveNodeDescription : undefined,
         onSaveIgnoreLabelDrift: admin ? saveNodeIgnoreLabelDrift : undefined,
         onSaveNameSource: admin ? saveNodeNameSource : undefined,
         nameOrder: currentNameOrder ?? lastData?.name_order,
@@ -1601,7 +1598,11 @@ export function mountTopologyWidget(
           settingsPanel.openSubTab('telegram');
         },
         activityBaseUrl: baseUrl,
+        onTopologyChanged: () => {
+          void fetchTopology();
+        },
         activityFetchFn: fetchFn,
+        onSessionExpired: handleUnauthorizedResponse,
         onOpenHistory: (target) => {
           histFilter.value = '';
           pendingHistDeviceId = target.id;
@@ -1882,6 +1883,9 @@ export function mountTopologyWidget(
     onLocationsChanged: (next) => {
       cachedLocations = next;
       locationsLoaded = true;
+      void fetchTopology();
+    },
+    onTopologyChanged: () => {
       void fetchTopology();
     },
     onLocationsReordered: (next) => {

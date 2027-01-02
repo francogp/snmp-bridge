@@ -195,6 +195,7 @@ function pushStorageField(node: TopologyNode, push: FieldPusher): void {
 
 export function pushMetricFields(node: TopologyNode, push: FieldPusher): void {
   if (node.cpu_pct !== null && node.cpu_pct !== undefined) push('CPU', `${node.cpu_pct}%`, true);
+  if (node.load_avg) push('Carga (1/5/15m)', node.load_avg);
   pushRamField(node, push);
   if (node.temp_c !== null && node.temp_c !== undefined) push('Temp', `${node.temp_c} °C`, true);
   if (node.fan_rpm !== null && node.fan_rpm !== undefined)
@@ -283,15 +284,43 @@ function pushNetworkFields(node: TopologyNode, push: FieldPusher): void {
   if (node.vendor) push('Fabricante', node.vendor, true);
 }
 
+function pushHostDescriptionField(node: TopologyNode, push: FieldPusher): void {
+  if (node.host_description_present !== true && !node.host_description) return;
+  const actual = (node.host_description ?? '').trim();
+  if (node.host_description_changed === true && node.approved_host_description) {
+    push(
+      'Descripción del equipo',
+      `"${actual || '(vacía)'}" (esperada: "${node.approved_host_description}")`,
+      true
+    );
+  } else if (actual) {
+    push('Descripción del equipo', actual);
+  }
+}
+
+function pushPassiveIdentityFields(node: TopologyNode, push: FieldPusher): void {
+  if (node.sys_contact) push('Contacto (SNMP)', node.sys_contact);
+  if (node.passive_names?.length) push('Nombres pasivos', node.passive_names.join(' · '));
+  if (node.dhcp_fingerprint) {
+    const fpParts: string[] = [];
+    if (node.dhcp_fingerprint.option60) fpParts.push(node.dhcp_fingerprint.option60);
+    if (node.dhcp_fingerprint.option55.length > 0) {
+      fpParts.push(`Opt55: ${node.dhcp_fingerprint.option55.join(',')}`);
+    }
+    if (fpParts.length > 0) push('Huella DHCP', fpParts.join(' · '));
+  }
+  if (node.last_sensor_seen_ts) {
+    push('Último evento sensor', formatTimestampEs(node.last_sensor_seen_ts));
+  }
+}
+
 export function pushIdentityFields(node: TopologyNode, push: FieldPusher): void {
   push('Nombre', node.name, true);
   const curName = normName(node.name);
   if (node.host_name && normName(node.host_name) !== curName) {
     push('Nombre del equipo', node.host_name, true);
   }
-  if (node.label_drift) {
-    push('Etiqueta puerto', formatLabelDriftText(node.label_drift), true);
-  }
+  if (node.label_drift) push('Etiqueta puerto', formatLabelDriftText(node.label_drift), true);
   if (node.custom_name) push('Nombre local', node.custom_name, true);
   if (node.location_path) push('Ubicación', node.location_path, true);
   if (
@@ -317,18 +346,6 @@ export function pushIdentityFields(node: TopologyNode, push: FieldPusher): void 
   }
   if (node.model) push('Modelo', node.model);
   if (node.firmware_version) push('Firmware', node.firmware_version);
-  if (node.passive_names?.length) {
-    push('Nombres pasivos', node.passive_names.join(' · '));
-  }
-  if (node.dhcp_fingerprint) {
-    const fpParts: string[] = [];
-    if (node.dhcp_fingerprint.option60) fpParts.push(node.dhcp_fingerprint.option60);
-    if (node.dhcp_fingerprint.option55.length > 0) {
-      fpParts.push(`Opt55: ${node.dhcp_fingerprint.option55.join(',')}`);
-    }
-    if (fpParts.length > 0) push('Huella DHCP', fpParts.join(' · '));
-  }
-  if (node.last_sensor_seen_ts) {
-    push('Último evento sensor', formatTimestampEs(node.last_sensor_seen_ts));
-  }
+  pushHostDescriptionField(node, push);
+  pushPassiveIdentityFields(node, push);
 }

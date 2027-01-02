@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings, type Settings } from '../src/server/config.ts';
+import { type Settings } from '../src/server/config.ts';
 import type { DbNodeIdentity } from '../src/server/db.ts';
 import type { DhcpLeaseEntry } from '../src/server/dhcpClient.ts';
 import type { PrinterDataEntry } from '../src/server/pollerPrinterCollector.ts';
@@ -8,10 +8,10 @@ import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 import type { MeshAp, MeshClient } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 function makeSettings(overrides: Record<string, string> = {}): Settings {
-  return loadSettings({
+  return loadTestSettings({
     ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     BRIDGE_DB_PATH: ':memory:',
@@ -107,8 +107,7 @@ function runPayload(opts: {
     lldpById: new Map(),
     lastParents: new Map(),
     oui: new OuiResolver(null, ''),
-    nvrData: null,
-    nvrLastErr: null,
+    nvrResults: new Map(),
     wifiData: { aps: opts.aps ?? [], clients: opts.clients ?? [], stale: false },
     dhcpLeases: opts.dhcpLeases ?? new Map(),
     nodeIdentities: opts.nodeIdentities ?? new Map(),

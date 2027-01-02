@@ -80,14 +80,15 @@ export async function handleSensorEventsPost(
   settings: Settings,
   state: SensorRouteState,
   readRawJsonBody: ReadRawJsonFn,
-  sendJson: SendJsonFn
+  sendJson: SendJsonFn,
+  verifyToken?: (sensorId: string, presentedToken: string) => boolean
 ): Promise<void> {
   const remoteIp = req.socket.remoteAddress ?? '';
   if (!isIpAllowed(remoteIp, settings.allowedCidrs)) {
     sendJson(res, HTTP_FORBIDDEN, { detail: 'Forbidden' });
     return;
   }
-  if (!settings.sensor.enabled) {
+  if (!verifyToken && !settings.sensor.enabled) {
     sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Sensor ingestion disabled' });
     return;
   }
@@ -121,15 +122,22 @@ export async function handleSensorEventsPost(
     return;
   }
 
-  const expectedHash = settings.sensor.tokenHashes.get(validated.value.sensor_id);
-  if (!expectedHash) {
-    sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Invalid sensor credentials' });
-    return;
-  }
-  const providedHash = hashSensorToken(providedToken);
-  if (!timingSafeEqual(providedHash, expectedHash)) {
-    sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Invalid sensor credentials' });
-    return;
+  if (verifyToken) {
+    if (!verifyToken(validated.value.sensor_id, providedToken)) {
+      sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Invalid sensor credentials' });
+      return;
+    }
+  } else {
+    const expectedHash = settings.sensor.tokenHashes.get(validated.value.sensor_id);
+    if (!expectedHash) {
+      sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Invalid sensor credentials' });
+      return;
+    }
+    const providedHash = hashSensorToken(providedToken);
+    if (!timingSafeEqual(providedHash, expectedHash)) {
+      sendJson(res, HTTP_UNAUTHORIZED, { detail: 'Invalid sensor credentials' });
+      return;
+    }
   }
 
   if (

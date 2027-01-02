@@ -5,13 +5,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { AuthService } from '../src/server/auth.ts';
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
 import type { TplinkClient } from '../src/server/tplinkClient.ts';
-import { seedTestManagedUser } from './helpers/testAuth.ts';
+import { seedTestManagedUser, loadTestSettings } from './helpers/testAuth.ts';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -23,7 +22,7 @@ afterEach(async () => {
 
 async function startFixture(overrides: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sb-tg-http-'));
-  const settings = loadSettings({
+  const settings = loadTestSettings({
     BRIDGE_BIND_HOST: '127.0.0.1',
     BRIDGE_PORT: '8010',
     BRIDGE_API_KEY: 'a'.repeat(40),

@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 
-import { loadSettings, type Settings } from '../../src/server/config.ts';
+import { type Settings } from '../../src/server/config.ts';
 import type { DbNodeOverride } from '../../src/server/db.ts';
 import type { ManagedDevice } from '../../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../../src/server/portClassifier.ts';
@@ -10,7 +10,7 @@ import {
   inferMultiDeviceTree,
   type TreeDeviceInput
 } from '../../src/server/topologyBuilder.ts';
-import { TEST_AUTH_ENV } from './testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './testAuth.ts';
 export { buildTopologyPayload, inferMultiDeviceTree, type TreeDeviceInput };
 
 export interface PbtConfig {
@@ -34,7 +34,7 @@ export function makeMac(index: number): string {
 }
 
 export function makeMinimalSettings(overrides: Record<string, string> = {}): Settings {
-  return loadSettings({
+  return loadTestSettings({
     ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     ROUTER_ENABLED: 'true',

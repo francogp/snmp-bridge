@@ -5,7 +5,6 @@ import { Database } from 'node:sqlite';
 
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { LocationMutationError, MetricsDB, SCHEMA_VERSION } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
@@ -16,7 +15,8 @@ import {
   seedTestManagedUser,
   TEST_AUTH_ENV,
   TEST_VIEWER_PASS,
-  TEST_VIEWER_USER
+  TEST_VIEWER_USER,
+  loadTestSettings
 } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
@@ -60,8 +60,8 @@ describe('DB migration v18 -> v19 (locations.sort_order)', () => {
     const upgraded = new MetricsDB(dbPath, 30);
     upgraded.open();
     try {
-      expect(SCHEMA_VERSION).toBe(21);
-      expect(upgraded.getMeta('schema_version')).toBe('21');
+      expect(SCHEMA_VERSION).toBe(30);
+      expect(upgraded.getMeta('schema_version')).toBe('30');
       const locs = upgraded.listLocations();
       expect(locs.map((l) => [l.id, l.name, l.sort_order])).toEqual([
         [1, 'Octavo Piso', 0],
@@ -93,7 +93,7 @@ describe('DB migration v18 -> v19 (locations.sort_order)', () => {
   it('enforces auth, CSRF, and validation on PUT /topology/admin/locations/reorder', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb_v19_http_'));
     tempDirs.push(dir);
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-token-value-1234567890abcdef',
       DB_PATH: join(dir, 'metrics.db'),

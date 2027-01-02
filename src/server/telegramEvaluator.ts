@@ -219,8 +219,8 @@ function alertMinLevel(alertKey: string): 'crit' | 'warn' {
 
 export class TelegramEvaluator {
   private readonly db: MetricsDB;
-  private readonly holdDownSec: number;
-  private readonly defaultCooldownSec: number;
+  private holdDownSec: number;
+  private defaultCooldownSec: number;
   private resolveActiveAccounts: () => Map<string, ActiveAccountContact>;
   private readonly enqueue: (ev: TelegramNotificationEvent) => void;
   private readonly cancelUnsentAlert: (
@@ -254,6 +254,11 @@ export class TelegramEvaluator {
     this.cancelUnsentAlert = opts.cancelUnsentAlert;
     this.onTopologyMoveLog = opts.onTopologyMoveLog;
     this.onTelegramSendLog = opts.onTelegramSendLog;
+  }
+
+  public reconfigure(holdDownSec: number, defaultCooldownSec: number): void {
+    this.holdDownSec = holdDownSec;
+    this.defaultCooldownSec = defaultCooldownSec;
   }
 
   public setActiveAccountsResolver(fn: () => Map<string, ActiveAccountContact>): void {

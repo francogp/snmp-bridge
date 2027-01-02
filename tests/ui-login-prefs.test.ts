@@ -176,7 +176,6 @@ describe('detailPanel & rendererCards viewer gating', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       0,
       undefined,
       undefined,

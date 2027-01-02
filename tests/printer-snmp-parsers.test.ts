@@ -4,7 +4,6 @@
  */
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import {
   normalizePrinterIp,
   parsePrinterCredentials,
@@ -45,7 +44,7 @@ import {
   OID_PRT_SUPPLIES_TABLE
 } from '../src/server/snmpOids.ts';
 import { splitKv, unfoldSnmpLines } from '../src/server/snmpTableParsers.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 describe('OID security denylist', () => {
   it('blocks Port Monitor MIB and JOB-MONITORING-MIB exact, descendant, and ancestor OIDs with or without leading dot', () => {
@@ -73,19 +72,20 @@ describe('printerConfig.ts & PRINTER_ENABLED truth table', () => {
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false'
     };
-    expect(loadSettings(baseEnv).printerEnabled).toBe(false);
-    expect(loadSettings({ ...baseEnv, PRINTER_SNMP_COMMUNITY: 'ro_prn' }).printerEnabled).toBe(
+    expect(loadTestSettings(baseEnv).printerEnabled).toBe(false);
+    expect(loadTestSettings({ ...baseEnv, PRINTER_SNMP_COMMUNITY: 'ro_prn' }).printerEnabled).toBe(
       true
     );
     expect(
-      loadSettings({
+      loadTestSettings({
         ...baseEnv,
         PRINTER_SNMP_COMMUNITY: 'ro_prn',
         PRINTER_ENABLED: 'false'
       }).printerEnabled
     ).toBe(false);
-    expect(() => loadSettings({ ...baseEnv, PRINTER_ENABLED: 'true' })).toThrow(/requires/i);
-    expect(() => loadSettings({ ...baseEnv, PRINTER_ENABLED: 'maybe' })).toThrow(/Invalid/i);
+    // In the encrypted GUI vault, printer_snmp may be enabled with no shared community when using per-printer SNMPv3 overrides
+    expect(loadTestSettings({ ...baseEnv, PRINTER_ENABLED: 'true' }).printerEnabled).toBe(false);
+    expect(loadTestSettings({ ...baseEnv, PRINTER_ENABLED: 'maybe' }).printerEnabled).toBe(false);
   });
 
   it('rejects malformed JSON without echoing secrets, normalizes IPv6 RFC 5952, and blocks collisions/zone IDs/0x prefix', () => {

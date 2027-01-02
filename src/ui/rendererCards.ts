@@ -583,7 +583,8 @@ function renderTrustPillBadge(
   badge.appendChild(
     svgEl('path', {
       d: buildRackEarPath(ex, ey, RACK_EAR_W, h, CARD_RX),
-      fill: n.is_intruder ? RACK_EAR_SURFACE_INTRUDER : RACK_EAR_SURFACE
+      fill:
+        n.is_intruder || n.host_description_changed ? RACK_EAR_SURFACE_INTRUDER : RACK_EAR_SURFACE
     })
   );
 
@@ -1562,7 +1563,7 @@ function buildCardRectAttrs(opts: CardRectOptions): Record<SvgAttrKey, string | 
     (n.wol_standby === true && n.wol_enabled === true);
   const isOfflineRetainedQuiet = n.source === 'offline_retained' && n.alert_mode !== 'critical';
   const isOfflineOrArpIntruder =
-    Boolean(n.is_intruder) &&
+    Boolean(n.is_intruder || n.host_description_changed) &&
     (n.source === 'arp_fallback' ||
       n.source === 'offline_retained' ||
       n.source === 'arp' ||
@@ -1687,7 +1688,7 @@ function appendDeviceStripe(
     })
   );
 
-  if (node.is_intruder && hazardPatternId) {
+  if ((node.is_intruder || node.host_description_changed) && hazardPatternId) {
     g.appendChild(
       svgEl('path', {
         class: 'sb-intruder-hazard',
@@ -1943,7 +1944,7 @@ function renderNodeCardGraphic(
   const hasWarn = alerts.some((a) => a.level === 'warn');
   const identityColor = nodeColor(n);
   const borderStroke = hasCrit ? '#ef4444' : hasWarn ? '#f59e0b' : identityColor;
-  const stripeColor = n.is_intruder ? '#ef4444' : identityColor;
+  const stripeColor = n.is_intruder || n.host_description_changed ? '#ef4444' : identityColor;
   const isOfflineRetainedQuiet = n.source === 'offline_retained' && n.alert_mode !== 'critical';
   const isWolStandby = n.wol_standby === true && n.wol_enabled === true;
   const isInactive =
@@ -2014,7 +2015,7 @@ export function renderStandaloneNodeCardSvg(
   thresholdsConfig?: ThresholdsConfig,
   alerts?: readonly NodeAlert[]
 ): SVGSVGElement {
-  const patternId = n.is_intruder ? nextHazardPatternId() : undefined;
+  const patternId = n.is_intruder || n.host_description_changed ? nextHazardPatternId() : undefined;
   const alertsById = alerts ? new Map([[n.id, alerts]]) : undefined;
   const cb: NodeCardCallbacks = {
     expandedParents: new Set<string>(),

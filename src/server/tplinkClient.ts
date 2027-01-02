@@ -25,7 +25,7 @@ const MIN_BACKOFF_SEC = 120;
 const MAX_SAT_TIMEOUT_SEC = 5;
 
 export class TplinkClient implements TplinkClientLike {
-  private readonly s: Settings;
+  private s: Settings;
   private readonly fwCache = new Map<string, FirmwareInfo>();
   private readonly satelliteBackoff = new Map<string, number>();
   private readonly activeClients = new Set<TplinkHttpClient>();
@@ -37,6 +37,14 @@ export class TplinkClient implements TplinkClientLike {
   public constructor(settings: Settings) {
     this.s = settings;
     setTplinkTlsInsecure(settings.tplinkTlsInsecure);
+  }
+
+  public reloadCredentials(nextSettings: Settings): void {
+    this.s = nextSettings;
+    setTplinkTlsInsecure(nextSettings.tplinkTlsInsecure);
+    this.lastOkByHost.clear();
+    this.satelliteBackoff.clear();
+    this.fwCache.clear();
   }
 
   public async poll(): Promise<{

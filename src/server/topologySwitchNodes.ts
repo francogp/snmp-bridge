@@ -10,6 +10,7 @@ import { MS_PER_SECOND, type ManagedDevice } from './pollerUtils.ts';
 import { classificationToJson, classifyMultiMacPort } from './portClassifier.ts';
 import { resolveEndpointNodeId, setParentLink } from './topologyEndpointHelpers.ts';
 import { groupFdbByPort, isUplinkPort } from './topologyFdbUtils.ts';
+import { extractManagedDeviceCommonFields } from './topologyManagedDeviceFields.ts';
 import {
   buildHostNode,
   findPromotableHypervisorMac,
@@ -19,6 +20,7 @@ import {
 import {
   findLeaseForDevice,
   firstNonEmpty,
+  formatStatsSourceTag,
   formatWifiClientLinkLabel,
   MAX_STALE_MISSES,
   resolveCanonicalNodeName
@@ -163,7 +165,8 @@ function appendSwitchAccessHosts(
     parentTag: string | null,
     isRouterSource = false
   ): void => {
-    const { ip, stats, statsSource, allIps } = pickHostIpAndStats(ctx, mac);
+    const { ip, stats, statsSources, allIps } = pickHostIpAndStats(ctx, mac);
+    const statsTag = formatStatsSourceTag(statsSources);
     const nid = resolveEndpointNodeId(mac, ctx.input.nodeIdentities);
     const rw = isRouterSource ? ctx.input.routerWifiClients?.get(mac) : undefined;
     const baseNode = buildHostNode(ctx, {
@@ -173,7 +176,7 @@ function appendSwitchAccessHosts(
       stats,
       allIps,
       status: 'up',
-      source: statsSource ? `fdb+arp+${statsSource}` : ip ? 'fdb+arp' : 'fdb',
+      source: statsTag ? `fdb+arp+${statsTag}` : ip ? 'fdb+arp' : 'fdb',
       parentTag
     });
     const shouldLink = pushNode(
@@ -247,6 +250,60 @@ function appendSwitchAccessHosts(
   }
 }
 
+function buildSwitchTopologyNode(
+  sw: ManagedDevice,
+  managedMacs: ReadonlySet<string>,
+  managedNameToId: ReadonlyMap<string, string>,
+  ctx: HostBuildCtx,
+  thCfg: typeof DEFAULT_THRESHOLDS,
+  apMacs?: ReadonlySet<string>
+): TopologyNode {
+  const byPort = groupFdbByPort(sw);
+  const ports = (sw.metrics?.ports ?? []).map((p) => {
+    const macsOnPort = byPort.get(p.if_index) ?? new Set<string>();
+    const portLabel = p.label || p.display || p.port;
+    const isUplink = isUplinkPort(sw, macsOnPort, managedMacs, managedNameToId, portLabel, apMacs);
+    const base = { ...p, is_uplink: isUplink };
+    return isUplink ? recalcUplinkEndpointQuality(base, 'switch', thCfg) : base;
+  });
+  const swOv = ctx.input.nodeOverrides?.get(sw.id);
+  const swMacs = sw.topo?.bridge_mac ? [sw.topo.bridge_mac, ...sw.macs] : sw.macs;
+  const lease = findLeaseForDevice(ctx.input.dhcpLeases, swMacs);
+  const customNm = firstNonEmpty(swOv?.display_name);
+  const swMac =
+    sw.topo?.bridge_mac ??
+    sw.macs.values().next().value ??
+    ctx.lanArpMacsByIp?.get(sw.ip)?.values().next().value ??
+    null;
+  const m = sw.metrics;
+  return {
+    id: sw.id,
+    name: resolveCanonicalNodeName({
+      id: sw.id,
+      customName: customNm,
+      lease,
+      deviceName: sw.name,
+      ip: sw.ip,
+      mac: swMac
+    }),
+    host_name: sw.name,
+    custom_name: customNm,
+    router_comment: firstNonEmpty(lease?.comment),
+    ...(lease?.disabled ? { arp_disabled: true } : {}),
+    type: 'switch',
+    ip: sw.ip,
+    mac: swMac,
+    ...(sw.topo?.serial_number ? { serial_number: sw.topo.serial_number } : {}),
+    sys_descr: sw.sys_descr || null,
+    status: sw.miss_count >= MAX_STALE_MISSES ? 'stale' : 'up',
+    ...extractManagedDeviceCommonFields(m),
+    ports_up: ports.filter((p) => p.status === 'up').length,
+    ports_total: ports.length,
+    source: `snmpv${sw.version}`,
+    details: { ports }
+  };
+}
+
 export function appendSwitchNodes(
   switches: readonly ManagedDevice[],
   routers: readonly ManagedDevice[],
@@ -264,60 +321,8 @@ export function appendSwitchNodes(
 ): void {
   const thCfg = ctx.input.thresholdsConfig ?? DEFAULT_THRESHOLDS;
   for (const sw of switches) {
-    const byPort = groupFdbByPort(sw);
-    const ports = (sw.metrics?.ports ?? []).map((p) => {
-      const macsOnPort = byPort.get(p.if_index) ?? new Set<string>();
-      const portLabel = p.label || p.display || p.port;
-      const isUplink = isUplinkPort(
-        sw,
-        macsOnPort,
-        managedMacs,
-        managedNameToId,
-        portLabel,
-        apMacs
-      );
-      const base = { ...p, is_uplink: isUplink };
-      return isUplink ? recalcUplinkEndpointQuality(base, 'switch', thCfg) : base;
-    });
-    const swOv = ctx.input.nodeOverrides?.get(sw.id);
-    const swMacs = sw.topo?.bridge_mac ? [sw.topo.bridge_mac, ...sw.macs] : sw.macs;
-    const lease = findLeaseForDevice(ctx.input.dhcpLeases, swMacs);
+    pushNode(buildSwitchTopologyNode(sw, managedMacs, managedNameToId, ctx, thCfg, apMacs));
     const parent = parentMap.get(sw.id);
-    const customNm = firstNonEmpty(swOv?.display_name);
-    const swMac =
-      sw.topo?.bridge_mac ??
-      sw.macs.values().next().value ??
-      ctx.lanArpMacsByIp?.get(sw.ip)?.values().next().value ??
-      null;
-    const primaryName = resolveCanonicalNodeName({
-      id: sw.id,
-      customName: customNm,
-      lease,
-      deviceName: sw.name,
-      ip: sw.ip,
-      mac: swMac
-    });
-    pushNode({
-      id: sw.id,
-      name: primaryName,
-      host_name: sw.name,
-      custom_name: customNm,
-      router_comment: firstNonEmpty(lease?.comment),
-      ...(lease?.disabled ? { arp_disabled: true } : {}),
-      type: 'switch',
-      ip: sw.ip,
-      mac: swMac,
-      ...(sw.topo?.serial_number ? { serial_number: sw.topo.serial_number } : {}),
-      sys_descr: sw.sys_descr || null,
-      status: sw.miss_count >= MAX_STALE_MISSES ? 'stale' : 'up',
-      uptime_sec: sw.metrics?.uptime_sec ?? null,
-      temp_c: sw.metrics?.temp_c ?? null,
-      fan_rpm: sw.metrics?.fan_rpm ?? null,
-      ports_up: ports.filter((p) => p.status === 'up').length,
-      ports_total: ports.length,
-      source: `snmpv${sw.version}`,
-      details: { ports }
-    });
     if (parent) {
       const linkLabel = firstNonEmpty(parent[1], parent[2]);
       links.push({

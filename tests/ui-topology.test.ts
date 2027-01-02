@@ -611,7 +611,7 @@ describe('ui/plugin', () => {
     const panel = createAlertsPanel('http://all-cats.local', { onSelectNode: vi.fn() });
     panel.update([base]);
     const catLabels = [...panel.element.querySelectorAll('.sb-alert-chk-cat')];
-    expect(catLabels).toHaveLength(16);
+    expect(catLabels).toHaveLength(17);
     expect(catLabels.every((el) => el.classList.contains('sb-alert-chk-empty'))).toBe(true);
     const uncheckAllBtn = panel.element.querySelector<HTMLButtonElement>(
       '.sb-alerts-bulk-btn[data-action="uncheck-all"]'
@@ -1020,6 +1020,206 @@ describe('ui/plugin', () => {
     expect(FA_ALERT_ICONS.heat.path.length).toBeGreaterThan(10);
   });
 
+  it('registers all 47 unique Font Awesome v6 device icons and classifies new kinds', () => {
+    const newKinds = [
+      'hypervisor',
+      'pbx',
+      'radio',
+      'firewall',
+      'access',
+      'bmc',
+      'ereader',
+      'container',
+      'pos',
+      'scanner',
+      'solar',
+      'meter',
+      'intercom',
+      'alarm',
+      'lock',
+      'satellite',
+      'media',
+      'robot',
+      'thermostat',
+      'irrigation',
+      'ev',
+      'printer3d'
+    ] as const;
+
+    expect(DEVICE_KINDS).toHaveLength(47);
+    const seenPaths = new Set<string>();
+    for (const kind of DEVICE_KINDS) {
+      expect(isDeviceKind(kind)).toBe(true);
+      expect(DEVICE_KIND_LABELS_ES[kind].length).toBeGreaterThan(0);
+      const def = FA_DEVICE_ICONS[kind];
+      expect(def.viewBox).toMatch(/^0 0 \d+ \d+$/);
+      expect(def.path.length).toBeGreaterThan(10);
+      seenPaths.add(def.path);
+    }
+    expect(seenPaths.size).toBe(DEVICE_KINDS.length);
+    for (const kind of newKinds) {
+      expect(DEVICE_KINDS).toContain(kind);
+    }
+
+    expect(resolveDeviceKind({ id: 'e1', name: 'Kindle Paperwhite 10', type: 'wifi_client' })).toBe(
+      'ereader'
+    );
+    expect(resolveDeviceKind({ id: 'hv1', name: 'ESXi-01', type: 'host' })).toBe('hypervisor');
+    expect(resolveDeviceKind({ id: 'hv2', name: 'Proxmox-Node', type: 'host' })).toBe('hypervisor');
+    expect(
+      resolveDeviceKind({ id: 'hv3', name: 'Host-Bare', type: 'host', is_hypervisor: true })
+    ).toBe('hypervisor');
+    expect(resolveDeviceKind({ id: 'fw1', name: 'Fortigate-Core', type: 'host' })).toBe('firewall');
+    expect(resolveDeviceKind({ id: 'fw2', name: 'pfSense-GW', type: 'host' })).toBe('firewall');
+    expect(resolveDeviceKind({ id: 'p1', name: 'Asterisk-PBX', type: 'host' })).toBe('pbx');
+    expect(resolveDeviceKind({ id: 'p2', name: 'UCM6202', type: 'host' })).toBe('pbx');
+    expect(resolveDeviceKind({ id: 'b1', name: 'iDRAC-Srv1', type: 'host' })).toBe('bmc');
+    expect(resolveDeviceKind({ id: 'b2', name: 'iLO-HP', type: 'host' })).toBe('bmc');
+    expect(resolveDeviceKind({ id: 'ra1', name: 'AirFiber-5X', type: 'host' })).toBe('radio');
+    expect(resolveDeviceKind({ id: 'ra2', name: 'LHG-5', type: 'host' })).toBe('radio');
+    expect(resolveDeviceKind({ id: 'sat1', name: 'Starlink-Main', type: 'host' })).toBe(
+      'satellite'
+    );
+    expect(resolveDeviceKind({ id: 'm1', name: 'Chromecast-Living', type: 'wifi_client' })).toBe(
+      'media'
+    );
+    expect(resolveDeviceKind({ id: 'm2', name: 'Apple-TV', type: 'wifi_client' })).toBe('media');
+    expect(resolveDeviceKind({ id: 'rb1', name: 'Roborock-S7', type: 'wifi_client' })).toBe(
+      'robot'
+    );
+    expect(resolveDeviceKind({ id: 'pr3', name: 'Bambu-X1C', type: 'wifi_client' })).toBe(
+      'printer3d'
+    );
+    expect(resolveDeviceKind({ id: 'ac1', name: 'ZKTeco-Acceso', type: 'host' })).toBe('access');
+    expect(resolveDeviceKind({ id: 'ct1', name: 'Docker-Host', type: 'host' })).toBe('container');
+  });
+
+  it('keeps hover tooltip compact, omits drawer-only fields, keeps drift alerts, and re-clamps async activity height', async () => {
+    const host = document.createElement('div');
+    Object.defineProperty(host, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 800, height: 420 })
+    });
+    const tip = document.createElement('div');
+    document.body.append(host, tip);
+
+    let mockHeight = 180;
+    Object.defineProperty(tip, 'offsetWidth', { configurable: true, get: () => 300 });
+    Object.defineProperty(tip, 'offsetHeight', { configurable: true, get: () => mockHeight });
+
+    const heavyNas: TopologyNode = {
+      id: 'dev:24:5E:BE:41:1C:DE',
+      name: 'NAS Franco',
+      host_name: 'FRANCO-NAS',
+      type: 'host',
+      ip: '192.168.88.200',
+      mac: '24:5E:BE:41:1C:DE',
+      vendor: 'QNAP Systems, Inc.',
+      status: 'up',
+      source: 'snmpv3',
+      model: 'TS-251D',
+      serial_number: 'Q208B33469',
+      firmware_version: '5.2.11',
+      host_description: 'Homelab',
+      host_description_present: true,
+      sys_contact: 'admin',
+      load_avg: '7.70 · 6.45 · 4.53',
+      sys_descr: 'Linux TS-X53D 5.2.11.3683',
+      cpu_pct: 100,
+      mem_used_pct: 39.2,
+      memory_used_mb: 3838,
+      memory_avail_mb: 5956,
+      temp_c: 64,
+      hdd_temp_c: 44,
+      fan_rpm: 3529,
+      storage_used_pct: 48.3,
+      last_seen_ts: 1798861573,
+      uptime_sec: 6240
+    };
+    const link: TopologyLink = {
+      source: 'switch',
+      target: heavyNas.id,
+      label: 'Port2 (FRANCO-NAS)',
+      status: 'up'
+    };
+
+    showTooltip(tip, host, { clientX: 200, clientY: 200 }, heavyNas, link);
+    const chipKeys = [...tip.querySelectorAll('.sb-tt-chip-k')].map((el) => el.textContent);
+    expect(chipKeys).toContain('Disco');
+    const rowKeys = [...tip.querySelectorAll('.sb-tt-row-k')].map((el) => el.textContent);
+    expect(rowKeys).toContain('MAC');
+    expect(rowKeys).toContain('Modelo');
+    expect(rowKeys).toContain('Enlace');
+    expect(rowKeys).not.toContain('Número de serie');
+    expect(rowKeys).not.toContain('Firmware');
+    expect(rowKeys).not.toContain('Contacto (SNMP)');
+    expect(rowKeys).not.toContain('Carga (1/5/15m)');
+    expect(rowKeys).not.toContain('Sistema');
+    expect(rowKeys).not.toContain('Fuente');
+    expect(rowKeys).not.toContain('Descripción del equipo');
+    expect(tip.querySelector('.sb-tt-more-hint')?.textContent).toBe('Clic para ver ficha completa');
+
+    // Critical description drift MUST remain visible on hover
+    const driftNas: TopologyNode = {
+      ...heavyNas,
+      id: 'dev:24:5E:BE:41:1C:DF',
+      host_description: 'MODIFICADA',
+      approved_host_description: 'Homelab',
+      host_description_changed: true
+    };
+    showTooltip(tip, host, { clientX: 200, clientY: 200 }, driftNas, link);
+    const driftRowKeys = [...tip.querySelectorAll('.sb-tt-row-k')].map((el) => el.textContent);
+    expect(driftRowKeys).toContain('Descripción del equipo');
+
+    // Async activity load must re-measure tooltip height and re-clamp translate3d Y inside host
+    const rafQueue: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    globalThis.cancelAnimationFrame = () => {};
+    try {
+      const fetchFn = vi.fn(async () => {
+        mockHeight = 350;
+        return new Response(
+          JSON.stringify({
+            node_id: 'dev:24:5E:BE:41:1C:E0',
+            from_ts: 1798775000,
+            to_ts: 1798861573,
+            retention_days: 30,
+            uptime_pct: 100,
+            online_sec: 86400,
+            transitions: 0,
+            intervals: [{ start_ts: 1798775000, end_ts: null, state: 'up' }]
+          }),
+          { status: 200 }
+        );
+      });
+      const asyncNode: TopologyNode = {
+        ...heavyNas,
+        id: 'dev:24:5E:BE:41:1C:E0'
+      };
+      mockHeight = 160;
+      showTooltip(tip, host, { clientX: 120, clientY: 200 }, asyncNode, link, null, undefined, {
+        baseUrl: 'http://127.0.0.1:8010',
+        fetchFn
+      });
+      while (rafQueue.length > 0) rafQueue.shift()?.(0);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      while (rafQueue.length > 0) rafQueue.shift()?.(0);
+      const match = /translate3d\([^,]+,\s*(-?\d+)px/.exec(tip.style.transform);
+      expect(match).not.toBeNull();
+      const clampedY = Number(match?.[1] ?? 9999);
+      expect(clampedY + 350).toBeLessThanOrEqual(420);
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+      host.remove();
+      tip.remove();
+    }
+  });
+
   it('uses inline Font Awesome SVGs instead of Unicode UI control glyphs', () => {
     const panel = document.createElement('aside');
     renderDetailPanel(panel, ROUTER, undefined, () => {});
@@ -1044,74 +1244,22 @@ describe('ui/plugin', () => {
     widget.destroy();
   });
 
-  it('renders custom icon dropdown picker with inline FA SVG previews for every option', async () => {
-    const saveMock = vi.fn().mockResolvedValue(true);
+  it('does not render legacy Clasificación del equipo picker inside detailPanel (Option A1)', () => {
     const panel = document.createElement('aside');
     renderDetailPanel(
       panel,
       { id: 'h1', name: 'IMP-CONTABLE', type: 'host', vendor: 'Epson' },
       undefined,
-      () => {},
-      undefined,
-      undefined,
-      undefined,
-      saveMock
+      () => {}
     );
-    const trigger = panel.querySelector<HTMLButtonElement>('.sb-dp-icon-trigger');
-    const menu = panel.querySelector<HTMLElement>('.sb-dp-icon-menu');
-    expect(trigger).not.toBeNull();
-    expect(menu).not.toBeNull();
-    expect(trigger?.querySelector('svg path')).not.toBeNull();
-    expect(menu?.classList.contains('sb-hidden')).toBe(true);
-
-    trigger?.click();
-    expect(menu?.classList.contains('sb-hidden')).toBe(false);
-    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
-
-    const opts = menu?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [];
-    expect(opts).toHaveLength(DEVICE_KINDS.length + 1); // Automático + all DeviceKinds
-    for (const opt of opts) {
-      expect(opt.querySelector('svg path')).not.toBeNull();
-    }
-
-    const laptopOpt = [...opts].find((o) => o.dataset.value === 'laptop');
-    laptopOpt?.click();
-    await Promise.resolve();
-    expect(saveMock).toHaveBeenCalledWith('h1', 'laptop');
-    expect(menu?.classList.contains('sb-hidden')).toBe(true);
-
-    // Type-to-filter combobox: typing on trigger opens menu, filters accent-insensitively, shows empty state
-    trigger?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true })
-    );
-    expect(menu?.classList.contains('sb-hidden')).toBe(false);
-    const search = menu?.querySelector<HTMLInputElement>('.sb-dp-icon-search');
-    const empty = menu?.querySelector<HTMLElement>('.sb-dp-icon-empty');
-    expect(search?.value).toBe('c');
-
-    if (search) {
-      search.value = 'camara';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    const visibleCam = [...opts].filter((o) => !o.classList.contains('sb-hidden'));
-    expect(visibleCam.some((o) => o.dataset.value === 'camera')).toBe(true);
-    expect(empty?.classList.contains('sb-hidden')).toBe(true);
-
-    if (search) {
-      search.value = 'zzzz-no-match';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    expect(empty?.classList.contains('sb-hidden')).toBe(false);
-
-    if (search) {
-      search.value = 'nas';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-      search.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
-      );
-    }
-    await Promise.resolve();
-    expect(saveMock).toHaveBeenCalledWith('h1', 'nas');
+    expect(panel.querySelector('.sb-dp-icon-trigger')).toBeNull();
+    expect(panel.querySelector('.sb-dp-icon-menu')).toBeNull();
+    const templateCard = panel.querySelector('.sb-dp-template-card');
+    expect(templateCard).not.toBeNull();
+    expect(templateCard?.querySelector('.sb-dp-profile-slot')).not.toBeNull();
+    expect(templateCard?.querySelector('.sb-dp-vault-slot')).not.toBeNull();
+    const configPane = panel.querySelector('#sb-dp-panel-config');
+    expect(configPane?.firstElementChild).toBe(templateCard);
   });
 
   it('keeps taller host beside single switch above its trunk and keeps public hosts below WAN pills', () => {
@@ -1344,7 +1492,6 @@ describe('ui/plugin', () => {
       onSaveRouterIntruderPolicy,
       undefined,
       undefined,
-      undefined,
       2
     );
     const firstFieldset = panel.querySelector('fieldset');
@@ -1361,7 +1508,6 @@ describe('ui/plugin', () => {
       onSaveRouterIntruderPolicy,
       undefined,
       undefined,
-      undefined,
       2
     );
     expect(panel.querySelector('fieldset')).toBe(firstFieldset);
@@ -1375,7 +1521,6 @@ describe('ui/plugin', () => {
       onSaveNodeState,
       undefined,
       onSaveRouterIntruderPolicy,
-      undefined,
       undefined,
       undefined,
       5

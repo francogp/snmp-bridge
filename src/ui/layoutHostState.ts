@@ -18,7 +18,9 @@ export function hasBottomAnchorTab(node: TopologyNode): boolean {
  * Critical and intruder nodes always stay in the primary visible group.
  */
 export function isInactiveOrArpHost(node: TopologyNode): boolean {
-  if (node.alert_mode === 'critical' || node.is_intruder) return false;
+  if (node.alert_mode === 'critical' || node.is_intruder || node.host_description_changed) {
+    return false;
+  }
   if (node.source?.startsWith('anchored+') && node.status === 'up') return false;
   if (node.wol_enabled === true && node.wol_standby === true) return false;
   if (

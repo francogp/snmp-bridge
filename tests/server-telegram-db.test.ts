@@ -1,7 +1,3 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
 import { resolveTelegramSettings } from '../src/server/config.ts';
@@ -21,19 +17,12 @@ import {
   upsertUserTelegramSettings
 } from '../src/server/telegramDb.ts';
 import { DEFAULT_THRESHOLDS } from '../src/shared/thresholds.ts';
+import { createTempDbFixture } from './helpers/tempDb.ts';
 
-const tempDirs: string[] = [];
-
-function makeTempDbPath(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'sb-tg-db-'));
-  tempDirs.push(dir);
-  return join(dir, 'metrics.db');
-}
+const { makeTempDbPath, cleanup: cleanupTempDbs } = createTempDbFixture('sb-tg-db-');
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  cleanupTempDbs();
 });
 
 describe('Phase 2: config.resolveTelegramSettings & SQLite v8 telegramDb', () => {
@@ -88,8 +77,8 @@ describe('Phase 2: config.resolveTelegramSettings & SQLite v8 telegramDb', () =>
 
     const reopened = new MetricsDB(dbPath, 7);
     reopened.open();
-    expect(SCHEMA_VERSION).toBe(21);
-    expect(reopened.getMeta('schema_version')).toBe('21');
+    expect(SCHEMA_VERSION).toBe(30);
+    expect(reopened.getMeta('schema_version')).toBe('30');
     const migrated = JSON.parse(reopened.getMeta('ui_thresholds_v1') ?? '{}') as {
       global: Record<string, unknown>;
       by_kind: Record<string, Record<string, unknown>>;

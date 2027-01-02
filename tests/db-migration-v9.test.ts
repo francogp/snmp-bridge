@@ -73,11 +73,11 @@ describe('SQLite v8 -> v9 migration and usersDb', () => {
     upgraded.open();
     const conn = upgraded.getConnection();
 
-    expect(SCHEMA_VERSION).toBe(21);
+    expect(SCHEMA_VERSION).toBe(30);
     const verRow = conn.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string;
     };
-    expect(verRow.value).toBe('21');
+    expect(verRow.value).toBe('30');
 
     // auth_users and index exist
     const indexes = conn

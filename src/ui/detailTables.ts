@@ -651,6 +651,86 @@ function appendPrinterSections(
   appendPrinterCoversAndAlerts(panel, p);
 }
 
+function appendHwBoardAndCpu(
+  hw: NonNullable<TopologyNode['hardware']>,
+  addRow: (comp: string, detail: string) => void
+): void {
+  if (hw.board) {
+    const bParts = [hw.board.manufacturer, hw.board.product].filter(Boolean).join(' ');
+    const biosParts = [hw.board.bios_vendor, hw.board.bios_version, hw.board.bios_date]
+      .filter(Boolean)
+      .join(' ');
+    if (bParts) addRow('Placa madre', bParts);
+    if (hw.board.serial) addRow('Serie placa', hw.board.serial);
+    if (biosParts) addRow('BIOS', biosParts);
+  }
+  for (const cpu of hw.cpu ?? []) {
+    const meta: string[] = [];
+    if (cpu.cores !== null && cpu.cores !== undefined) {
+      meta.push(
+        cpu.threads !== null && cpu.threads !== undefined
+          ? `${String(cpu.cores)}C/${String(cpu.threads)}T`
+          : `${String(cpu.cores)}C`
+      );
+    }
+    if (cpu.max_mhz !== null && cpu.max_mhz !== undefined) meta.push(`${String(cpu.max_mhz)} MHz`);
+    addRow('CPU', meta.length > 0 ? `${cpu.model} (${meta.join(' · ')})` : cpu.model);
+  }
+}
+
+function appendHwRamGpuDisks(
+  hw: NonNullable<TopologyNode['hardware']>,
+  addRow: (comp: string, detail: string) => void
+): void {
+  for (const ram of hw.ram_modules ?? []) {
+    const parts = [`${String(ram.size_gb)} GB`];
+    if (ram.type) parts.push(ram.type);
+    if (ram.speed_mhz !== null && ram.speed_mhz !== undefined) {
+      parts.push(`${String(ram.speed_mhz)} MHz`);
+    }
+    if (ram.manufacturer) parts.push(ram.manufacturer);
+    if (ram.part_number) parts.push(ram.part_number);
+    addRow(`RAM (${ram.slot})`, parts.join(' · '));
+  }
+  for (const gpu of hw.gpus ?? []) {
+    const detail =
+      gpu.vram_gb !== null && gpu.vram_gb !== undefined
+        ? `${gpu.name} (${String(gpu.vram_gb)} GB)`
+        : gpu.name;
+    addRow('GPU', detail);
+  }
+  for (const disk of hw.disks ?? []) {
+    const parts: string[] = [`${String(disk.size_gb)} GB`];
+    if (disk.media_type) parts.push(disk.media_type);
+    if (disk.bus) parts.push(disk.bus);
+    if (disk.health) parts.push(disk.health);
+    addRow('Disco físico', `${disk.model} (${parts.join(' · ')})`);
+  }
+}
+
+function appendHardwareSection(panel: HTMLElement, node: TopologyNode): void {
+  const hw = node.hardware;
+  if (!hw) return;
+  const hasAny =
+    (hw.cpu?.length ?? 0) > 0 ||
+    Boolean(hw.board) ||
+    (hw.ram_modules?.length ?? 0) > 0 ||
+    (hw.gpus?.length ?? 0) > 0 ||
+    (hw.disks?.length ?? 0) > 0;
+  if (!hasAny) return;
+  panel.appendChild(hEl('div', 'sb-dp-sec', 'Hardware'));
+  const tbl = createDetailTable(['Componente', 'Detalle']);
+  const addRow = (comp: string, detail: string): void => {
+    const tr = hEl('tr');
+    tr.appendChild(hEl('td', '', comp));
+    tr.appendChild(hEl('td', '', detail));
+    tbl.appendChild(tr);
+  };
+  appendHwBoardAndCpu(hw, addRow);
+  appendHwRamGpuDisks(hw, addRow);
+  panel.appendChild(tbl);
+}
+
 export function appendDetailSections(
   panel: HTMLElement,
   node: TopologyNode,
@@ -664,6 +744,7 @@ export function appendDetailSections(
     appendRouterQueues(panel, node);
   } else if (node.type === 'ap') appendApPorts(panel, node);
   appendPrinterSections(panel, node, onOpenHistory, thresholdsConfig);
+  appendHardwareSection(panel, node);
   appendHddSection(panel, node);
   appendStorageSection(panel, node);
 }

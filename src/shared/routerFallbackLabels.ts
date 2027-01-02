@@ -1,7 +1,7 @@
 /**
  * Single source of truth for synthetic router fallback link labels shared between server and UI.
  */
-type RouterFallbackStatsKind = 'snmpv1' | 'snmpv2c' | 'snmpv3' | 'win_exporter';
+type RouterFallbackStatsKind = 'snmpv1' | 'snmpv2c' | 'snmpv3' | 'win_exporter' | 'node_exporter';
 
 const ROUTER_FALLBACK_STATS_LABELS: Readonly<
   Record<RouterFallbackStatsKind, { readonly lan: string; readonly wan: string }>
@@ -9,7 +9,8 @@ const ROUTER_FALLBACK_STATS_LABELS: Readonly<
   snmpv1: { lan: 'SNMPv1', wan: 'WAN / SNMPv1' },
   snmpv2c: { lan: 'SNMPv2c', wan: 'WAN / SNMPv2c' },
   snmpv3: { lan: 'SNMPv3', wan: 'WAN / SNMPv3' },
-  win_exporter: { lan: 'win_exporter', wan: 'WAN / win_exporter' }
+  win_exporter: { lan: 'win_exporter', wan: 'WAN / win_exporter' },
+  node_exporter: { lan: 'node_exporter', wan: 'WAN / node_exporter' }
 };
 
 const ROUTER_FALLBACK_ARP_LABEL = 'Caché ARP';

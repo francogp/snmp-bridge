@@ -4,13 +4,12 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { createClientDispatcher } from '../src/server/httpClient.ts';
 import { createAppServer, verifyApiKey } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
-import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { loginTestAdmin, TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 
@@ -38,7 +37,7 @@ describe('server/security', () => {
 
     const dir = mkdtempSync(join(tmpdir(), 'sb_http_'));
     tempDirs.push(dir);
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-token-value-1234567890abcdef',
       DB_PATH: join(dir, 'metrics.db'),

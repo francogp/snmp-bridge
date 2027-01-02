@@ -28,7 +28,8 @@ export interface AlertCategoryDescriptor {
     | 'printer_supply'
     | 'printer_fault'
     | 'link_quality'
-    | 'label_drift';
+    | 'label_drift'
+    | 'protocol_missing';
   readonly icon: AlertIconKey;
   readonly label: string;
   readonly telegramLabel: string;
@@ -195,7 +196,7 @@ export const ALERT_CATEGORY_REGISTRY = [
     telegramScope: 'node',
     telegramMinLevel: 'crit',
     defaultMode: 'alert_and_recovery',
-    appliesToNode: (_node, kind) => kind === 'router' || kind === 'switch'
+    appliesToNode: (_node, kind) => kind === 'router' || kind === 'switch' || kind === 'firewall'
   },
   {
     id: 'label_drift',
@@ -206,6 +207,16 @@ export const ALERT_CATEGORY_REGISTRY = [
     telegramMinLevel: 'warn',
     defaultMode: 'off',
     appliesToNode: (node) => isLabelDriftEligibleType(node.type)
+  },
+  {
+    id: 'protocol_missing',
+    icon: 'warn',
+    label: 'Protocolo',
+    telegramLabel: 'Protocolo sin respuesta',
+    telegramScope: 'node',
+    telegramMinLevel: 'crit',
+    defaultMode: 'off',
+    appliesToNode: (node) => Boolean(node.device_profile_id)
   }
 ] as const satisfies readonly AlertCategoryDescriptor[];
 

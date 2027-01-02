@@ -16,14 +16,15 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
 import { type AuthRole, MAX_AUTH_PASSWORD_LEN, MAX_AUTH_USERNAME_LEN } from '../shared/auth.ts';
-import { isDeviceKind } from '../shared/deviceKinds.ts';
 import { isNodeNamePreference } from '../shared/nodeDisplayName.ts';
 import { validateSettingsUpdatePatch } from '../shared/thresholds.ts';
 import { isAlertMode } from '../shared/types.ts';
 import { handleActivityRoute } from './activityRoutes.ts';
 import { AuthService, type ResolvedSession } from './auth.ts';
 import { isIpAllowed, loadSettings, type Settings } from './config.ts';
+import { CredentialVault } from './credentialVault.ts';
 import { assertValidNodeId, LocationMutationError, MetricsDB, normalizeNodeText } from './db.ts';
+import { handleDeviceProfileRoute } from './deviceProfileRoutes.ts';
 import { recordServerError } from './errorLogDb.ts';
 import { handleErrorLogRoute } from './errorLogRoutes.ts';
 import {
@@ -41,6 +42,8 @@ import { handleTelegramSendLogRoute } from './telegramSendLogRoutes.ts';
 import { handleTopologyMoveLogRoute } from './topologyMoveLogRoutes.ts';
 import { TplinkClient } from './tplinkClient.ts';
 import { handleUserRoute } from './userRoutes.ts';
+import { handleVaultRoute } from './vaultRoutes.ts';
+import { materializeSettingsFromVault } from './vaultRuntime.ts';
 
 const gzipAsync = promisify(gzip);
 
@@ -176,6 +179,7 @@ function handleDbBackupRoute(
 export interface AppServerDeps {
   readonly auth?: AuthService;
   readonly historyExecutor?: HistoryExecutor;
+  readonly vault?: CredentialVault;
 }
 
 function withRenewedCookie(
@@ -639,8 +643,8 @@ async function dispatchTopologyNodeMutation(
     await handleSetRouterIntruderPolicy(req, res, state);
     return true;
   }
-  if (pathname === '/topology/icon-kind' && method === 'PUT') {
-    await handleSetNodeIconKind(req, res, state);
+  if (pathname === '/topology/node/approve-description' && method === 'POST') {
+    await handleApproveNodeDescription(req, res, state);
     return true;
   }
   if (pathname === '/topology/node-wol' && method === 'PUT') {
@@ -720,6 +724,7 @@ async function handleAuthRoute(
       auth.toSessionPayload({
         session: result.session,
         rawToken: result.rawToken,
+        tokenHash: createHash('sha256').update(result.rawToken, 'utf8').digest('hex'),
         shouldRenewCookie: false
       }),
       { 'Set-Cookie': auth.buildSessionCookie(result.rawToken, req) }
@@ -776,6 +781,47 @@ async function dispatchAdminAndAccountRoutes(opts: {
   return handleUserRoute(req, res, url.pathname, method, state, auth, resolvedUser, jsonRouteCtx);
 }
 
+function buildJsonRouteCtx(): Parameters<typeof dispatchAdminAndAccountRoutes>[0]['jsonRouteCtx'] {
+  return {
+    sendJson,
+    readRawJsonBody: async (r: IncomingMessage, maxBytes?: number) => {
+      try {
+        return { status: HTTP_OK, body: await readRawJsonBody(r, maxBytes) };
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message === 'Request body too large') {
+          return { status: HTTP_PAYLOAD_TOO_LARGE, body: null };
+        }
+        return { status: HTTP_BAD_REQUEST, body: null };
+      }
+    },
+    passesJsonCsrfGates
+  };
+}
+
+async function dispatchVaultRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  resolved: ReturnType<AuthService['resolveSession']>,
+  settings: Settings,
+  state: BridgeState,
+  auth: AuthService,
+  vault: CredentialVault,
+  jsonRouteCtx: Parameters<typeof dispatchAdminAndAccountRoutes>[0]['jsonRouteCtx']
+): Promise<boolean> {
+  return handleVaultRoute(req, res, url, req.socket.remoteAddress ?? '', resolved, {
+    auth,
+    db: state.db,
+    vault,
+    jsonCtx: jsonRouteCtx,
+    getLanCidrs: () => state.s.lanCidrs.map((c) => c.raw),
+    reloadAfterMutation: async (scope) => {
+      const next = materializeSettingsFromVault(settings, vault, state.db.getSensorDhcpAllowlist());
+      state.reloadVaultSettings(next, scope);
+    }
+  });
+}
+
 async function handleTopologyRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -784,7 +830,8 @@ async function handleTopologyRequest(
   settings: Settings,
   state: BridgeState,
   auth: AuthService,
-  historyExecutor: HistoryExecutor
+  historyExecutor: HistoryExecutor,
+  vault?: CredentialVault
 ): Promise<void> {
   const remoteIp = req.socket.remoteAddress ?? '';
   if (!isIpAllowed(remoteIp, settings.allowedCidrs)) {
@@ -808,23 +855,47 @@ async function handleTopologyRequest(
   if (resolved?.shouldRenewCookie) {
     res.setHeader('Set-Cookie', auth.buildSessionCookie(resolved.rawToken, req));
   }
-  const jsonRouteCtx = {
-    sendJson,
-    readRawJsonBody: async (r: IncomingMessage, maxBytes?: number) => {
-      try {
-        return { status: HTTP_OK, body: await readRawJsonBody(r, maxBytes) };
-      } catch (err: unknown) {
-        if (err instanceof Error && err.message === 'Request body too large') {
-          return { status: HTTP_PAYLOAD_TOO_LARGE, body: null };
-        }
-        return { status: HTTP_BAD_REQUEST, body: null };
-      }
-    },
-    passesJsonCsrfGates
-  };
+  const jsonRouteCtx = buildJsonRouteCtx();
   const resolvedUser = resolved
     ? { username: resolved.session.username, role: resolved.session.role }
     : null;
+  if (
+    await handleDeviceProfileRoute(req, res, url, resolved, {
+      db: state.db,
+      jsonCtx: jsonRouteCtx,
+      getLanCidrs: () => state.s.lanCidrs.map((c) => c.raw),
+      afterMutation: async (reloadVault) => {
+        state.reloadPersistedState();
+        if (reloadVault && vault) {
+          const next = materializeSettingsFromVault(
+            settings,
+            vault,
+            state.db.getSensorDhcpAllowlist()
+          );
+          state.reloadVaultSettings(next, 'all');
+        }
+        state.rebuildTopology();
+      }
+    })
+  ) {
+    return;
+  }
+  if (
+    vault &&
+    (await dispatchVaultRequest(
+      req,
+      res,
+      url,
+      resolved,
+      settings,
+      state,
+      auth,
+      vault,
+      jsonRouteCtx
+    ))
+  ) {
+    return;
+  }
   if (
     await dispatchAdminAndAccountRoutes({
       req,
@@ -844,6 +915,21 @@ async function handleTopologyRequest(
     sendJson(res, HTTP_FORBIDDEN, { detail: 'Admin role required' });
     return;
   }
+  if (await dispatchTopologyDataRoutes(req, res, url, pathname, method, state, historyExecutor)) {
+    return;
+  }
+  sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
+}
+
+async function dispatchTopologyDataRoutes(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  pathname: string,
+  method: string,
+  state: BridgeState,
+  historyExecutor: HistoryExecutor
+): Promise<boolean> {
   if (pathname === '/topology/data' && method === 'GET') {
     sendCachedBuffer(
       req,
@@ -856,7 +942,7 @@ async function handleTopologyRequest(
       'application/json; charset=utf-8',
       'no-store'
     );
-    return;
+    return true;
   }
   if (pathname === '/topology/refresh' && method === 'POST') {
     const result = await state.forceRefresh();
@@ -866,23 +952,24 @@ async function handleTopologyRequest(
       { ...result, topology: state.getTopologyPayload() },
       { ETag: state.topologyEtag }
     );
-    return;
+    return true;
   }
   if (dispatchTopologyReadRoute(res, pathname, method, state)) {
-    return;
+    return true;
   }
   if (pathname === '/topology/settings' && (method === 'GET' || method === 'PUT')) {
+    if (method === 'PUT' && !passesJsonCsrfGates(req, res)) return true;
     await handleTopologySettings(req, res, method, state);
-    return;
+    return true;
   }
   if (await dispatchTopologyNodeMutation(req, res, pathname, method, state)) {
-    return;
+    return true;
   }
   if (pathname === '/topology/history' && method === 'GET') {
     await serveHistoryResponse(req, res, state, historyExecutor, url);
-    return;
+    return true;
   }
-  sendJson(res, HTTP_NOT_FOUND, { detail: 'Not Found' });
+  return false;
 }
 
 function dispatchTopologyReadRoute(
@@ -1214,22 +1301,14 @@ async function handleSetNodeLocation(
   }
 }
 
-async function handleSetNodeIconKind(
+async function handleApproveNodeDescription(
   req: IncomingMessage,
   res: ServerResponse,
   state: BridgeState
 ): Promise<void> {
   const parsed = await readValidatedNodeBody(req, res);
   if (!parsed) return;
-  const rawKind = parsed.body.icon_kind;
-  if (rawKind !== null && !isDeviceKind(rawKind)) {
-    sendJson(res, HTTP_BAD_REQUEST, {
-      detail: 'Expected { id: string, icon_kind: DeviceKind | null }'
-    });
-    return;
-  }
-  const iconKind = rawKind === null ? null : rawKind;
-  sendNodeMutationResult(res, () => state.setNodeIconKind(parsed.validId, iconKind));
+  sendNodeMutationResult(res, () => state.approveNodeHostDescription(parsed.validId));
 }
 
 async function handleSetNodeCustomName(
@@ -1432,7 +1511,8 @@ async function dispatchRequest(
   settings: Settings,
   state: BridgeState,
   auth: AuthService,
-  historyExecutor: HistoryExecutor
+  historyExecutor: HistoryExecutor,
+  vault?: CredentialVault
 ): Promise<void> {
   const method = req.method ?? 'GET';
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
@@ -1464,7 +1544,15 @@ async function dispatchRequest(
     return;
   }
   if (pathname === '/api/sensor/events' && method === 'POST') {
-    await handleSensorEventsPost(req, res, settings, state, readRawJsonBody, sendJson);
+    await handleSensorEventsPost(
+      req,
+      res,
+      state.s,
+      state,
+      readRawJsonBody,
+      sendJson,
+      vault ? (sensorId, token) => vault.verifySensorTokenHash(sensorId, token) : undefined
+    );
     return;
   }
   if (pathname.startsWith('/api/')) {
@@ -1472,7 +1560,17 @@ async function dispatchRequest(
     return;
   }
   if (pathname.startsWith('/topology')) {
-    await handleTopologyRequest(req, res, url, method, settings, state, auth, historyExecutor);
+    await handleTopologyRequest(
+      req,
+      res,
+      url,
+      method,
+      settings,
+      state,
+      auth,
+      historyExecutor,
+      vault
+    );
     return;
   }
   if (
@@ -1496,33 +1594,43 @@ export function createAppServer(
     (usernameLower, chatId) => auth.isDeliveryAuthorized(usernameLower, chatId)
   );
   const historyExecutor = deps?.historyExecutor ?? createInlineHistoryExecutor(state.db);
+  const vault = deps?.vault;
   return createServer((req, res) => {
-    void dispatchRequest(req, res, settings, state, auth, historyExecutor).catch((err: unknown) => {
-      console.error('[http] Unhandled request error:', err);
-      const loggedId = recordServerError(state.db.getConnection(), 'http', err, {
-        method: req.method ?? 'UNKNOWN',
-        url: req.url ?? '/'
-      });
-      if (!res.headersSent) {
-        sendJson(
-          res,
-          HTTP_INTERNAL_ERROR,
-          { detail: 'Internal error' },
-          loggedId !== null ? { 'X-Error-Logged': '1' } : undefined
-        );
+    void dispatchRequest(req, res, settings, state, auth, historyExecutor, vault).catch(
+      (err: unknown) => {
+        console.error('[http] Unhandled request error:', err);
+        const loggedId = recordServerError(state.db.getConnection(), 'http', err, {
+          method: req.method ?? 'UNKNOWN',
+          url: req.url ?? '/'
+        });
+        if (!res.headersSent) {
+          sendJson(
+            res,
+            HTTP_INTERNAL_ERROR,
+            { detail: 'Internal error' },
+            loggedId !== null ? { 'X-Error-Logged': '1' } : undefined
+          );
+        }
       }
-    });
+    );
   });
 }
 
 export async function startServer(): Promise<void> {
-  const settings = loadSettings();
-  const db = new MetricsDB(settings.dbPath, settings.retentionDays);
+  const baseSettings = loadSettings();
+  const db = new MetricsDB(baseSettings.dbPath, baseSettings.retentionDays);
+  db.open();
+  const vault = new CredentialVault(
+    db.getConnection(),
+    baseSettings.vaultMasterKey,
+    baseSettings.vaultMasterKeyPrevious
+  );
+  vault.rewrapAllIfNeeded('system', 'local');
+  const settings = materializeSettingsFromVault(baseSettings, vault, db.getSensorDhcpAllowlist());
   const snmp = new SnmpClient(settings);
   const tplink = new TplinkClient(settings);
   const state = new BridgeState(settings, db, snmp, tplink);
 
-  db.open();
   const auth = new AuthService(settings, db);
   state.setAuthAccountHooks(
     () => auth.listActiveAccountContacts(),
@@ -1532,7 +1640,7 @@ export async function startServer(): Promise<void> {
   snmp.setup();
   state.start();
 
-  const server = createAppServer(settings, state, { auth, historyExecutor });
+  const server = createAppServer(baseSettings, state, { auth, historyExecutor, vault });
   let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) return;
@@ -1544,6 +1652,7 @@ export async function startServer(): Promise<void> {
     await historyExecutor.close();
     await tplink.shutdown();
     await snmp.cleanup();
+    vault.dispose();
     db.close();
     server.close();
   };

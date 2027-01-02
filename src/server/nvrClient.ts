@@ -5,7 +5,7 @@ import { XMLParser } from 'fast-xml-parser';
 
 import { sanitizeSerialNumber } from '../shared/deviceIdentity.ts';
 import { normalizeMac } from '../shared/mac.ts';
-import type { Settings } from './config.ts';
+import type { NvrTarget } from './config.ts';
 import { DigestHttpSession } from './httpClient.ts';
 
 const xmlParser = new XMLParser({
@@ -274,14 +274,14 @@ export function parseSmartStatus(xmlText: string): NvrSmartStatus {
   };
 }
 
-export async function collectNvr(settings: Settings): Promise<NvrPayload> {
-  const host = settings.nvrHost.trim().replace(/\/+$/, '');
+export async function collectNvr(target: NvrTarget): Promise<NvrPayload> {
+  const host = target.host.trim().replace(/\/+$/, '');
   const base = host.startsWith('http://') || host.startsWith('https://') ? host : `https://${host}`;
   const session = new DigestHttpSession(
-    settings.nvrIsapiUser,
-    settings.nvrIsapiPass,
-    settings.nvrIsapiVerifyTls,
-    settings.nvrTimeout * 1000
+    target.user,
+    target.pass,
+    target.verifyTls,
+    target.timeoutSec * 1000
   );
   const isapiUrl = (endpoint: string): string => new URL(endpoint, base).toString();
   try {

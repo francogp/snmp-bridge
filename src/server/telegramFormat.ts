@@ -20,7 +20,8 @@ const TELEGRAM_ALERT_EMOJI = {
   printer_supply: '🖨️',
   printer_fault: '⚠️',
   link_quality: '🔌',
-  label_drift: '🏷️'
+  label_drift: '🏷️',
+  protocol_missing: '❗'
 } as const satisfies Record<TelegramNodeAlertKey, string>;
 
 const TELEGRAM_GLOBAL_EVENT_EMOJI = {

@@ -7,7 +7,6 @@ import { Readable } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB, SCHEMA_VERSION } from '../src/server/db.ts';
 import {
   clearErrorLogs,
@@ -23,6 +22,7 @@ import {
   queryTopologyMoveLogs
 } from '../src/server/topologyMoveLogDb.ts';
 import { handleTopologyMoveLogRoute } from '../src/server/topologyMoveLogRoutes.ts';
+import { loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const openedDbs: MetricsDB[] = [];
@@ -61,12 +61,12 @@ describe('topology_move_logs persistence, v12->v13 migration & configurable quot
       SWITCH_ENABLED: 'false',
       ALLOWED_CIDRS: '127.0.0.1/32'
     };
-    const def = loadSettings(baseEnv);
+    const def = loadTestSettings(baseEnv);
     expect(def.errorLogMaxServer).toBe(700);
     expect(def.errorLogMaxClient).toBe(300);
     expect(def.topologyMoveLogMaxRows).toBe(1000);
 
-    const custom = loadSettings({
+    const custom = loadTestSettings({
       ...baseEnv,
       ERROR_LOG_MAX_SERVER: '50',
       ERROR_LOG_MAX_CLIENT: '20',
@@ -101,11 +101,11 @@ describe('topology_move_logs persistence, v12->v13 migration & configurable quot
     upgraded.open();
     openedDbs.push(upgraded);
     const conn = upgraded.getConnection();
-    expect(SCHEMA_VERSION).toBe(21);
+    expect(SCHEMA_VERSION).toBe(30);
     const ver = conn.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value?: string;
     };
-    expect(ver.value).toBe('21');
+    expect(ver.value).toBe('30');
     const kept = queryErrorLogs(conn);
     expect(kept.total).toBe(1);
     expect(kept.errors[0]?.message).toBe('keep-me');
@@ -165,7 +165,7 @@ describe('topology_move_logs persistence, v12->v13 migration & configurable quot
 
   it('enforces admin RBAC, outcome validation, and CSRF DELETE on /topology/admin/topology-moves', async () => {
     const db = makeDb();
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       BRIDGE_API_KEY: 'test-bridge-api-key-0123456789abcdef',
       AUTH_ADMIN_USER: 'admin',
       AUTH_ADMIN_PASS: 'strong-pass-1234',
@@ -274,7 +274,7 @@ describe('topology_move_logs persistence, v12->v13 migration & configurable quot
         poll: async () => ({ aps: [], clients: [], stale: false, error: null, last_ok_ts: null }),
         shutdown: () => {}
       };
-      const sOn = loadSettings({ ...base, WIN_EXPORTER_ENABLED: 'true' });
+      const sOn = loadTestSettings({ ...base, WIN_EXPORTER_ENABLED: 'true' });
       const stateOn = new BridgeState(sOn, db, new SnmpClient(sOn), tplinkMock);
       const winSpyOn = vi.spyOn(stateOn, 'collectWinOnce').mockResolvedValue(undefined);
       vi.spyOn(stateOn, 'pollAllOnce').mockResolvedValue(undefined);
@@ -283,7 +283,7 @@ describe('topology_move_logs persistence, v12->v13 migration & configurable quot
       expect(winSpyOn).toHaveBeenCalledTimes(1);
       await stateOn.stop();
 
-      const sOff = loadSettings({ ...base, WIN_EXPORTER_ENABLED: 'false' });
+      const sOff = loadTestSettings({ ...base, WIN_EXPORTER_ENABLED: 'false' });
       const stateOff = new BridgeState(sOff, db, new SnmpClient(sOff), tplinkMock);
       const winSpyOff = vi.spyOn(stateOff, 'collectWinOnce').mockResolvedValue(undefined);
       vi.spyOn(stateOff, 'pollAllOnce').mockResolvedValue(undefined);

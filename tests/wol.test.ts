@@ -5,7 +5,6 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
@@ -19,7 +18,7 @@ import {
   isWolStandbyPort,
   WOL_WAKE_TIMEOUT_MS
 } from '../src/shared/wol.ts';
-import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { loginTestAdmin, TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 describe('shared/wol', () => {
   it('evaluates isNodeWolOnline strictly (arp and retained are NOT online)', () => {
@@ -78,7 +77,7 @@ describe('HTTP /topology/node-wol API & CSRF gates', () => {
     const dir = mkdtempSync(join(tmpdir(), 'snmp-bridge-wol-http-'));
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     db.open();
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'Test',
       LAN_CIDRS: '192.168.88.0/24',

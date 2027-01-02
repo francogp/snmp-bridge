@@ -16,5 +16,11 @@
     "maxCyclomatic": 25,
     "maxCognitive": 20,
     "cyclomaticPolicy": "standard"
+  },
+  "mutation": {
+    "runner": "auto",
+    "mutantsPerLine": 2,
+    "functionScope": true,
+    "typecheck": true
   }
 }

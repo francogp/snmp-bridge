@@ -60,7 +60,7 @@ export interface IngestBatchResult {
 export class SensorStore {
   private readonly maxHosts: number;
   private readonly hostTtlSec: number;
-  private readonly allowedDhcpServers: readonly AllowedDhcpRule[];
+  private allowedDhcpServers: readonly AllowedDhcpRule[];
   private readonly hosts = new Map<string, StoredHost>();
   private readonly heartbeats = new Map<string, StoredHeartbeat>();
   private readonly arpBySubnetIp = new Map<string, ArpIpObservation>();
@@ -70,6 +70,10 @@ export class SensorStore {
     this.maxHosts = opts.maxHosts;
     this.hostTtlSec = opts.hostTtlSec;
     this.allowedDhcpServers = opts.allowedDhcpServers;
+  }
+
+  public setAllowedDhcpServers(rules: readonly AllowedDhcpRule[]): void {
+    this.allowedDhcpServers = rules;
   }
 
   public ingestBatch(batch: SensorBatchPayload, nowSec: number): IngestBatchResult {

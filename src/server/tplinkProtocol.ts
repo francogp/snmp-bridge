@@ -363,7 +363,7 @@ export class TplinkRouterSGClient extends BaseTplinkClient {
       const dispatcher = getTplinkDispatcher();
       const resp = await undiciFetch(`${this.baseUrl}${path}`, {
         method: 'POST',
-        redirect: 'manual',
+        redirect: 'error',
         body,
         headers,
         signal: controller.signal,

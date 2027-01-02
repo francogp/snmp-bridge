@@ -4,23 +4,23 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { DigestHttpSession } from '../src/server/httpClient.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { computeErrorRatePerMin, computeRate } from '../src/server/pollerUtils.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
+import { loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const dbs: MetricsDB[] = [];
 
 function loadPollerLqSettings(
   overrides: Readonly<Record<string, string>> = {}
-): ReturnType<typeof loadSettings> {
+): ReturnType<typeof loadTestSettings> {
   const dir = mkdtempSync(join(tmpdir(), 'snmp-bridge-poller-lq-'));
   tempDirs.push(dir);
-  return loadSettings({
+  return loadTestSettings({
     DB_PATH: join(dir, 'metrics.sqlite'),
     BRIDGE_API_KEY: 'test-key-0123456789abcdef0123456789abcdef',
     AUTH_ADMIN_USER: 'admin',

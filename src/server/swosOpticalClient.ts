@@ -57,30 +57,45 @@ export function parseSwosSfpBody(body: string): OpticalDdmMetrics[] {
   return out;
 }
 
+export interface SwosOpticalResult {
+  readonly ok: boolean;
+  readonly entries: OpticalDdmMetrics[];
+}
+
+export async function fetchSwosOpticalStatus(
+  ip: string,
+  username: string,
+  password: string,
+  opts?: { readonly requestFn?: (url: string) => Promise<string> }
+): Promise<SwosOpticalResult> {
+  const url = `http://${ip}/sfp.b`;
+  if (opts?.requestFn) {
+    try {
+      const body = await opts.requestFn(url);
+      return { ok: true, entries: parseSwosSfpBody(body) };
+    } catch (err) {
+      console.warn(`[swos] /sfp.b failed for ${ip}: ${String(err)}`);
+      return { ok: false, entries: [] };
+    }
+  }
+  const session = new DigestHttpSession(username, password, false, SWOS_HTTP_TIMEOUT_MS);
+  try {
+    const body = await session.getText(url);
+    return { ok: true, entries: parseSwosSfpBody(body) };
+  } catch (err) {
+    console.warn(`[swos] /sfp.b failed for ${ip}: ${String(err)}`);
+    return { ok: false, entries: [] };
+  } finally {
+    await session.close();
+  }
+}
+
 export async function fetchSwosOpticalMetrics(
   ip: string,
   username: string,
   password: string,
   opts?: { readonly requestFn?: (url: string) => Promise<string> }
 ): Promise<OpticalDdmMetrics[]> {
-  const url = `http://${ip}/sfp.b`;
-  if (opts?.requestFn) {
-    try {
-      const body = await opts.requestFn(url);
-      return parseSwosSfpBody(body);
-    } catch (err) {
-      console.warn(`[swos] /sfp.b failed for ${ip}: ${String(err)}`);
-      return [];
-    }
-  }
-  const session = new DigestHttpSession(username, password, false, SWOS_HTTP_TIMEOUT_MS);
-  try {
-    const body = await session.getText(url);
-    return parseSwosSfpBody(body);
-  } catch (err) {
-    console.warn(`[swos] /sfp.b failed for ${ip}: ${String(err)}`);
-    return [];
-  } finally {
-    await session.close();
-  }
+  const result = await fetchSwosOpticalStatus(ip, username, password, opts);
+  return result.entries;
 }

@@ -1,35 +1,34 @@
 /**
- * Windows Prometheus exporter (windows_exporter :9182) parser.
+ * Windows Prometheus exporter (windows_exporter :9182) parser & probe wrapper.
  */
 import { isEligiblePhysicalMac, sanitizeSerialNumber } from '../shared/deviceIdentity.ts';
 import { normalizeMac } from '../shared/mac.ts';
-import type { StorageVolume } from '../shared/types.ts';
-import { httpGetText } from './httpClient.ts';
+import {
+  buildCommonPromHostMetrics,
+  buildStorageFromSizeFreeMaps,
+  computeCpuDeltaPct,
+  computePromMemoryAndUptime,
+  type ExporterProbeTarget,
+  isValidTemp,
+  maxOrNull,
+  MS_PER_SECOND,
+  parseHostHardwareSamples,
+  parsePromLabels,
+  parsePromSamples,
+  probePrometheusEndpoint,
+  PROM_BACKOFF_SEC,
+  type PromHostBaseMetrics,
+  type PromSample,
+  roundOneDecimal,
+  sanitizeHostDescription
+} from './promTextParser.ts';
 
-const WIN_TIMEOUT_MS = 3000;
-export const WIN_BACKOFF_SEC = 300;
-const MAX_RESPONSE_BYTES = 1_048_576;
+export { computeCpuDeltaPct };
+export const WIN_BACKOFF_SEC = PROM_BACKOFF_SEC;
 
-const LINE_RE =
-  /^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/;
-const LABEL_RE = /([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"/g;
 const VOLUME_RE = /^[A-Z]:$/;
-const BYTES_PER_GIB = 1024 ** 3;
 const KELVIN_OFFSET = 273.15;
-const MIN_VALID_TEMP = 1;
-const MAX_VALID_TEMP = 115;
-const HTTP_OK = 200;
 const TENTHS_PER_UNIT = 10;
-const HUNDREDTHS_PER_UNIT = 100;
-const PERCENT_SCALE = 100;
-const PERCENT_TENTHS_SCALE = 1000;
-const MS_PER_SECOND = 1000;
-
-interface PromSample {
-  readonly name: string;
-  readonly labelRaw: string | undefined;
-  readonly value: number;
-}
 
 interface WindowsAccumulator {
   idleSec: number;
@@ -39,6 +38,10 @@ interface WindowsAccumulator {
   memAvail: number | null;
   bootTs: number | null;
   sysDescr: string | null;
+  sysName: string | null;
+  model: string | null;
+  hostDescription: string | null;
+  hostDescriptionPresent: boolean;
   readonly tzHpTemps: number[];
   readonly tzKTemps: number[];
   readonly diskSize: Map<string, number>;
@@ -47,54 +50,12 @@ interface WindowsAccumulator {
   serialNumber: string | null;
 }
 
-function parseLabels(raw: string | undefined): Map<string, string> {
-  const out = new Map<string, string>();
-  if (!raw) return out;
-  LABEL_RE.lastIndex = 0;
-  for (let m = LABEL_RE.exec(raw); m !== null; m = LABEL_RE.exec(raw)) {
-    if (m[1] !== undefined && m[2] !== undefined) {
-      out.set(m[1], m[2]);
-    }
-  }
-  return out;
-}
-
-function parsePromSamples(text: string): PromSample[] {
-  const samples: PromSample[] = [];
-  for (const raw of text.split(/\r?\n/)) {
-    if (!raw || raw.startsWith('#')) continue;
-    const m = LINE_RE.exec(raw);
-    if (!m?.[1] || !m[3]) continue;
-    const value = Number(m[3]);
-    if (!Number.isFinite(value)) continue;
-    samples.push({ name: m[1], labelRaw: m[2], value });
-  }
-  return samples;
-}
-
-function isValidTemp(val: number): boolean {
-  return val >= MIN_VALID_TEMP && val <= MAX_VALID_TEMP;
-}
-
-function roundOneDecimal(val: number): number {
-  return Math.round(val * TENTHS_PER_UNIT) / TENTHS_PER_UNIT;
-}
-
-function roundTwoDecimals(val: number): number {
-  return Math.round(val * HUNDREDTHS_PER_UNIT) / HUNDREDTHS_PER_UNIT;
-}
-
-function maxOrNull(values: readonly number[]): number | null {
-  if (values.length === 0) return null;
-  return Math.max(...values);
-}
-
 type SampleApplier = (acc: WindowsAccumulator, sample: PromSample) => void;
 
 const applyCpuSample: SampleApplier = (acc, { labelRaw, value }) => {
   acc.hasCpu = true;
   acc.totalSec += value;
-  if (parseLabels(labelRaw).get('mode') === 'idle') acc.idleSec += value;
+  if (parsePromLabels(labelRaw).get('mode') === 'idle') acc.idleSec += value;
 };
 
 const applyBootTimeSample: SampleApplier = (acc, { value }) => {
@@ -102,10 +63,20 @@ const applyBootTimeSample: SampleApplier = (acc, { value }) => {
 };
 
 const applyDiskSample: SampleApplier = (acc, { name, labelRaw, value }) => {
-  const vol = (parseLabels(labelRaw).get('volume') ?? '').trim().toUpperCase();
+  const vol = (parsePromLabels(labelRaw).get('volume') ?? '').trim().toUpperCase();
   if (!VOLUME_RE.test(vol) || value < 0) return;
   const target = name === 'windows_logical_disk_size_bytes' ? acc.diskSize : acc.diskFree;
   target.set(vol, value);
+};
+
+const applyHostMetaSample: SampleApplier = (acc, { labelRaw }) => {
+  const labels = parsePromLabels(labelRaw);
+  const hostname = labels.get('hostname')?.trim();
+  if (hostname) acc.sysName = hostname;
+  if (labels.has('description')) {
+    acc.hostDescriptionPresent = true;
+    acc.hostDescription = sanitizeHostDescription(labels.get('description'));
+  }
 };
 
 const SAMPLE_APPLIERS = new Map<string, SampleApplier>([
@@ -128,12 +99,22 @@ const SAMPLE_APPLIERS = new Map<string, SampleApplier>([
   [
     'windows_os_info',
     (acc, { labelRaw }) => {
-      const labels = parseLabels(labelRaw);
+      const labels = parsePromLabels(labelRaw);
       const prod = labels.get('product');
       const ver = labels.get('version');
       acc.sysDescr = prod && ver ? `${prod} (${ver})` : (prod ?? acc.sysDescr);
     }
   ],
+  [
+    'windows_cs_hostname',
+    (acc, { labelRaw }) => {
+      if (acc.sysName) return;
+      const hn = parsePromLabels(labelRaw).get('hostname')?.trim();
+      if (hn) acc.sysName = hn;
+    }
+  ],
+  ['windows_host_meta', applyHostMetaSample],
+  ['windows_server_info', applyHostMetaSample],
   [
     'windows_thermalzone_high_precision_temperature',
     (acc, { value }) => {
@@ -153,75 +134,34 @@ const SAMPLE_APPLIERS = new Map<string, SampleApplier>([
   [
     'windows_net_nic_info',
     (acc, { labelRaw }) => {
-      const mac = normalizeMac(parseLabels(labelRaw).get('mac'));
+      const mac = normalizeMac(parsePromLabels(labelRaw).get('mac'));
       if (mac && isEligiblePhysicalMac(mac)) acc.macs.add(mac);
     }
   ],
   [
     'windows_dmi_info',
     (acc, { labelRaw }) => {
-      if (acc.serialNumber) return;
-      const labels = parseLabels(labelRaw);
-      acc.serialNumber =
-        sanitizeSerialNumber(labels.get('product_serial')) ??
-        sanitizeSerialNumber(labels.get('board_serial')) ??
-        sanitizeSerialNumber(labels.get('product_uuid'));
+      const labels = parsePromLabels(labelRaw);
+      if (!acc.serialNumber) {
+        acc.serialNumber =
+          sanitizeSerialNumber(labels.get('product_serial')) ??
+          sanitizeSerialNumber(labels.get('board_serial')) ??
+          sanitizeSerialNumber(labels.get('product_uuid'));
+      }
+      if (!acc.model) {
+        const productName = labels.get('product_name')?.trim();
+        const boardName = labels.get('board_name')?.trim();
+        acc.model = productName || boardName || null;
+      }
     }
   ]
 ]);
 
-function applyWindowsSample(acc: WindowsAccumulator, sample: PromSample): void {
-  const apply = SAMPLE_APPLIERS.get(sample.name);
-  if (apply) apply(acc, sample);
+export async function probeWindowsEndpoint(target: ExporterProbeTarget): Promise<string | null> {
+  return probePrometheusEndpoint(target);
 }
 
-function buildWindowsStorage(
-  diskSize: ReadonlyMap<string, number>,
-  diskFree: ReadonlyMap<string, number>
-): StorageVolume[] {
-  const storage: StorageVolume[] = [];
-  for (const vol of [...diskSize.keys()].sort()) {
-    const tot = diskSize.get(vol);
-    const freeRaw = diskFree.get(vol);
-    if (tot === undefined || tot <= 0 || freeRaw === undefined) continue;
-    const free = Math.min(tot, Math.max(0, freeRaw));
-    const usedPct = Math.round(((tot - free) / tot) * PERCENT_TENTHS_SCALE) / TENTHS_PER_UNIT;
-    storage.push({
-      name: vol,
-      total_gb: roundTwoDecimals(tot / BYTES_PER_GIB),
-      free_gb: roundTwoDecimals(free / BYTES_PER_GIB),
-      used_pct: usedPct
-    });
-  }
-  return storage;
-}
-
-export async function probeWindowsEndpoint(ip: string, port: number): Promise<string | null> {
-  const url = `http://${ip}:${String(port)}/metrics`;
-  try {
-    const { status, text } = await httpGetText(
-      url,
-      { verifyTls: true, timeoutMs: WIN_TIMEOUT_MS, maxBytes: MAX_RESPONSE_BYTES },
-      { 'accept-encoding': 'gzip' }
-    );
-    return status === HTTP_OK ? text : null;
-  } catch {
-    return null;
-  }
-}
-
-export interface ParsedWindowsMetrics {
-  readonly idle_sec: number | null;
-  readonly total_sec: number | null;
-  readonly mem_used_pct: number | null;
-  readonly uptime_sec: number | null;
-  readonly sys_descr: string | null;
-  readonly temp_c: number | null;
-  readonly storage: StorageVolume[] | null;
-  readonly storage_used_pct: number | null;
-  readonly macs?: readonly string[];
-  readonly serial_number?: string | null;
-}
+export type ParsedWindowsMetrics = PromHostBaseMetrics;
 
 export function parseWindowsExporterMetrics(
   text: string,
@@ -235,6 +175,10 @@ export function parseWindowsExporterMetrics(
     memAvail: null,
     bootTs: null,
     sysDescr: null,
+    sysName: null,
+    model: null,
+    hostDescription: null,
+    hostDescriptionPresent: false,
     tzHpTemps: [],
     tzKTemps: [],
     diskSize: new Map<string, number>(),
@@ -243,48 +187,43 @@ export function parseWindowsExporterMetrics(
     serialNumber: null
   };
 
-  for (const sample of parsePromSamples(text)) {
-    applyWindowsSample(acc, sample);
+  const samples = parsePromSamples(text);
+  for (const sample of samples) {
+    const apply = SAMPLE_APPLIERS.get(sample.name);
+    if (apply) apply(acc, sample);
   }
 
-  let memUsedPct: number | null = null;
-  if (acc.memTotal !== null && acc.memTotal > 0 && acc.memAvail !== null) {
-    const used = Math.max(0, acc.memTotal - acc.memAvail);
-    memUsedPct = Math.round((used / acc.memTotal) * PERCENT_TENTHS_SCALE) / TENTHS_PER_UNIT;
-  }
-
-  const uptimeSec =
-    acc.bootTs !== null && acc.bootTs > 0 && acc.bootTs <= nowTs
-      ? Math.trunc(nowTs - acc.bootTs)
-      : null;
+  const { memUsedPct, memoryUsedMb, memoryAvailMb, uptimeSec } = computePromMemoryAndUptime(
+    acc.memTotal,
+    acc.memAvail,
+    acc.bootTs,
+    nowTs
+  );
 
   const tempC = maxOrNull(acc.tzHpTemps) ?? maxOrNull(acc.tzKTemps);
-  const storage = buildWindowsStorage(acc.diskSize, acc.diskFree);
-  const storageUsedPct = storage.length > 0 ? Math.max(...storage.map((d) => d.used_pct)) : null;
+  const storage = buildStorageFromSizeFreeMaps(acc.diskSize, acc.diskFree);
+  const hardware = parseHostHardwareSamples(samples);
 
   return {
-    idle_sec: acc.hasCpu ? acc.idleSec : null,
-    total_sec: acc.hasCpu ? acc.totalSec : null,
-    mem_used_pct: memUsedPct,
-    uptime_sec: uptimeSec,
-    sys_descr: acc.sysDescr,
-    temp_c: tempC,
-    storage: storage.length > 0 ? storage : null,
-    storage_used_pct: storageUsedPct,
-    ...(acc.macs.size > 0 ? { macs: [...acc.macs].sort() } : {}),
+    ...buildCommonPromHostMetrics({
+      hasCpu: acc.hasCpu,
+      idleSec: acc.idleSec,
+      totalSec: acc.totalSec,
+      memUsedPct,
+      memoryUsedMb,
+      memoryAvailMb,
+      uptimeSec,
+      sysDescr: acc.sysDescr,
+      sysName: acc.sysName,
+      model: acc.model,
+      serialNumber: acc.serialNumber,
+      hostDescription: acc.hostDescription,
+      hostDescriptionPresent: acc.hostDescriptionPresent,
+      tempC,
+      storage,
+      macs: acc.macs,
+      hardware
+    }),
     ...(acc.serialNumber ? { serial_number: acc.serialNumber } : {})
   };
-}
-
-export function computeCpuDeltaPct(
-  prev: readonly [number, number] | null,
-  idleSec: number | null,
-  totalSec: number | null
-): number | null {
-  if (!prev || idleSec === null || totalSec === null) return null;
-  const dIdle = idleSec - prev[0];
-  const dTotal = totalSec - prev[1];
-  if (dTotal <= 0 || dIdle < 0) return null;
-  const pct = (1 - dIdle / dTotal) * PERCENT_SCALE;
-  return roundOneDecimal(Math.max(0, Math.min(PERCENT_SCALE, pct)));
 }

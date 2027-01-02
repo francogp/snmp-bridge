@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { parseRouterWifiClients } from '../src/server/routerWifi.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
@@ -10,7 +9,7 @@ import { macLaaKey } from '../src/shared/mac.ts';
 import type { MeshClient, TopologyNode } from '../src/shared/types.ts';
 import { buildNodeFields } from '../src/ui/detailFields.ts';
 import { renderTopologyLink } from '../src/ui/rendererLinks.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 describe('macLaaKey', () => {
   it('maps Poco F8 Ultra primary and MLO LAA sibling to the same /40 base key', () => {
@@ -113,7 +112,7 @@ describe('TP-Link MLO parsing & ghost linked_macs preservation', () => {
 
 describe('buildTopologyPayload generic MLO/LAA correlation', () => {
   it('suppresses IP-less LAA FDB sibling and explicit RouterOS mld-link-addresses, keeping IP-bearing LAA MACs', () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'Homelab',
       BRIDGE_API_KEY: 'test-key-for-mlo-correlation-123456',
@@ -168,8 +167,7 @@ describe('buildTopologyPayload generic MLO/LAA correlation', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(null, ''),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: {
         aps: [
           {

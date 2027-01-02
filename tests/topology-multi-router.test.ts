@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../src/server/portClassifier.ts';
 import { createMacFlapTrackerState } from '../src/server/securityAnomalyDetector.ts';
 import { buildTopologyPayload, type TopologyBuildInput } from '../src/server/topologyBuilder.ts';
 import { inferMultiDeviceTree, type TreeDeviceInput } from '../src/server/topologyTree.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 function makeRouterDevice(
   id: string,
@@ -211,7 +210,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       [{ if_index: 1, ip: '181.98.22.146', mac: '48:8F:5A:B6:04:BF' }]
     );
 
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: ':memory:',
@@ -236,8 +235,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       lldpById: new Map(),
       lastParents,
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       localArpRows: [],
@@ -700,7 +698,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       miss_count: 0
     };
 
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: ':memory:',
@@ -725,8 +723,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       localArpRows: [],
@@ -784,7 +781,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       miss_count: 3
     };
 
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: ':memory:',
@@ -809,8 +806,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       localArpRows: [],
@@ -960,7 +956,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       last_ok_ts: 1000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: ':memory:',
@@ -990,8 +986,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       lastParents,
       macFlapState: createMacFlapTrackerState(),
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeIdentities: new Map(),
@@ -1117,7 +1112,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       last_ok_ts: 1000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: ':memory:',
@@ -1165,8 +1160,7 @@ describe('inferMultiDeviceTree dynamic multi-router hierarchy', () => {
       lastParents: new Map(),
       macFlapState: createMacFlapTrackerState(),
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeIdentities: new Map(),

@@ -71,11 +71,11 @@ describe('SQLite schema v9 -> v10 migration & per-alert mode constraint', () => 
     migrated.open();
     const mConn = migrated.getConnection();
 
-    expect(SCHEMA_VERSION).toBe(21);
+    expect(SCHEMA_VERSION).toBe(30);
     const ver = mConn.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value?: string;
     };
-    expect(ver.value).toBe('21');
+    expect(ver.value).toBe('30');
 
     const settingsCols = mConn.prepare('PRAGMA table_info(user_telegram_settings)').all() as Array<{
       name?: string;

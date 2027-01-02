@@ -2,6 +2,7 @@
  * Input contract for `buildTopologyPayload()` shared across topology node builders
  * without creating circular imports back to `topologyBuilder.ts`.
  */
+import type { DeviceProfile } from '../shared/deviceProfiles.ts';
 import type { DhcpConflictEntry, IpMacObservation } from '../shared/ipConflicts.ts';
 import type { LocationMeta } from '../shared/locations.ts';
 import type { NodeNameSource } from '../shared/nodeDisplayName.ts';
@@ -15,6 +16,7 @@ import type {
   TopologyLink,
   TopologyNode
 } from '../shared/types.ts';
+import type { NodeDeviceProtocol } from '../shared/vault.ts';
 import type { Settings } from './config.ts';
 import type {
   CameraHistoryEntry,
@@ -38,8 +40,10 @@ export interface TopologyBuildInput {
   readonly lldpById: ReadonlyMap<string, readonly LldpNeighbor[]>;
   readonly lastParents: Map<string, readonly [string, string | null, string | null]>;
   readonly oui: OuiResolver;
-  readonly nvrData: NvrPayload | null;
-  readonly nvrLastErr: string | null;
+  readonly nvrResults: ReadonlyMap<
+    string,
+    { readonly data: NvrPayload | null; readonly lastErr: string | null }
+  >;
   readonly cameraHistory?: ReadonlyMap<string, CameraHistoryEntry>;
   readonly wifiData: {
     readonly aps: readonly MeshAp[];
@@ -50,10 +54,12 @@ export interface TopologyBuildInput {
   readonly routerWifiClients?: ReadonlyMap<string, RouterWifiClient>;
   readonly hostSnmpStats?: ReadonlyMap<string, Record<string, unknown>>;
   readonly winHostData?: ReadonlyMap<string, Record<string, unknown>>;
+  readonly linuxHostData?: ReadonlyMap<string, Record<string, unknown>>;
   readonly printerData?: ReadonlyMap<string, PrinterDataEntry>;
   readonly lastPrinterInks?: ReadonlyMap<string, LastKnownPrinterInks>;
   readonly printerCollectorStatus?: CollectorStatus;
   readonly nodeOverrides?: ReadonlyMap<string, DbNodeOverride>;
+  readonly deviceProfilesById?: ReadonlyMap<string, DeviceProfile>;
   readonly locationMetaMap?: ReadonlyMap<number, LocationMeta>;
   readonly nodeIdentities?: ReadonlyMap<string, DbNodeIdentity>;
   readonly portAnchors?: ReadonlyMap<string, DbPortAnchor>;
@@ -73,4 +79,7 @@ export interface TopologyBuildInput {
   readonly discovery?: DiscoveryProgress;
   readonly macFlapState?: MacFlapTrackerState;
   readonly failingManagedDeviceIds?: ReadonlySet<string>;
+  readonly disabledNodeProtocols?: ReadonlyMap<string, ReadonlySet<NodeDeviceProtocol>>;
+  readonly routerRestOkHosts?: ReadonlySet<string>;
+  readonly swosHttpOkDeviceIds?: ReadonlySet<string>;
 }

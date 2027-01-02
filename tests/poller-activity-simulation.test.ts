@@ -4,14 +4,13 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import type { CollectorHealthSnapshot } from '../src/server/telegramEvaluator.ts';
 import { clipIntervalsToWindow, computeActivitySummary } from '../src/shared/activityIntervals.ts';
 import type { TopologyNode } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const openedDbs: MetricsDB[] = [];
@@ -22,7 +21,7 @@ function createTestState() {
   const db = new MetricsDB(join(dir, 'metrics.db'), 30);
   db.open();
   openedDbs.push(db);
-  const settings = loadSettings({
+  const settings = loadTestSettings({
     BRIDGE_API_KEY: 'test-api-key-for-poller-activity-simulation-0123456789',
     ...TEST_AUTH_ENV,
     ROUTER_ENABLED: 'false',

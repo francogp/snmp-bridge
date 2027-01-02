@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import { mergeQueueHierarchy, parseSimpleQueuesRest } from '../src/server/routerQueues.ts';
@@ -12,7 +11,7 @@ import type { SnmpClient } from '../src/server/snmpClient.ts';
 import { parseSimpleQueues } from '../src/server/snmpNeighborParsers.ts';
 import { OID_MT_QUEUE_SIMPLE_BYTES_IN, OID_MT_QUEUE_SIMPLE_NAME } from '../src/server/snmpOids.ts';
 import type { RouterQueueMetric } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 function makeQueueMetric(name: string, rxMbps = 1, txMbps = 0.5): RouterQueueMetric {
   return {
@@ -147,7 +146,7 @@ describe('Simple Queues order and hierarchy', () => {
   it('merges routerQueuesRest only into the router matching ROUTER_REST_URL, never secondary routers', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-qscope-'));
     try {
-      const settings = loadSettings({
+      const settings = loadTestSettings({
         ...TEST_AUTH_ENV,
         SITE_NAME: 'CEVT',
         BRIDGE_API_KEY: 'test-key-for-queue-scope-unit-test-1234',

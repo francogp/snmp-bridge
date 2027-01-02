@@ -127,7 +127,8 @@ function partitionTopologyLinks(
       tgt.type === 'host' &&
       !tgt.is_hypervisor &&
       tgt.alert_mode !== 'critical' &&
-      !tgt.is_intruder
+      !tgt.is_intruder &&
+      !tgt.host_description_changed
     ) {
       collapsibleHostCounts.set(src.id, (collapsibleHostCounts.get(src.id) ?? 0) + 1);
       if (!expandAllHosts && !expandedParents.has(src.id)) {

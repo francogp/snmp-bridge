@@ -18,6 +18,7 @@ Operational CLI scripts and host auditor extensions for `snmp-bridge`.
 
 - [dev.ts](dev.ts) — Cross-platform Docker dev launcher (`npm run dev:docker`): ensures host `dist/ui/index.html` exists (building it if missing), tears down the running stack while preserving named volumes, starts the live bind-mounted container (rebuilding only when `--rebuild` is passed), and polls loopback `/health`.
 - [devUtils.ts](devUtils.ts) — Pure `.env`, Compose argument, npm binary resolution (`resolveNpmCommand`), and loopback health URL helpers for `dev.ts`.
+- [importEnvCredentials.ts](importEnvCredentials.ts) — One-shot Citty CLI importer migrating legacy `.env` credentials into the encrypted SQLite credential vault (`--env-file`, `--dry-run`).
 
 ## Work Guidance
 

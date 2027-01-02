@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings, type Settings } from '../src/server/config.ts';
+import { type Settings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import type { TplinkClientLike } from '../src/server/pollerUtils.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 import { makeMac, makeManagedDevice, resolvePbtConfig } from './helpers/topologyArbitraries.ts';
 
 const tempDirs: string[] = [];
@@ -324,7 +324,7 @@ describe('topology stateful MBT — Layer 3 (fc.commands + fc.modelRun)', () => 
           const db = new MetricsDB(dbPath, 7);
           db.open();
           openDbs.push(db);
-          const settings = loadSettings({
+          const settings = loadTestSettings({
             ...TEST_AUTH_ENV,
             BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
             BRIDGE_DB_PATH: dbPath,

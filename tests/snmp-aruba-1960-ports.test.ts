@@ -41,7 +41,6 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-import { loadSettings } from '../src/server/config.ts';
 import { SnmpClient } from '../src/server/snmpClient.ts';
 import {
   OID_IF_DESCR,
@@ -52,7 +51,7 @@ import {
   OID_SYS_NAME,
   OID_SYS_UPTIME
 } from '../src/server/snmpOids.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const BASE_ENV: NodeJS.ProcessEnv = {
   ...TEST_AUTH_ENV,
@@ -133,7 +132,7 @@ afterEach(() => {
 
 describe('Aruba 1960 physical port filtering in collectSwitchMetrics', () => {
   it('filters out phantom stack-unit and non-ethernet interfaces, keeping only 1/1..1/16', async () => {
-    const settings = loadSettings(BASE_ENV);
+    const settings = loadTestSettings(BASE_ENV);
     const client = new SnmpClient(settings);
     client.setup();
     const ifaces = buildAruba1960Ifaces();
@@ -177,7 +176,7 @@ describe('Aruba 1960 physical port filtering in collectSwitchMetrics', () => {
   });
 
   it('preserves all interfaces and skips OID_IF_TYPE on non-Aruba switches', async () => {
-    const settings = loadSettings(BASE_ENV);
+    const settings = loadTestSettings(BASE_ENV);
     const client = new SnmpClient(settings);
     client.setup();
     const ifaces: MockIface[] = [

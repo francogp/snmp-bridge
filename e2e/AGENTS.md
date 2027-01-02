@@ -11,6 +11,7 @@ QA and repository maintainers verifying visual, behavioral, and HTTP API parity 
 - Run tests strictly with Chromium via `npm run test:e2e`.
 - Keep tests deterministic using in-process fixture HTTP servers unless `PARITY_TS_URL` is explicitly provided.
 - Never touch production `:8010` or mutate live device state during automated tests.
+- Use ID- or attribute-based locators (`#id`, `[id="..."]`, `[data-testid="..."]`, `[aria-controls="..."]`) rather than text-based `getByRole(..., { name })` locators (`playwright-id-locators-only`).
 
 ## Key Files
 
@@ -23,7 +24,7 @@ QA and repository maintainers verifying visual, behavioral, and HTTP API parity 
 - [mobile.spec.ts](mobile.spec.ts) — Playwright mobile/tablet E2E suite verifying collapsible legend, touch pan, pinch-to-zoom, and tap-to-open detail drawer.
 - [parity.spec.ts](parity.spec.ts) — Playwright E2E suite verifying UI controls, SVG graph, detail panels, history charts, prefs persistence, refresh endpoint, and HTTP API contracts.
 - [search.spec.ts](search.spec.ts) — Playwright E2E suite verifying search bar placement, match highlighting, prev/next navigation preserving zoom, and auto-expanding collapsed ARP sections.
-- [settings.spec.ts](settings.spec.ts) — Playwright E2E suite verifying the gear-tab settings panel, per-`DeviceKind` temperature override persistence across reload, and renamed `Clasificación del equipo` detail label.
+- [settings.spec.ts](settings.spec.ts) — Playwright E2E suite verifying the gear-tab settings panel, per-`DeviceKind` temperature override persistence across reload, and `Protocolos y credenciales` detail panel section.
 - [wol-and-anchoring.spec.ts](wol-and-anchoring.spec.ts) — Playwright E2E suite verifying Option F welded bottom tabs and native `<dialog>` Wake-on-LAN confirmation flow.
 
 ## Work Guidance

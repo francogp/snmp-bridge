@@ -52,12 +52,21 @@ export interface ManagedDevice {
     uptime_sec?: number | null;
     cpu_pct?: number | null;
     mem_used_pct?: number | null;
+    memory_used_mb?: number | null;
+    memory_avail_mb?: number | null;
     temp_c?: number | null;
     fan_rpm?: number | null;
     hdd_temp_c?: number | null;
     hdd?: Record<string, unknown> | null;
     storage?: unknown[];
     storage_used_pct?: number | null;
+    sys_contact?: string | null;
+    host_description?: string | null;
+    host_description_present?: boolean;
+    model?: string | null;
+    firmware_version?: string | null;
+    load_avg?: string | null;
+    hardware?: Record<string, unknown> | null;
     interfaces?: Array<
       SnmpInterfaceMetric & {
         rx_mbps?: number | null;

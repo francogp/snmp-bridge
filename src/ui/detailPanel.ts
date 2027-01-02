@@ -3,12 +3,6 @@
  */
 import { isEligiblePhysicalMac } from '../shared/deviceIdentity.ts';
 import { resolveDeviceKind } from '../shared/deviceKindResolver.ts';
-import {
-  DEVICE_KIND_LABELS_ES,
-  DEVICE_KINDS,
-  type DeviceKind,
-  isDeviceKind
-} from '../shared/deviceKinds.ts';
 import { isLabelDriftEligibleType } from '../shared/labelDrift.ts';
 import { flattenLocationOptions, type LocationRecord } from '../shared/locations.ts';
 import { DEFAULT_NODE_NAME_ORDER, type NodeNameSource } from '../shared/nodeDisplayName.ts';
@@ -43,7 +37,8 @@ import {
 import { appendNameSourceSelector, type SaveNameSourceHandler } from './detailNameSource.ts';
 import { appendDetailSections } from './detailTables.ts';
 import { createDetailTelegramEditor, type DetailTelegramHandle } from './detailTelegramEditor.ts';
-import { createFaIconSvg, FA_ALERT_ICONS, FA_DEVICE_ICONS, FA_UI_ICONS } from './deviceIcons.ts';
+import { mountDetailVaultSection } from './detailVaultSection.ts';
+import { createFaIconSvg, FA_ALERT_ICONS, FA_UI_ICONS } from './deviceIcons.ts';
 import type { LoadingState } from './loadingState.ts';
 import { hasSelectionInside, hEl } from './svgDom.ts';
 import type { ToastOptions } from './toast.ts';
@@ -80,7 +75,7 @@ export type SaveRouterIntruderPolicyHandler = (
   detectIntruders: boolean
 ) => Promise<boolean>;
 export type SaveCustomNameHandler = (nodeId: string, customName: string | null) => Promise<boolean>;
-export type SaveIconKindHandler = (nodeId: string, iconKind: DeviceKind | null) => Promise<boolean>;
+export type ApproveDescriptionHandler = (nodeId: string) => Promise<boolean>;
 export type SaveWolEnabledHandler = (nodeId: string, wolEnabled: boolean) => Promise<boolean>;
 export type SaveIgnoreLabelDriftHandler = (nodeId: string, ignore: boolean) => Promise<boolean>;
 export type SaveNodeLocationHandler = (nodeId: string, locationId: number | null) => Promise<void>;
@@ -186,6 +181,7 @@ export interface DetailPanelOptions {
   readonly onNotify?: (opts: ToastOptions) => void;
   readonly wolState?: WolUiState;
   readonly onSaveWolEnabled?: SaveWolEnabledHandler;
+  readonly onApproveDescription?: ApproveDescriptionHandler;
   readonly onSaveIgnoreLabelDrift?: SaveIgnoreLabelDriftHandler;
   readonly onSaveNameSource?: SaveNameSourceHandler;
   readonly nameOrder?: readonly NodeNameSource[];
@@ -203,7 +199,9 @@ export interface DetailPanelOptions {
   readonly onTelegramLazyLoad?: () => void;
   readonly onOpenTelegramSettings?: () => void;
   readonly activityBaseUrl?: string;
+  readonly onTopologyChanged?: () => void;
   readonly activityFetchFn?: typeof fetch;
+  readonly onSessionExpired?: () => void;
 }
 
 interface DetailPanelSession {
@@ -219,7 +217,7 @@ interface DetailPanelSession {
   locationSig: string;
   hypervisorSig: string;
   macLinkSig: string;
-  iconSig: string;
+  descApproveSig: string;
   wolSig: string;
   wolActionSig: string;
   kvSig: string;
@@ -234,7 +232,8 @@ interface DetailPanelSession {
   locationHost: HTMLElement;
   hypervisorHost: HTMLElement;
   macLinkHost: HTMLElement;
-  iconHost: HTMLElement;
+  profileHost: HTMLElement;
+  descApproveHost: HTMLElement;
   wolHost: HTMLElement;
   wolActionHost: HTMLElement;
   kvHost: HTMLElement;
@@ -249,11 +248,12 @@ interface DetailPanelSession {
   locationCleanup: (() => void) | null;
   hypervisorCleanup: (() => void) | null;
   macLinkCleanup: (() => void) | null;
-  iconCleanup: (() => void) | null;
+  descApproveCleanup: (() => void) | null;
   wolCleanup: (() => void) | null;
   wolActionCleanup: (() => void) | null;
   tabCleanup: (() => void) | null;
   activityCleanup: (() => void) | null;
+  vaultCleanup: (() => void) | null;
   deleteCleanup: (() => void) | null;
 }
 
@@ -897,199 +897,32 @@ function appendAlertModeSelector(
   };
 }
 
-const ICON_PICKER_SIZE = 14;
-const ICON_PICKER_CARET_SIZE = 10;
-
-function appendIconKindSelector(
-  panel: HTMLElement,
+function appendApproveDescriptionButton(
+  host: HTMLElement,
   node: TopologyNode,
-  onSaveIconKind: SaveIconKindHandler
+  onApproveDescription?: ApproveDescriptionHandler
 ): () => void {
-  const wrap = hEl('div', 'sb-dp-icon-wrap');
-  const label = hEl('div', 'sb-dp-alias-label', 'Clasificación del equipo');
-  const autoKind = resolveDeviceKind({ ...node, icon_kind: null });
-
-  const trigger = hEl('button', 'sb-dp-icon-trigger');
-  trigger.type = 'button';
-  trigger.setAttribute('aria-haspopup', 'listbox');
-  trigger.setAttribute('aria-expanded', 'false');
-  trigger.setAttribute('aria-label', 'Clasificación del equipo');
-
-  const menu = hEl('div', 'sb-dp-icon-menu sb-hidden');
-  const searchInput = hEl('input', 'sb-dp-icon-search');
-  searchInput.type = 'search';
-  searchInput.name = 'sb-dp-icon-search';
-  searchInput.placeholder = 'Buscar clasificación...';
-  searchInput.setAttribute('aria-label', 'Filtrar clasificaciones del equipo');
-  searchInput.autocomplete = 'off';
-
-  const list = hEl('div', 'sb-dp-icon-list');
-  list.setAttribute('role', 'listbox');
-  list.setAttribute('aria-label', 'Opciones de clasificación del equipo');
-
-  const emptyEl = hEl('div', 'sb-dp-icon-empty sb-hidden', 'Sin coincidencias');
-  emptyEl.setAttribute('role', 'status');
-  emptyEl.setAttribute('aria-live', 'polite');
-  menu.append(searchInput, list, emptyEl);
-
-  let currentValue = node.icon_kind && isDeviceKind(node.icon_kind) ? node.icon_kind : '';
-  const optionButtons: HTMLButtonElement[] = [];
-
-  const normalizeSearch = (text: string): string =>
-    text
-      .toLowerCase()
-      .normalize('NFD')
-      .replaceAll(/\p{Diacritic}/gu, '');
-
-  const applyFilter = (rawQuery: string): void => {
-    const query = normalizeSearch(rawQuery.trim());
-    let visibleCount = 0;
-    for (const btn of optionButtons) {
-      const haystack = normalizeSearch(btn.textContent ?? '');
-      const match = query === '' || haystack.includes(query);
-      btn.classList.toggle('sb-hidden', !match);
-      if (match) visibleCount += 1;
-    }
-    emptyEl.classList.toggle('sb-hidden', visibleCount > 0);
-  };
-
-  const renderTriggerContent = (): void => {
-    const activeKind: DeviceKind = isDeviceKind(currentValue) ? currentValue : autoKind;
-    const text = isDeviceKind(currentValue)
-      ? `${DEVICE_KIND_LABELS_ES[currentValue]} (Manual)`
-      : `Automático (${DEVICE_KIND_LABELS_ES[autoKind]})`;
-    trigger.textContent = '';
-    const left = hEl('span', 'sb-dp-icon-trigger-left');
-    left.append(
-      createFaIconSvg(FA_DEVICE_ICONS[activeKind], { size: ICON_PICKER_SIZE }),
-      globalThis.document.createTextNode(text)
-    );
-    trigger.append(left, createFaIconSvg(FA_UI_ICONS.caretDown, { size: ICON_PICKER_CARET_SIZE }));
-  };
-
-  const syncOptionStates = (): void => {
-    for (const btn of optionButtons) {
-      const selected = (btn.dataset.value ?? '') === currentValue;
-      btn.setAttribute('aria-selected', selected ? 'true' : 'false');
-      btn.classList.toggle('sb-selected', selected);
-    }
-  };
-
-  const setOpen = (open: boolean, initialChar = ''): void => {
-    menu.classList.toggle('sb-hidden', !open);
-    trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-    searchInput.value = open ? initialChar : '';
-    applyFilter(searchInput.value);
-    if (open) searchInput.focus();
-  };
-
-  const makeOption = (value: string, kind: DeviceKind, text: string): HTMLButtonElement => {
-    const btn = hEl('button', 'sb-dp-icon-opt');
-    btn.type = 'button';
-    btn.dataset.value = value;
-    btn.setAttribute('role', 'option');
-    btn.append(
-      createFaIconSvg(FA_DEVICE_ICONS[kind], { size: ICON_PICKER_SIZE }),
-      globalThis.document.createTextNode(text)
-    );
-    optionButtons.push(btn);
-    list.appendChild(btn);
-    return btn;
-  };
-
-  makeOption('', autoKind, `Automático (${DEVICE_KIND_LABELS_ES[autoKind]})`);
-  for (const kind of DEVICE_KINDS) {
-    makeOption(kind, kind, DEVICE_KIND_LABELS_ES[kind]);
+  if (!node.host_description_changed || !onApproveDescription) {
+    return () => {};
   }
-  renderTriggerContent();
-  syncOptionStates();
-
-  const onTriggerClick = (): void => {
-    setOpen(menu.classList.contains('sb-hidden'));
-  };
-
-  const onMenuClick = (ev: Event): void => {
-    const target = ev.target instanceof globalThis.Element ? ev.target.closest('button') : null;
-    if (!target || !menu.contains(target)) return;
-    const nextRaw = target.dataset.value ?? '';
-    setOpen(false);
-    if (nextRaw === currentValue) return;
-    const nextKind: DeviceKind | null =
-      nextRaw === '' ? null : isDeviceKind(nextRaw) ? nextRaw : null;
-    const prevValue = currentValue;
-    trigger.disabled = true;
-    currentValue = nextRaw;
-    renderTriggerContent();
-    syncOptionStates();
-    void onSaveIconKind(node.id, nextKind)
-      .then((ok) => {
-        if (!ok) {
-          currentValue = prevValue;
-          renderTriggerContent();
-          syncOptionStates();
-        }
-      })
-      .catch(() => {
-        currentValue = prevValue;
-        renderTriggerContent();
-        syncOptionStates();
+  const wrap = hEl('div', 'sb-dp-wol-action');
+  const btn = hEl('button', 'sb-btn sb-btn-primary', 'Aprobar nueva descripción');
+  btn.type = 'button';
+  const onClick = (): void => {
+    btn.disabled = true;
+    void onApproveDescription(node.id)
+      .catch((err: unknown) => {
+        console.warn('[detailPanel] approveDescription failed', err);
       })
       .finally(() => {
-        trigger.disabled = false;
+        btn.disabled = false;
       });
   };
-
-  const onDocClick = (ev: Event): void => {
-    if (ev.target instanceof globalThis.Node && !wrap.contains(ev.target)) {
-      setOpen(false);
-    }
-  };
-
-  const onSearchInput = (): void => {
-    applyFilter(searchInput.value);
-  };
-
-  const onTriggerKeyDown = (ev: Event): void => {
-    if (!('key' in ev) || typeof ev.key !== 'string') return;
-    if ('ctrlKey' in ev && ev.ctrlKey) return;
-    if ('metaKey' in ev && ev.metaKey) return;
-    if ('altKey' in ev && ev.altKey) return;
-    if (ev.key.length === 1 && ev.key.trim().length > 0 && menu.classList.contains('sb-hidden')) {
-      ev.preventDefault();
-      setOpen(true, ev.key);
-    }
-  };
-
-  const onKeyDown = (ev: Event): void => {
-    if (!('key' in ev) || typeof ev.key !== 'string') return;
-    if (ev.key === 'Escape') {
-      setOpen(false);
-      trigger.focus();
-      return;
-    }
-    if (ev.key === 'Enter' && ev.target === searchInput) {
-      ev.preventDefault();
-      const firstVisible = optionButtons.find((b) => !b.classList.contains('sb-hidden'));
-      firstVisible?.click();
-    }
-  };
-
-  trigger.addEventListener('click', onTriggerClick);
-  trigger.addEventListener('keydown', onTriggerKeyDown);
-  searchInput.addEventListener('input', onSearchInput);
-  menu.addEventListener('click', onMenuClick);
-  wrap.addEventListener('keydown', onKeyDown);
-  globalThis.document.addEventListener('click', onDocClick);
-
-  wrap.append(label, trigger, menu);
-  panel.appendChild(wrap);
+  btn.addEventListener('click', onClick);
+  wrap.appendChild(btn);
+  host.appendChild(wrap);
   return () => {
-    trigger.removeEventListener('click', onTriggerClick);
-    trigger.removeEventListener('keydown', onTriggerKeyDown);
-    searchInput.removeEventListener('input', onSearchInput);
-    menu.removeEventListener('click', onMenuClick);
-    wrap.removeEventListener('keydown', onKeyDown);
-    globalThis.document.removeEventListener('click', onDocClick);
+    btn.removeEventListener('click', onClick);
   };
 }
 
@@ -1201,7 +1034,7 @@ interface DetailSignatures {
   readonly locationSig: string;
   readonly hypervisorSig: string;
   readonly macLinkSig: string;
-  readonly iconSig: string;
+  readonly descApproveSig: string;
   readonly wolSig: string;
   readonly kvSig: string;
   readonly sectionsSig: string;
@@ -1213,7 +1046,7 @@ interface DetailCallbacks {
   readonly onSaveNodeState?: SaveNodeStateHandler;
   readonly onSaveCustomName?: SaveCustomNameHandler;
   readonly onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler;
-  readonly onSaveIconKind?: SaveIconKindHandler;
+  readonly onApproveDescription?: ApproveDescriptionHandler;
   readonly onDeleteNode?: DeleteNodeHandler;
   readonly onSaveHypervisor?: SaveHypervisorHandler;
   readonly onLinkNodeMac?: LinkNodeMacHandler;
@@ -1295,7 +1128,11 @@ function computeDetailSignatures(
   const hypervisorSig =
     node.type === 'host' ? JSON.stringify([node.hypervisor_name ?? '', node.vm_notes ?? '']) : '';
   const macLinkSig = (node.manual_linked_macs ?? []).join(',');
-  const iconSig = JSON.stringify([node.icon_kind ?? '', node.type, node.name]);
+  const descApproveSig = JSON.stringify([
+    node.host_description_changed === true,
+    node.host_description ?? '',
+    node.approved_host_description ?? ''
+  ]);
   const wolSig = JSON.stringify([
     node.wol_enabled === true,
     isNodeWolOnline(node),
@@ -1315,7 +1152,7 @@ function computeDetailSignatures(
     locationSig,
     hypervisorSig,
     macLinkSig,
-    iconSig,
+    descApproveSig,
     wolSig,
     kvSig,
     sectionsSig,
@@ -1330,7 +1167,7 @@ function computeDetailSignatures(
     locationSig,
     hypervisorSig,
     macLinkSig,
-    iconSig,
+    descApproveSig,
     wolSig,
     kvSig,
     sectionsSig,
@@ -1533,21 +1370,18 @@ function updateDetailSession(
       existing.macLinkSig = sigs.macLinkSig;
     }
   );
-  const onSaveIconKind = cbs.onSaveIconKind;
-  if (onSaveIconKind) {
-    syncSlot(
-      true,
-      existing.iconSig,
-      sigs.iconSig,
-      existing.iconHost,
-      existing.iconCleanup,
-      () => appendIconKindSelector(existing.iconHost, node, onSaveIconKind),
-      (c) => {
-        existing.iconCleanup = c;
-        existing.iconSig = sigs.iconSig;
-      }
-    );
-  }
+  syncSlot(
+    Boolean(cbs.onApproveDescription && node.host_description_changed === true),
+    existing.descApproveSig,
+    sigs.descApproveSig,
+    existing.descApproveHost,
+    existing.descApproveCleanup,
+    () => appendApproveDescriptionButton(existing.descApproveHost, node, cbs.onApproveDescription),
+    (c) => {
+      existing.descApproveCleanup = c;
+      existing.descApproveSig = sigs.descApproveSig;
+    }
+  );
   syncSlot(
     Boolean(cbs.onSaveWolEnabled && isWolEligibleNode(node)),
     existing.wolSig,
@@ -1626,7 +1460,6 @@ function resolveEffectiveDetailCallbacks(
   onSaveNodeState?: SaveNodeStateHandler,
   onSaveCustomName?: SaveCustomNameHandler,
   onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler,
-  onSaveIconKind?: SaveIconKindHandler,
   onDeleteNode?: DeleteNodeHandler,
   onSaveHypervisor?: SaveHypervisorHandler,
   onLinkNodeMac?: LinkNodeMacHandler,
@@ -1638,7 +1471,7 @@ function resolveEffectiveDetailCallbacks(
     onSaveNodeState: readOnly ? undefined : onSaveNodeState,
     onSaveCustomName: readOnly ? undefined : onSaveCustomName,
     onSaveRouterIntruderPolicy: readOnly ? undefined : onSaveRouterIntruderPolicy,
-    onSaveIconKind: readOnly ? undefined : onSaveIconKind,
+    onApproveDescription: readOnly ? undefined : panelOptions?.onApproveDescription,
     onDeleteNode: readOnly ? undefined : onDeleteNode,
     onSaveHypervisor: readOnly ? undefined : onSaveHypervisor,
     onLinkNodeMac: readOnly ? undefined : onLinkNodeMac,
@@ -1663,7 +1496,6 @@ export function renderDetailPanel(
   onSaveNodeState?: SaveNodeStateHandler,
   onSaveCustomName?: SaveCustomNameHandler,
   onSaveRouterIntruderPolicy?: SaveRouterIntruderPolicyHandler,
-  onSaveIconKind?: SaveIconKindHandler,
   onDeleteNode?: DeleteNodeHandler,
   onSaveHypervisor?: SaveHypervisorHandler,
   unsavedDescendantCount = 0,
@@ -1679,7 +1511,6 @@ export function renderDetailPanel(
     onSaveNodeState,
     onSaveCustomName,
     onSaveRouterIntruderPolicy,
-    onSaveIconKind,
     onDeleteNode,
     onSaveHypervisor,
     onLinkNodeMac,
@@ -1690,7 +1521,7 @@ export function renderDetailPanel(
     onSaveNodeState: effSaveNodeState,
     onSaveCustomName: effSaveCustomName,
     onSaveRouterIntruderPolicy: effSaveRouterIntruderPolicy,
-    onSaveIconKind: effSaveIconKind,
+    onApproveDescription: effApproveDescription,
     onDeleteNode: effDeleteNode,
     onSaveHypervisor: effSaveHypervisor,
     onLinkNodeMac: effLinkNodeMac,
@@ -1826,12 +1657,14 @@ export function renderDetailPanel(
 
   const alertControlsHost = hEl('div', 'sb-dp-alerts-slot');
   const telegramHost = hEl('div', 'sb-dp-telegram-slot');
+  const vaultHost = hEl('div', 'sb-dp-vault-slot');
   const aliasHost = hEl('div', 'sb-dp-alias-slot');
   const nameSourceHost = hEl('div', 'sb-dp-name-source-slot');
   const locationHost = hEl('div', 'sb-dp-location-slot');
   const hypervisorHost = hEl('div', 'sb-dp-hypervisor-slot');
   const macLinkHost = hEl('div', 'sb-dp-maclink-slot');
-  const iconHost = hEl('div', 'sb-dp-icon-slot');
+  const profileHost = hEl('div', 'sb-dp-profile-slot');
+  const descApproveHost = hEl('div', 'sb-dp-desc-approve-slot');
   const wolHost = hEl('div', 'sb-dp-wol-slot');
   const wolActionHost = hEl('div', 'sb-dp-wol-action-slot');
   const kvHost = hEl('div', 'sb-dp-kv');
@@ -1840,14 +1673,17 @@ export function renderDetailPanel(
   const activityHost = hEl('div', 'sb-dp-activity-slot');
   const chartsHost = hEl('div', 'sb-dp-charts-slot');
 
-  infoPane.append(wolActionHost, kvHost, sectionsHost, activityHost, chartsHost);
+  const templateCard = hEl('div', 'sb-dp-template-card');
+  templateCard.append(profileHost, vaultHost);
+
+  infoPane.append(descApproveHost, wolActionHost, kvHost, sectionsHost, activityHost, chartsHost);
   configPane.append(
+    templateCard,
     wolHost,
     alertControlsHost,
     telegramHost,
     aliasHost,
     nameSourceHost,
-    iconHost,
     locationHost,
     hypervisorHost,
     macLinkHost,
@@ -1904,8 +1740,8 @@ export function renderDetailPanel(
           panelOptions?.onNotify
         )
       : null;
-  const iconCleanup = effSaveIconKind
-    ? appendIconKindSelector(iconHost, node, effSaveIconKind)
+  const descApproveCleanup = effApproveDescription
+    ? appendApproveDescriptionButton(descApproveHost, node, effApproveDescription)
     : null;
   const wolCleanup =
     effSaveWolEnabled && isWolEligibleNode(node)
@@ -1918,6 +1754,23 @@ export function renderDetailPanel(
   renderKvFields(kvHost, node, linkInfo, thresholdsConfig);
   appendDetailSections(sectionsHost, node, onOpenHistory, thresholdsConfig);
   const activityCleanup = mountDetailActivitySection(activityHost, node, panelOptions);
+  const vaultCleanup =
+    !readOnly &&
+    panelOptions?.activityBaseUrl !== undefined &&
+    node.type !== 'hub' &&
+    node.type !== 'wan'
+      ? mountDetailVaultSection(vaultHost, {
+          root: panel,
+          profileHost,
+          nodeId: node.id,
+          nodeIp: node.ip ?? null,
+          baseUrl: panelOptions.activityBaseUrl,
+          fetchFn: panelOptions.activityFetchFn ?? fetch,
+          onTopologyChanged: panelOptions.onTopologyChanged,
+          onNotify: panelOptions.onNotify,
+          onSessionExpired: panelOptions.onSessionExpired
+        })
+      : null;
   const deleteCleanup = effDeleteNode
     ? appendDeleteSection(deleteHost, panel, node, effDeleteNode, onClose)
     : null;
@@ -1935,7 +1788,7 @@ export function renderDetailPanel(
     locationSig: sigs.locationSig,
     hypervisorSig: sigs.hypervisorSig,
     macLinkSig: sigs.macLinkSig,
-    iconSig: sigs.iconSig,
+    descApproveSig: sigs.descApproveSig,
     wolSig: sigs.wolSig,
     wolActionSig: sigs.wolSig,
     kvSig: sigs.kvSig,
@@ -1950,7 +1803,8 @@ export function renderDetailPanel(
     locationHost,
     hypervisorHost,
     macLinkHost,
-    iconHost,
+    profileHost,
+    descApproveHost,
     wolHost,
     wolActionHost,
     kvHost,
@@ -1965,11 +1819,12 @@ export function renderDetailPanel(
     locationCleanup,
     hypervisorCleanup,
     macLinkCleanup,
-    iconCleanup,
+    descApproveCleanup,
     wolCleanup,
     wolActionCleanup,
     tabCleanup,
     activityCleanup,
+    vaultCleanup,
     deleteCleanup
   };
   panelSessions.set(panel, session);
@@ -1981,11 +1836,12 @@ export function renderDetailPanel(
     session.locationCleanup?.();
     session.hypervisorCleanup?.();
     session.macLinkCleanup?.();
-    session.iconCleanup?.();
+    session.descApproveCleanup?.();
     session.wolCleanup?.();
     session.wolActionCleanup?.();
     session.tabCleanup?.();
     session.activityCleanup?.();
+    session.vaultCleanup?.();
     session.deleteCleanup?.();
   });
 

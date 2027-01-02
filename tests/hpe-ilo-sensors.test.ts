@@ -41,7 +41,6 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-import { loadSettings } from '../src/server/config.ts';
 import { parseHpeIloTempC, SnmpClient } from '../src/server/snmpClient.ts';
 import {
   OID_HPE_TEMP_CELSIUS,
@@ -49,7 +48,7 @@ import {
   OID_HPE_TEMP_LOCALE,
   OID_SYS_DESCR
 } from '../src/server/snmpOids.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const BASE_ENV: NodeJS.ProcessEnv = {
   ...TEST_AUTH_ENV,
@@ -128,7 +127,7 @@ describe('HPE iLO CPQHLTH-MIB temperature sensors', () => {
   });
 
   it('probes CPQHLTH-MIB for HPE iLO hosts and returns temp_c', async () => {
-    const settings = loadSettings(BASE_ENV);
+    const settings = loadTestSettings(BASE_ENV);
     const client = new SnmpClient(settings);
     client.setup();
     mockExecState.handler = (_bin, args) => {
@@ -176,7 +175,7 @@ describe('HPE iLO CPQHLTH-MIB temperature sensors', () => {
   });
 
   it('skips CPQHLTH-MIB walks on non-iLO Linux hosts', async () => {
-    const settings = loadSettings(BASE_ENV);
+    const settings = loadTestSettings(BASE_ENV);
     const client = new SnmpClient(settings);
     client.setup();
     mockExecState.handler = (_bin, args) => {

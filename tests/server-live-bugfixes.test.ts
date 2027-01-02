@@ -5,7 +5,6 @@ import { Database } from 'node:sqlite';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB, SCHEMA_VERSION } from '../src/server/db.ts';
 import { collapseLaaFdbDuplicates } from '../src/server/mloCorrelation.ts';
 import { shouldUpdateLastBand } from '../src/server/poller.ts';
@@ -19,7 +18,7 @@ import { appendRetainedOfflineNodes } from '../src/server/topologyRetained.ts';
 import { resolveApBackhaulRssi } from '../src/server/topologyWifiNvrNodes.ts';
 import * as winExporterClient from '../src/server/winExporterClient.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 
@@ -37,7 +36,7 @@ describe('live bugfixes regression suite', () => {
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     db.open();
     try {
-      const settings = loadSettings({
+      const settings = loadTestSettings({
         ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         BRIDGE_DB_PATH: join(dir, 'metrics.db'),
@@ -71,8 +70,7 @@ describe('live bugfixes regression suite', () => {
         lldpById: new Map(),
         lastParents: new Map(),
         oui,
-        nvrData: null,
-        nvrLastErr: null,
+        nvrResults: new Map(),
         wifiData: { aps: [], clients: [], stale: false },
         dhcpLeases: new Map([
           [
@@ -134,7 +132,7 @@ describe('live bugfixes regression suite', () => {
   });
 
   it('reads SwOS mtxrGaugeTable temperature in whole degrees Celsius', async () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
@@ -229,8 +227,8 @@ describe('live bugfixes regression suite', () => {
     const db = new MetricsDB(dbPath, 7);
     db.open();
     try {
-      expect(SCHEMA_VERSION).toBe(21);
-      expect(db.getMeta('schema_version')).toBe('21');
+      expect(SCHEMA_VERSION).toBe(30);
+      expect(db.getMeta('schema_version')).toBe('30');
       expect(db.getNodeOverrides().get('host:AA:BB')?.display_name).toBe('Saved PC');
       expect(db.getNodeOverrides().get('host:AA:BB')?.alert_mode).toBe('critical');
       expect(db.getOfflineNodes().get('host:AA:BB')?.last_band).toBeNull();
@@ -290,7 +288,7 @@ describe('live bugfixes regression suite', () => {
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     db.open();
     try {
-      const settings = loadSettings({
+      const settings = loadTestSettings({
         ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         BRIDGE_DB_PATH: join(dir, 'metrics.db'),
@@ -324,8 +322,7 @@ describe('live bugfixes regression suite', () => {
         lldpById: new Map(),
         lastParents: new Map(),
         oui,
-        nvrData: null,
-        nvrLastErr: null,
+        nvrResults: new Map(),
         wifiData: { aps: [], clients: [], stale: false },
         dhcpLeases: new Map(),
         nodeOverrides: new Map([
@@ -380,7 +377,7 @@ describe('live bugfixes regression suite', () => {
   it('calls onSample when collectAllWinHosts collects metrics from a Windows exporter host', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'win-history-sample-'));
     tempDirs.push(dir);
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),

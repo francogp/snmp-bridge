@@ -77,7 +77,7 @@ function compareErrorEntries(
   return cmp * factor;
 }
 
-function copyTextSyncFallback(text: string): boolean {
+export function copyTextSyncFallback(text: string): boolean {
   const doc = globalThis.document;
   if (!doc?.body) return false;
   const ta = doc.createElement('textarea');

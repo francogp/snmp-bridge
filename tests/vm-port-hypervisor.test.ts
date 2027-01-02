@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../src/server/portClassifier.ts';
@@ -15,7 +14,7 @@ import { buildNodeFields } from '../src/ui/detailFields.ts';
 import { isDetailAliasEditing, renderDetailPanel } from '../src/ui/detailPanel.ts';
 import { computeLayout } from '../src/ui/layout.ts';
 import { renderStandaloneNodeCardSvg } from '../src/ui/rendererCards.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 describe('VM port and hypervisor identification', () => {
   it('detects closed VmNicVendor union from OUI MAC prefixes and vendor strings', () => {
@@ -102,7 +101,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-vm-hypervisor-unit-test-123',
@@ -145,8 +144,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'VMware' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats: new Map(),
       dhcpLeases: new Map(),
@@ -225,7 +223,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-vm-vh-inherit-unit-test-123',
@@ -247,8 +245,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'VMware' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats: new Map(),
       dhcpLeases: new Map(),
@@ -310,7 +307,6 @@ describe('VM port and hypervisor identification', () => {
         },
         undefined,
         () => {},
-        undefined,
         undefined,
         undefined,
         undefined,
@@ -385,7 +381,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-hv-promote-unit-test-1234',
@@ -417,8 +413,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'Broadcom' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats,
       dhcpLeases: new Map(),
@@ -507,7 +502,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-hv-dual-unit-test-12345',
@@ -533,8 +528,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'Broadcom' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats,
       dhcpLeases: new Map(),
@@ -590,7 +584,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-router-fdb-hv-test-1234',
@@ -619,8 +613,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'VMware' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats,
       dhcpLeases: new Map(),
@@ -709,7 +702,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-sw-over-router-fdb-1234',
@@ -731,8 +724,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'TestVendor' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats: new Map(),
       dhcpLeases: new Map(),
@@ -802,7 +794,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-hv-dedup-orphan-link-123',
@@ -827,8 +819,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'Broadcom' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats,
       dhcpLeases: new Map([
@@ -907,7 +898,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-skip-wan-fdb-test-1234',
@@ -926,8 +917,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'Routerboard' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats: new Map(),
       dhcpLeases: new Map(),
@@ -981,7 +971,7 @@ describe('VM port and hypervisor identification', () => {
       last_ok_ts: 1700000000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-hv-lease-only-ip-1234',
@@ -1000,8 +990,7 @@ describe('VM port and hypervisor identification', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => 'Hewlett Packard' } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       hostSnmpStats: new Map([
         [

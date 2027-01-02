@@ -8,10 +8,10 @@ import type { TopologyBuildInput } from './topologyBuildTypes.ts';
 import { resolveEndpointNodeId, setParentLink } from './topologyEndpointHelpers.ts';
 import { type HostBuildCtx, resolveWifiClientStats } from './topologyNodes.ts';
 import {
-  extractHostFromSetting,
   extractHostTelemetry,
   findLeaseForDevice,
   firstNonEmpty,
+  formatStatsSourceTag,
   formatWifiClientLinkLabel,
   MAX_STALE_MISSES,
   resolveCanonicalNodeName
@@ -19,32 +19,32 @@ import {
 import { type PortLinkCtx, resolveDevicePortLink } from './topologyPortLookup.ts';
 import { extractUrlHostname } from './tplinkHttpHelpers.ts';
 
-export function appendNvrNodes(
+function appendSingleNvrTarget(
   input: TopologyBuildInput,
   linkCtx: PortLinkCtx,
   lanArpByIp: ReadonlyMap<string, string>,
   placedMacs: Set<string>,
   pushNode: (node: TopologyNode) => void,
-  links: TopologyLink[]
+  links: TopologyLink[],
+  target: TopologyBuildInput['settings']['nvrTargets'][number],
+  isPrimary: boolean
 ): void {
-  const nvr = input.nvrData;
+  const entry = input.nvrResults.get(target.hostKey);
+  const nvr = entry?.data;
   if (!nvr) return;
-  const nvrId = 'nvr:main';
-  const nvrHostKey = extractHostFromSetting(input.settings.nvrHost);
+  const nvrId = isPrimary ? 'nvr:main' : `nvr:${target.hostKey}`;
+  const nvrHostKey = target.hostKey;
   const nvrMac = nvr.mac ?? (nvrHostKey ? (lanArpByIp.get(nvrHostKey) ?? null) : null);
   if (nvrMac) placedMacs.add(nvrMac);
-  const nvrStatus = input.nvrLastErr ? 'stale' : 'up';
+  const nvrStatus = entry?.lastErr ? 'stale' : 'up';
   const cameraRows = nvr.cameras.map((cam) => {
-    const hist = input.cameraHistory?.get(String(cam.id));
+    const histKey = isPrimary ? String(cam.id) : `${nvrHostKey}:${String(cam.id)}`;
+    const hist = input.cameraHistory?.get(histKey);
     const everOnline = cam.online || Boolean(hist?.ever_online);
-    const dropped = !cam.online && everOnline;
-    return { cam, everOnline, dropped };
+    return { cam, everOnline, dropped: !cam.online && everOnline };
   });
-  const camerasDroppedCount = cameraRows.filter((r) => r.dropped).length;
-  const nvrLink = resolveDevicePortLink(nvrMac, linkCtx);
   const nvrLease = findLeaseForDevice(input.dhcpLeases, nvrMac ? [nvrMac] : []);
-  const nvrOv = input.nodeOverrides?.get(nvrId);
-  const nvrCustomName = firstNonEmpty(nvrOv?.display_name);
+  const nvrCustomName = firstNonEmpty(input.nodeOverrides?.get(nvrId)?.display_name);
   const nvrHostName = firstNonEmpty(nvr.device_name, nvrLease?.hostname);
   const nvrRouterComment = firstNonEmpty(nvrLease?.comment);
   pushNode({
@@ -54,7 +54,7 @@ export function appendNvrNodes(
       customName: nvrCustomName,
       lease: nvrLease,
       deviceName: nvr.device_name,
-      ip: input.settings.nvrHost,
+      ip: nvrHostKey,
       mac: nvrMac
     }),
     ...(nvrHostName ? { host_name: nvrHostName } : {}),
@@ -62,7 +62,7 @@ export function appendNvrNodes(
     ...(nvrRouterComment ? { router_comment: nvrRouterComment } : {}),
     ...(nvrLease?.disabled ? { arp_disabled: true } : {}),
     type: 'nvr',
-    ip: input.settings.nvrHost,
+    ip: nvrHostKey,
     mac: nvrMac,
     ...(nvr.serial_number ? { serial_number: nvr.serial_number } : {}),
     status: nvrStatus,
@@ -71,7 +71,7 @@ export function appendNvrNodes(
     hdd_temp_c: nvr.hdd.temp_c ?? null,
     cameras_online: nvr.cameras_online,
     cameras_total: nvr.cameras_total,
-    cameras_dropped_count: camerasDroppedCount,
+    cameras_dropped_count: cameraRows.filter((r) => r.dropped).length,
     hdd: {
       status: nvr.hdd.status,
       temp_c: nvr.hdd.temp_c,
@@ -87,10 +87,7 @@ export function appendNvrNodes(
       }))
     },
     details: {
-      drives: nvr.hdd.drives.map((d) => ({
-        ...d,
-        smart_status: d.smart_status ?? undefined
-      })),
+      drives: nvr.hdd.drives.map((d) => ({ ...d, smart_status: d.smart_status ?? undefined })),
       cameras: cameraRows.map(({ cam, everOnline, dropped }) => ({
         ...cam,
         ever_online: everOnline,
@@ -98,6 +95,7 @@ export function appendNvrNodes(
       }))
     }
   });
+  const nvrLink = resolveDevicePortLink(nvrMac, linkCtx);
   if (nvrLink.source) {
     links.push({
       source: nvrLink.source,
@@ -107,7 +105,7 @@ export function appendNvrNodes(
     });
   }
   for (const { cam, everOnline, dropped } of cameraRows) {
-    const camId = `cam:${cam.id}`;
+    const camId = isPrimary ? `cam:${cam.id}` : `cam:${nvrHostKey}:${cam.id}`;
     const camStatus = cam.online ? 'up' : 'down';
     const camName = `${cam.label} ${cam.name}`.trim();
     pushNode({
@@ -121,6 +119,29 @@ export function appendNvrNodes(
       dropped
     });
     links.push({ source: nvrId, target: camId, status: camStatus });
+  }
+}
+
+export function appendNvrNodes(
+  input: TopologyBuildInput,
+  linkCtx: PortLinkCtx,
+  lanArpByIp: ReadonlyMap<string, string>,
+  placedMacs: Set<string>,
+  pushNode: (node: TopologyNode) => void,
+  links: TopologyLink[]
+): void {
+  const targets = input.settings.nvrTargets;
+  for (let idx = 0; idx < targets.length; idx += 1) {
+    appendSingleNvrTarget(
+      input,
+      linkCtx,
+      lanArpByIp,
+      placedMacs,
+      pushNode,
+      links,
+      targets[idx]!,
+      idx === 0
+    );
   }
 }
 
@@ -340,12 +361,13 @@ export function appendWifiNodes(
       (clientApMac ? (apIdByMac.get(clientApMac) ?? `ap:${clientApMac}`) : undefined) ?? firstApId;
     const isNatIsolated = Boolean(apId && natIsolatedApIds.has(apId));
     if (isNatIsolated) natIsolatedNodeIds.add(clId);
-    const { stats, statsSource, allIps } = resolveWifiClientStats(
+    const { stats, statsSources, allIps } = resolveWifiClientStats(
       ctx,
       mac,
       resolvedIp,
       isNatIsolated
     );
+    const statsTag = formatStatsSourceTag(statsSources);
     const shouldLink = pushNode({
       id: clId,
       name: resolveCanonicalNodeName({
@@ -365,7 +387,7 @@ export function appendWifiNodes(
       ...(allIps.length > 1 ? { all_ips: allIps } : {}),
       mac,
       status: 'up',
-      ...(statsSource ? { source: `wifi+${statsSource}`, ...extractHostTelemetry(stats) } : {}),
+      ...(statsTag ? { source: `wifi+${statsTag}`, ...extractHostTelemetry(stats) } : {}),
       band: cl.band,
       rssi: cl.rssi,
       tx_rate_mbps: cl.tx_rate_mbps ?? null,

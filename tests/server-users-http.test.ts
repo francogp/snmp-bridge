@@ -6,13 +6,17 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { AuthService } from '../src/server/auth.ts';
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import type { TplinkClientLike } from '../src/server/pollerUtils.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
-import { loginTestAdmin, loginTestUser, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import {
+  loginTestAdmin,
+  loginTestUser,
+  TEST_AUTH_ENV,
+  loadTestSettings
+} from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -29,7 +33,7 @@ afterEach(async () => {
 async function startServer(extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sb-users-http-'));
   tempDirs.push(dir);
-  const settings = loadSettings({
+  const settings = loadTestSettings({
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     DB_PATH: join(dir, 'metrics.db'),
     ROUTER_ENABLED: 'false',

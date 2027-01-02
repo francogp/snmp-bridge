@@ -275,39 +275,63 @@ describe('topology matrix — Layer 1 (2-way node attributes)', () => {
           })
         );
       }
+      const baseSettings = makeMinimalSettings();
       const { payload } = buildTopologyPayload({
-        settings: makeMinimalSettings(),
+        settings:
+          c.leafType === 'camera'
+            ? {
+                ...baseSettings,
+                nvrEnabled: true,
+                nvrTargets: [
+                  {
+                    host: 'https://192.168.88.34',
+                    hostKey: '192.168.88.34',
+                    user: 'admin',
+                    pass: 'pass',
+                    verifyTls: false,
+                    timeoutSec: 5
+                  }
+                ]
+              }
+            : baseSettings,
         devices,
         lldpById: new Map(),
         lastParents: new Map(),
         oui: fakeOui,
-        nvrData:
+        nvrResults:
           c.leafType === 'camera'
-            ? {
-                device_name: 'NVR',
-                model: 'DS-7608',
-                firmware_version: '4.0',
-                uptime_sec: 100,
-                memory_used_mb: 100,
-                memory_avail_mb: 900,
-                mem_used_pct: 10,
-                hdd: { status: 'ok', capacity_mb: 1000, free_mb: 500, drives: [] },
-                cameras: [
+            ? new Map([
+                [
+                  '192.168.88.34',
                   {
-                    id: '1',
-                    label: 'Cam 1',
-                    name: 'Cam 1',
-                    ip: '192.168.88.60',
-                    protocol: 'HIKVISION',
-                    port: 8000,
-                    online: true
+                    data: {
+                      device_name: 'NVR',
+                      model: 'DS-7608',
+                      firmware_version: '4.0',
+                      uptime_sec: 100,
+                      memory_used_mb: 100,
+                      memory_avail_mb: 900,
+                      mem_used_pct: 10,
+                      hdd: { status: 'ok', capacity_mb: 1000, free_mb: 500, drives: [] },
+                      cameras: [
+                        {
+                          id: '1',
+                          label: 'Cam 1',
+                          name: 'Cam 1',
+                          ip: '192.168.88.60',
+                          protocol: 'HIKVISION',
+                          port: 8000,
+                          online: true
+                        }
+                      ],
+                      cameras_online: 1,
+                      cameras_total: 1
+                    },
+                    lastErr: null
                   }
-                ],
-                cameras_online: 1,
-                cameras_total: 1
-              }
-            : null,
-        nvrLastErr: null,
+                ]
+              ])
+            : new Map(),
         wifiData:
           c.leafType === 'wifi'
             ? {

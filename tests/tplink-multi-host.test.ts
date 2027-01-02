@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings, type Settings } from '../src/server/config.ts';
+import { type Settings } from '../src/server/config.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 import type { MeshAp, MeshClient } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 interface MockTplinkClient {
   authorize: ReturnType<typeof vi.fn>;
@@ -30,7 +30,7 @@ vi.mock('../src/server/tplinkProvider.ts', () => ({
 import { TplinkClient } from '../src/server/tplinkClient.ts';
 
 function buildMultiHostSettings(rawTplinkHost?: string): Settings {
-  return loadSettings({
+  return loadTestSettings({
     ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     BRIDGE_DB_PATH: ':memory:',
@@ -104,7 +104,7 @@ describe('multi-host TPLINK_HOST support', () => {
     expect(settings.tplinkHosts).toEqual(['https://181.98.22.153:8443', 'http://192.168.0.239']);
 
     expect(() => buildMultiHostSettings(' , , ')).toThrow(
-      'TPLINK_ENABLED=true requires TPLINK_HOST, TPLINK_PASSWORD'
+      'Missing required field "hosts" in tplink'
     );
   });
 
@@ -334,8 +334,7 @@ describe('multi-host TPLINK_HOST support', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(null, ''),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps, clients, stale: false },
       dhcpLeases: new Map(),
       nodeIdentities: new Map(),
@@ -487,8 +486,7 @@ describe('multi-host TPLINK_HOST support', () => {
       lastParents: new Map(),
       lastKnownLinks,
       oui: new OuiResolver(null, ''),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps, clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeIdentities: new Map(),
@@ -540,8 +538,7 @@ describe('multi-host TPLINK_HOST support', () => {
       lastParents: new Map(),
       lastKnownLinks,
       oui: new OuiResolver(null, ''),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [aps[0]!], clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeIdentities: new Map(),

@@ -1,6 +1,7 @@
 /**
  * Pure helper utilities for printer LAN candidate discovery, status reporting, and API payloads.
  */
+import type { DeviceProfile } from '../shared/deviceProfiles.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type {
   CollectorStatus,
@@ -9,6 +10,7 @@ import type {
   TopologyNode
 } from '../shared/types.ts';
 import type { Settings } from './config.ts';
+import type { DbNodeOverride } from './db.ts';
 import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import { MAX_PRINTER_MISSES, type PrinterDataEntry } from './pollerPrinterCollector.ts';
 import { ageSec, type ManagedDevice } from './pollerUtils.ts';
@@ -120,4 +122,77 @@ export function buildPrintersApiPayload(
     error: lastError,
     printers
   };
+}
+
+function buildNodeIpLookups(
+  dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>,
+  lastKnownNodes: Iterable<TopologyNode>,
+  topologyNodes: readonly TopologyNode[]
+): { readonly ipByNodeId: Map<string, string>; readonly ipByMac: Map<string, string> } {
+  const ipByNodeId = new Map<string, string>();
+  const ipByMac = new Map<string, string>();
+  for (const [mac, lease] of dhcpLeases) {
+    const norm = normalizeMac(mac);
+    if (norm && lease.ip) ipByMac.set(norm, lease.ip);
+  }
+  const indexNode = (n: TopologyNode): void => {
+    if (!n.ip) return;
+    ipByNodeId.set(n.id, n.ip);
+    const norm = normalizeMac(n.mac);
+    if (norm) ipByMac.set(norm, n.ip);
+  };
+  for (const n of lastKnownNodes) indexNode(n);
+  for (const n of topologyNodes) indexNode(n);
+  return { ipByNodeId, ipByMac };
+}
+
+function resolveOverridePrinterIp(
+  nodeId: string,
+  ipByNodeId: ReadonlyMap<string, string>,
+  ipByMac: ReadonlyMap<string, string>
+): string | null {
+  const direct = ipByNodeId.get(nodeId);
+  if (direct) return direct;
+  if (nodeId.startsWith('dev:')) {
+    const norm = normalizeMac(nodeId.slice(4));
+    return norm ? (ipByMac.get(norm) ?? null) : null;
+  }
+  if (nodeId.startsWith('ip:')) {
+    return nodeId.slice(3).trim() || null;
+  }
+  return null;
+}
+
+export function collectKnownPrinterSets(params: {
+  readonly dhcpLeases: ReadonlyMap<string, DhcpLeaseEntry>;
+  readonly lastKnownNodes: Iterable<TopologyNode>;
+  readonly topologyNodes: readonly TopologyNode[];
+  readonly nodeOverrides: ReadonlyMap<string, DbNodeOverride>;
+  readonly deviceProfiles: ReadonlyMap<string, DeviceProfile>;
+}): { readonly knownIps: Set<string>; readonly knownV3Ips: Set<string> } {
+  const knownIps = new Set<string>();
+  const knownV3Ips = new Set<string>();
+  const { ipByNodeId, ipByMac } = buildNodeIpLookups(
+    params.dhcpLeases,
+    params.lastKnownNodes,
+    params.topologyNodes
+  );
+  for (const [nodeId, ov] of params.nodeOverrides) {
+    const profile = ov.device_profile_id
+      ? params.deviceProfiles.get(ov.device_profile_id)
+      : undefined;
+    const iconKind = ov.icon_kind ?? profile?.icon_kind ?? null;
+    if (iconKind !== 'printer') continue;
+    const ip = resolveOverridePrinterIp(nodeId, ipByNodeId, ipByMac);
+    if (!ip) continue;
+    knownIps.add(ip);
+    if (
+      profile &&
+      profile.protocols.includes('snmp_v3') &&
+      !profile.protocols.includes('snmp_v2c')
+    ) {
+      knownV3Ips.add(ip);
+    }
+  }
+  return { knownIps, knownV3Ips };
 }

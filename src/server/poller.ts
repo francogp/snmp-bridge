@@ -9,7 +9,7 @@ const gzipAsync = promisify(gzip);
 
 import type { ActivityState } from '../shared/activityIntervals.ts';
 import { canonicalEndpointId, isEligiblePhysicalMac } from '../shared/deviceIdentity.ts';
-import type { DeviceKind } from '../shared/deviceKinds.ts';
+import type { DeviceProfile } from '../shared/deviceProfiles.ts';
 import {
   IP_MAC_HISTORY_MAX_PER_IP,
   IP_MAC_HISTORY_WINDOW_SEC,
@@ -59,15 +59,28 @@ import {
   type WifiBand,
   type WolResult
 } from '../shared/types.ts';
+import {
+  VAULT_AUDIT_MAX_ROWS,
+  isNodeDeviceProtocol,
+  type NodeDeviceProtocol,
+  type VaultProtocol
+} from '../shared/vault.ts';
 import { isManagedInfraId, isNodeWolOnline, WOL_WAKE_TIMEOUT_MS } from '../shared/wol.ts';
 import type { ActiveAccountContact } from './auth.ts';
 import { recordServerError, setErrorLogQuotas } from './errorLogDb.ts';
 import type { HistoryFormatInput } from './historyQueries.ts';
 import { collectDhcpBatch } from './pollerDhcpCollector.ts';
+import { evaluateHostDescriptionDrift } from './pollerHostDescDrift.ts';
+import {
+  extractDeletedNodeMac,
+  purgeDeletedMacState,
+  purgeDeletedPrinterState
+} from './pollerNodePurge.ts';
 import { collectAllPrinters, type PrinterDataEntry } from './pollerPrinterCollector.ts';
 import {
   buildPrinterCollectorStatus,
   buildPrintersApiPayload,
+  collectKnownPrinterSets,
   collectPrinterCandidateLanIps,
   type PrintersApiPayload,
   resolvePrinterMacByIp
@@ -135,6 +148,7 @@ import {
 import type { DhcpLeaseEntry, RawDhcpConflict } from './dhcpClient.ts';
 import { isMacLinkedToOtherNode } from './nodeIdentityGuard.ts';
 import { collectNvr, type NvrPayload } from './nvrClient.ts';
+import { collectAllLinuxHosts } from './pollerLinuxCollector.ts';
 import { type OfflineTrackerState, syncOfflineTransitions } from './pollerOffline.ts';
 import { filterRestoredTopology, seedWarmHostState } from './pollerSnapshotRestore.ts';
 import {
@@ -159,8 +173,9 @@ import { mergeQueueHierarchy, type SimpleQueueRestEntry } from './routerQueues.t
 import type { RouterWifiClient } from './routerWifi.ts';
 import type { SnmpClient } from './snmpClient.ts';
 import type { LldpNeighbor, SnmpSwitchPortMetric } from './snmpTypes.ts';
-import { fetchSwosOpticalMetrics } from './swosOpticalClient.ts';
+import { fetchSwosOpticalStatus } from './swosOpticalClient.ts';
 import { buildTopologyPayload, WAN_NAME_RE } from './topologyBuilder.ts';
+import { resolveEndpointNodeId } from './topologyEndpointHelpers.ts';
 import { extractLastKnownPrinterInks } from './topologyPrinter.ts';
 import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from './topologySnapshot.ts';
 import { DEFAULT_WOL_UDP_PORT, resolveWolBroadcastAddr, sendWakeOnLanUdp } from './wolClient.ts';
@@ -232,7 +247,7 @@ function isNodeLiveConnected(node: TopologyNode): boolean {
 }
 
 export class BridgeState {
-  public readonly s: Settings;
+  public s: Settings;
   public readonly db: MetricsDB;
   public readonly snmp: SnmpClient;
   public readonly tplink: TplinkClientLike;
@@ -253,11 +268,12 @@ export class BridgeState {
   private routerLeasesByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
   private routerArpByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
   private routerNamesByHost = new Map<string, Map<string, DhcpLeaseEntry>>();
+  private routerRestOkHosts = new Set<string>();
   private dhcpInFlight: Promise<void> | null = null;
   private lastDhcpFingerprint = '';
-  public nvrData: NvrPayload | null = null;
+  public nvrResults = new Map<string, { data: NvrPayload | null; lastErr: string | null }>();
   public nvrLastOkTs: number | null = null;
-  public nvrLastErr: string | null = null;
+  private readonly discoveredProtocolBindings = new Set<string>();
 
   public wifiData: {
     aps: MeshAp[];
@@ -269,6 +285,8 @@ export class BridgeState {
 
   public winHostData = new Map<string, Record<string, unknown>>();
   public winBackoffUntil = new Map<string, number>();
+  public linuxHostData = new Map<string, Record<string, unknown>>();
+  public linuxBackoffUntil = new Map<string, number>();
   public printerData = new Map<string, PrinterDataEntry>();
   private lastPrinterInks = new Map<string, LastKnownPrinterInks>();
   private readonly printerBackoffUntil = new Map<string, number>();
@@ -279,6 +297,8 @@ export class BridgeState {
   private printerLastCollectedAt: number | null = null;
   private printerLastError: string | null = null;
   private winPrevCpu = new Map<string, readonly [number, number]>();
+  private linuxPrevCpu = new Map<string, readonly [number, number]>();
+  private readonly hostDescriptionDriftSent = new Set<string>();
   private prevRates = new Map<
     string,
     readonly [number, number | null, number | null, number | null]
@@ -288,13 +308,17 @@ export class BridgeState {
     readonly [number, number | null, number | null, number | null]
   >();
   private portFlapWindows = new Map<string, { lastStatus: 'up' | 'down'; flips: number[] }>();
-  private swosOpticalCache = new Map<string, { ts: number; entries: OpticalDdmMetrics[] }>();
+  private swosOpticalCache = new Map<
+    string,
+    { ts: number; ok: boolean; entries: OpticalDdmMetrics[] }
+  >();
 
   public switchLiveName: string | null = null;
   public hostSnmpStats = new Map<string, Record<string, unknown>>();
   private hostSnmpMisses = new Map<string, number>();
   private topoEmptyStreak = new Map<string, number>();
   public nodeOverrides = new Map<string, DbNodeOverride>();
+  public deviceProfiles = new Map<string, DeviceProfile>();
   public locations: LocationRecord[] = [];
   public portAnchors = new Map<string, DbPortAnchor>();
   private readonly wolCooldownByMac = new Map<string, number>();
@@ -343,6 +367,7 @@ export class BridgeState {
   private wifiInFlight: Promise<void> | null = null;
   private nvrInFlight: Promise<void> | null = null;
   private winInFlight: Promise<void> | null = null;
+  private linuxInFlight: Promise<void> | null = null;
   private timers: NodeJS.Timeout[] = [];
   private cleanupTimer: NodeJS.Timeout | null = null;
   private cleanupInFlight: Promise<void> | null = null;
@@ -432,45 +457,47 @@ export class BridgeState {
       this.timers.push(discoveryTimer);
     }
 
-    if (this.s.tplinkEnabled) {
-      const wifiTimer = setInterval(() => {
-        void this.collectWifiOnce();
-      }, this.s.tplinkPollInterval * MS_PER_SECOND);
-      wifiTimer.unref();
-      this.timers.push(wifiTimer);
-    }
+    const wifiTimer = setInterval(() => {
+      if (!this.s.tplinkEnabled) return;
+      void this.collectWifiOnce();
+    }, this.s.tplinkPollInterval * MS_PER_SECOND);
+    wifiTimer.unref();
+    this.timers.push(wifiTimer);
 
-    if (this.s.nvrEnabled) {
-      const nvrTimer = setInterval(() => {
-        void this.collectNvrOnce();
-      }, this.s.nvrPollInterval * MS_PER_SECOND);
-      nvrTimer.unref();
-      this.timers.push(nvrTimer);
-    }
+    const nvrTimer = setInterval(() => {
+      if (!this.s.nvrEnabled) return;
+      void this.collectNvrOnce();
+    }, this.s.nvrPollInterval * MS_PER_SECOND);
+    nvrTimer.unref();
+    this.timers.push(nvrTimer);
 
-    if (this.s.routerRestEnabled && this.s.routerRestTargets.length > 0) {
-      const dhcpTimer = setInterval(() => {
-        void this.collectDhcpOnce();
-      }, this.s.snmpTopoInterval * MS_PER_SECOND);
-      dhcpTimer.unref();
-      this.timers.push(dhcpTimer);
-    }
+    const dhcpTimer = setInterval(() => {
+      if (!this.s.routerRestEnabled || this.s.routerRestTargets.length === 0) return;
+      void this.collectDhcpOnce();
+    }, this.s.snmpTopoInterval * MS_PER_SECOND);
+    dhcpTimer.unref();
+    this.timers.push(dhcpTimer);
 
-    if (this.s.printerEnabled) {
-      const printerTimer = setInterval(() => {
-        void this.collectPrintersOnce();
-      }, this.s.printerPollInterval * MS_PER_SECOND);
-      printerTimer.unref();
-      this.timers.push(printerTimer);
-    }
+    const printerTimer = setInterval(() => {
+      if (!this.s.printerEnabled) return;
+      void this.collectPrintersOnce();
+    }, this.s.printerPollInterval * MS_PER_SECOND);
+    printerTimer.unref();
+    this.timers.push(printerTimer);
 
-    if (this.s.winExporterEnabled) {
-      const winTimer = setInterval(() => {
-        void this.collectWinOnce();
-      }, this.s.snmpMetricsInterval * MS_PER_SECOND);
-      winTimer.unref();
-      this.timers.push(winTimer);
-    }
+    const winTimer = setInterval(() => {
+      if (!this.s.winExporter.enabled) return;
+      void this.collectWinOnce();
+    }, this.s.snmpMetricsInterval * MS_PER_SECOND);
+    winTimer.unref();
+    this.timers.push(winTimer);
+
+    const linuxTimer = setInterval(() => {
+      if (!this.s.nodeExporter.enabled) return;
+      void this.collectLinuxOnce();
+    }, this.s.snmpMetricsInterval * MS_PER_SECOND);
+    linuxTimer.unref();
+    this.timers.push(linuxTimer);
 
     this.scheduleTopologyGzip(this.topologyJson, this.topologyEtag);
     this.rescheduleDailyCleanup();
@@ -574,7 +601,10 @@ export class BridgeState {
         this.collectNvrOnce(skipOpts),
         this.collectDhcpOnce(skipOpts)
       ]);
-      await this.collectWinOnce({ skipRebuild: true });
+      await Promise.allSettled([
+        this.collectWinOnce({ skipRebuild: true }),
+        this.collectLinuxOnce({ skipRebuild: true })
+      ]);
       this.firstPollAllDone = true;
       this.rebuildTopology(undefined, undefined, 'poll');
       if (this.s.printerEnabled && !this.stopped) {
@@ -1056,9 +1086,7 @@ export class BridgeState {
     const restQueues = this.getRestQueuesForDevice(dev);
     const queues = restQueues.length ? mergeQueueHierarchy(rawQueues, restQueues) : rawQueues;
     dev.metrics = { ...m, interfaces, queues };
-    dev.last_ok_ts = nowTs;
-    dev.miss_count = 0;
-    this.applyObservedSysname(dev, m.sys_name, nowTs * MS_PER_SECOND);
+    this.finalizeDeviceMetricsState(dev, m.sys_name, nowTs);
     if (dev.id === 'router') {
       this.db.writeRouterSample(nowTs, m.cpu_pct, m.mem_used_pct, m.uptime_sec, m.temp_c ?? null);
     }
@@ -1104,8 +1132,9 @@ export class BridgeState {
     if (cached && nowTs - cached.ts < this.s.snmpTopoInterval) {
       entries = cached.entries;
     } else {
-      entries = await fetchSwosOpticalMetrics(dev.ip, user, pass);
-      this.swosOpticalCache.set(dev.id, { ts: nowTs, entries });
+      const res = await fetchSwosOpticalStatus(dev.ip, user, pass);
+      entries = res.entries;
+      this.swosOpticalCache.set(dev.id, { ts: nowTs, ok: res.ok, entries });
     }
     if (!entries.length) return ports;
     const byIfIndex = new Map<number, OpticalDdmMetrics>();
@@ -1151,9 +1180,7 @@ export class BridgeState {
       m.uptime_sec
     );
     dev.metrics = { ...m, ports };
-    dev.last_ok_ts = nowTs;
-    dev.miss_count = 0;
-    this.applyObservedSysname(dev, m.sys_name, nowTs * MS_PER_SECOND);
+    this.finalizeDeviceMetricsState(dev, m.sys_name, nowTs);
     if (dev.id === 'switch') this.switchLiveName = dev.name;
     if (m.temp_c !== null && m.temp_c !== undefined && m.temp_c > 0) {
       this.db.writeDeviceSample(nowTs, dev.id, null, null, m.uptime_sec, m.temp_c);
@@ -1182,19 +1209,45 @@ export class BridgeState {
   private async collectHostDeviceMetrics(dev: ManagedDevice, nowTs: number): Promise<void> {
     const m = await this.snmp.probeHostSnmpv3(dev.ip);
     if (!m) return;
+    const strOrNull = (val: unknown): string | null =>
+      typeof val === 'string' && val.trim() ? val.trim() : null;
+    const hostDescPresent = m.host_description_present === true;
+    const hostDesc =
+      typeof m.host_description === 'string'
+        ? m.host_description.trim()
+        : hostDescPresent
+          ? ''
+          : null;
     dev.metrics = {
       uptime_sec: (m.uptime_sec as number | null) ?? null,
       cpu_pct: (m.cpu_pct as number | null) ?? null,
       mem_used_pct: (m.mem_used_pct as number | null) ?? null,
+      memory_used_mb: (m.memory_used_mb as number | null) ?? null,
+      memory_avail_mb: (m.memory_avail_mb as number | null) ?? null,
       temp_c: (m.temp_c as number | null) ?? null,
       fan_rpm: (m.fan_rpm as number | null) ?? null,
       hdd_temp_c: (m.hdd_temp_c as number | null) ?? null,
       hdd: (m.hdd as Record<string, unknown> | null) ?? null,
-      storage: (m.storage as unknown[]) ?? undefined,
-      storage_used_pct: (m.storage_used_pct as number | null) ?? null
+      storage: Array.isArray(m.storage) ? m.storage : undefined,
+      storage_used_pct: (m.storage_used_pct as number | null) ?? null,
+      sys_contact: strOrNull(m.sys_contact),
+      ...(hostDescPresent ? { host_description_present: true } : {}),
+      ...(hostDesc !== null ? { host_description: hostDesc } : {}),
+      model: strOrNull(m.model),
+      firmware_version: strOrNull(m.firmware_version),
+      load_avg: strOrNull(m.load_avg),
+      hardware:
+        m.hardware && typeof m.hardware === 'object' && !Array.isArray(m.hardware)
+          ? (m.hardware as Record<string, unknown>)
+          : null
     };
+    const nextSysName = strOrNull(m.sys_name);
+    if (nextSysName) {
+      this.applyObservedSysname(dev, nextSysName, nowTs * MS_PER_SECOND);
+    }
     dev.last_ok_ts = nowTs;
     dev.miss_count = 0;
+    this.recordDiscoveredSnmpBinding(dev.id, dev.version, dev.ip);
     this.db.writeDeviceSample(
       nowTs,
       dev.id,
@@ -1224,6 +1277,7 @@ export class BridgeState {
           dev.miss_count += 1;
         }
       });
+      await this.refreshKnownSnmpv3Hosts(nowTs);
       if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
     })();
     this.metricsInFlight = task;
@@ -1337,6 +1391,120 @@ export class BridgeState {
     return candidateSet;
   }
 
+  private getDisabledProtocolIps(protocol: NodeDeviceProtocol): Set<string> {
+    const disabled = new Set<string>();
+    try {
+      const rows = this.db
+        .getConnection()
+        .prepare(
+          'SELECT last_ip FROM node_protocol_bindings WHERE protocol = ? AND enabled = 0 AND last_ip IS NOT NULL'
+        )
+        .all(protocol) as Array<{ last_ip?: unknown }>;
+      for (const row of rows) {
+        if (typeof row.last_ip === 'string' && row.last_ip.trim()) {
+          disabled.add(row.last_ip.trim());
+        }
+      }
+    } catch {
+      // Optional: if bindings table is unavailable during startup/test, return empty set
+    }
+    return disabled;
+  }
+
+  private loadDisabledNodeProtocols(): Map<string, Set<NodeDeviceProtocol>> {
+    const out = new Map<string, Set<NodeDeviceProtocol>>();
+    try {
+      const rows = this.db
+        .getConnection()
+        .prepare('SELECT node_id, protocol FROM node_protocol_bindings WHERE enabled = 0')
+        .all() as Array<{ node_id?: unknown; protocol?: unknown }>;
+      for (const row of rows) {
+        if (typeof row.node_id !== 'string' || !isNodeDeviceProtocol(row.protocol)) continue;
+        let set = out.get(row.node_id);
+        if (!set) {
+          set = new Set<NodeDeviceProtocol>();
+          out.set(row.node_id, set);
+        }
+        set.add(row.protocol);
+      }
+    } catch {
+      // Optional: if bindings table is unavailable during startup/test, return empty map
+    }
+    return out;
+  }
+
+  private buildSwosHttpOkDeviceIds(): Set<string> {
+    const okIds = new Set<string>();
+    for (const [id, entry] of this.swosOpticalCache) {
+      if (entry.ok) okIds.add(id);
+    }
+    return okIds;
+  }
+
+  private async refreshKnownSnmpv3Hosts(nowTs: number): Promise<void> {
+    if (!this.s.routerSnmpUser || !this.s.routerSnmpAuthPass || !this.s.routerSnmpPrivPass) return;
+    const managedIps = this.collectManagedIps();
+    const disabledIps = this.getDisabledProtocolIps('snmp_v3');
+    for (const ip of disabledIps) {
+      this.hostSnmpStats.delete(ip);
+      this.hostSnmpMisses.delete(ip);
+    }
+    const knownIps = new Set<string>();
+    for (const ip of this.hostSnmpStats.keys()) {
+      if (!managedIps.has(ip) && !disabledIps.has(ip)) knownIps.add(ip);
+    }
+    try {
+      const boundRows = this.db
+        .getConnection()
+        .prepare(
+          "SELECT DISTINCT last_ip FROM node_protocol_bindings WHERE protocol = 'snmp_v3' AND enabled = 1 AND last_ip IS NOT NULL"
+        )
+        .all() as Array<{ last_ip?: unknown }>;
+      for (const row of boundRows) {
+        if (typeof row.last_ip === 'string' && row.last_ip.trim()) {
+          const ip = row.last_ip.trim();
+          if (!managedIps.has(ip) && !disabledIps.has(ip)) knownIps.add(ip);
+        }
+      }
+    } catch {
+      // Optional: if bindings table is unavailable during startup/test, continue with hostSnmpStats
+    }
+    const probeList = [...knownIps].sort();
+    if (!probeList.length) return;
+    await runWithConcurrency(probeList, this.s.snmpPollConcurrency, async (ipStr) => {
+      await this.probeAndStoreHostSnmpv3(ipStr, nowTs);
+    });
+  }
+
+  private finalizeDeviceMetricsState(
+    dev: ManagedDevice,
+    sysName: string | null | undefined,
+    nowTs: number
+  ): void {
+    dev.last_ok_ts = nowTs;
+    dev.miss_count = 0;
+    this.recordDiscoveredSnmpBinding(dev.id, dev.version, dev.ip);
+    this.applyObservedSysname(dev, sysName, nowTs * MS_PER_SECOND);
+  }
+
+  private async probeAndStoreHostSnmpv3(ipStr: string, nowTs: number): Promise<void> {
+    const stats = await this.snmp.probeHostSnmpv3(ipStr);
+    if (!stats) {
+      const misses = (this.hostSnmpMisses.get(ipStr) ?? 0) + 1;
+      this.hostSnmpMisses.set(ipStr, misses);
+      if (misses >= MAX_HOST_SNMP_MISSES) this.hostSnmpStats.delete(ipStr);
+      return;
+    }
+    this.hostSnmpStats.set(ipStr, stats);
+    this.hostSnmpMisses.set(ipStr, 0);
+    this.recordDiscoveredEndpointProtocol(null, ipStr, 'snmp_v3');
+    const cpu = typeof stats.cpu_pct === 'number' ? stats.cpu_pct : null;
+    const mem = typeof stats.mem_used_pct === 'number' ? stats.mem_used_pct : null;
+    const up = typeof stats.uptime_sec === 'number' ? stats.uptime_sec : null;
+    const temp = typeof stats.temp_c === 'number' ? stats.temp_c : null;
+    this.db.writeDeviceSample(nowTs, ipStr, cpu, mem, up, temp);
+  }
+
   private async discoverHostSnmpv3(opts?: { skipRebuild?: boolean }): Promise<void> {
     if (!this.s.routerSnmpUser || !this.s.routerSnmpAuthPass || !this.s.routerSnmpPrivPass) return;
     const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
@@ -1344,22 +1512,12 @@ export class BridgeState {
     for (const missedIp of this.hostSnmpMisses.keys()) {
       if (!candidateSet.has(missedIp)) this.hostSnmpMisses.delete(missedIp);
     }
-    const probeList = [...candidateSet].sort();
+    const disabledIps = this.getDisabledProtocolIps('snmp_v3');
+    const probeList = [...candidateSet]
+      .filter((ip) => !this.hostSnmpStats.has(ip) && !disabledIps.has(ip))
+      .sort();
     await runWithConcurrency(probeList, this.s.snmpDiscoveryConcurrency, async (ipStr) => {
-      const stats = await this.snmp.probeHostSnmpv3(ipStr);
-      if (!stats) {
-        const misses = (this.hostSnmpMisses.get(ipStr) ?? 0) + 1;
-        this.hostSnmpMisses.set(ipStr, misses);
-        if (misses >= MAX_HOST_SNMP_MISSES) this.hostSnmpStats.delete(ipStr);
-        return;
-      }
-      this.hostSnmpStats.set(ipStr, stats);
-      this.hostSnmpMisses.set(ipStr, 0);
-      const cpu = typeof stats.cpu_pct === 'number' ? stats.cpu_pct : null;
-      const mem = typeof stats.mem_used_pct === 'number' ? stats.mem_used_pct : null;
-      const up = typeof stats.uptime_sec === 'number' ? stats.uptime_sec : null;
-      const temp = typeof stats.temp_c === 'number' ? stats.temp_c : null;
-      this.db.writeDeviceSample(nowTs, ipStr, cpu, mem, up, temp);
+      await this.probeAndStoreHostSnmpv3(ipStr, nowTs);
     });
     if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
   }
@@ -1434,23 +1592,50 @@ export class BridgeState {
   }
 
   public async collectNvrOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
-    if (!this.s.nvrEnabled) return;
+    if (!this.s.nvrEnabled || !this.s.nvrTargets.length) return;
     if (this.nvrInFlight) {
       await this.nvrInFlight;
       return;
     }
     const task = (async (): Promise<void> => {
       const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
-      try {
-        const data = await collectNvr(this.s);
-        this.nvrData = data;
-        this.nvrLastOkTs = nowTs;
-        this.nvrLastErr = null;
-        this.cameraHistory = this.db.updateAndGetCameraHistory(nowTs, data.cameras);
-        this.db.writeDeviceSample(nowTs, 'nvr', null, data.mem_used_pct, data.uptime_sec);
-      } catch (err) {
-        this.nvrLastErr = err instanceof Error ? err.message : String(err);
-        recordServerError(this.db.getConnection(), 'nvr', err);
+      const targets = this.s.nvrTargets;
+      const mergedCamRows: Array<{ id: string | number; name?: string | null; online?: boolean }> =
+        [];
+      const settled = await Promise.allSettled(targets.map((t) => collectNvr(t)));
+      for (let idx = 0; idx < targets.length; idx += 1) {
+        const target = targets[idx]!;
+        const isPrimary = idx === 0;
+        const result = settled[idx]!;
+        if (result.status === 'fulfilled') {
+          const data = result.value;
+          this.nvrResults.set(target.hostKey, { data, lastErr: null });
+          this.nvrLastOkTs = nowTs;
+          const sampleKey = isPrimary ? 'nvr' : `nvr:${target.hostKey}`;
+          this.db.writeDeviceSample(nowTs, sampleKey, null, data.mem_used_pct, data.uptime_sec);
+          for (const cam of data.cameras) {
+            mergedCamRows.push({
+              id: isPrimary ? cam.id : `${target.hostKey}:${String(cam.id)}`,
+              name: cam.name,
+              online: cam.online
+            });
+          }
+        } else {
+          const err = result.reason;
+          const prev = this.nvrResults.get(target.hostKey);
+          this.nvrResults.set(target.hostKey, {
+            data: prev?.data ?? null,
+            lastErr: err instanceof Error ? err.message : String(err)
+          });
+          recordServerError(this.db.getConnection(), 'nvr', err);
+        }
+      }
+      if (mergedCamRows.length > 0) {
+        this.cameraHistory = this.db.updateAndGetCameraHistory(nowTs, mergedCamRows);
+      }
+      const activeKeys = new Set(targets.map((t) => t.hostKey));
+      for (const k of this.nvrResults.keys()) {
+        if (!activeKeys.has(k)) this.nvrResults.delete(k);
       }
       if (!opts?.skipRebuild) this.rebuildTopology(undefined, undefined, 'poll');
     })();
@@ -1459,6 +1644,43 @@ export class BridgeState {
       await task;
     } finally {
       this.nvrInFlight = null;
+    }
+  }
+
+  private recordDiscoveredSnmpBinding(
+    nodeId: string,
+    version: string | undefined,
+    ip: string | null
+  ): void {
+    const proto: NodeDeviceProtocol =
+      version === '3' ? 'snmp_v3' : version === '1' ? 'snmp_v1' : 'snmp_v2c';
+    this.recordDiscoveredProtocol(nodeId, proto, ip);
+  }
+
+  private recordDiscoveredEndpointProtocol(
+    mac: string | null,
+    ip: string,
+    protocol: NodeDeviceProtocol
+  ): void {
+    const resolvedMac = this.resolvePrinterMacByIp(ip) ?? mac;
+    const nodeId = resolvedMac
+      ? resolveEndpointNodeId(resolvedMac, this.nodeIdentities)
+      : `ip:${ip}`;
+    this.recordDiscoveredProtocol(nodeId, protocol, ip);
+  }
+
+  private recordDiscoveredProtocol(
+    nodeId: string,
+    protocol: NodeDeviceProtocol,
+    lastIp: string | null
+  ): void {
+    const key = `${nodeId}|${protocol}|${lastIp ?? ''}`;
+    if (this.discoveredProtocolBindings.has(key)) return;
+    this.discoveredProtocolBindings.add(key);
+    try {
+      this.db.recordDiscoveredProtocolBinding(nodeId, protocol, lastIp);
+    } catch {
+      // Non-fatal: auto-discovery should never fail a poll cycle.
     }
   }
 
@@ -1479,6 +1701,7 @@ export class BridgeState {
       routerNamesByHost: this.routerNamesByHost,
       routerQueuesByHost: this.routerQueuesByHost,
       routerWifiByHost: this.routerWifiByHost,
+      routerRestOkHosts: this.routerRestOkHosts,
       dhcpLeases: this.dhcpLeases,
       routerWifiClients: this.routerWifiClients,
       dhcpConflicts: this.dhcpConflicts
@@ -1536,6 +1759,19 @@ export class BridgeState {
     );
   }
 
+  private collectKnownPrinterSets(): {
+    readonly knownIps: Set<string>;
+    readonly knownV3Ips: Set<string>;
+  } {
+    return collectKnownPrinterSets({
+      dhcpLeases: this.dhcpLeases,
+      lastKnownNodes: this.lastKnownNodes.values(),
+      topologyNodes: this.topologyPayload.nodes,
+      nodeOverrides: this.nodeOverrides,
+      deviceProfiles: this.deviceProfiles
+    });
+  }
+
   public async collectPrintersOnce(): Promise<void> {
     if (!this.s.printerEnabled) return;
     if (this.printerInFlight) {
@@ -1544,6 +1780,7 @@ export class BridgeState {
     }
     const wasFirstUnsettled = !this.firstPrinterPollSettled;
     let rebuilt = false;
+    const { knownIps, knownV3Ips } = this.collectKnownPrinterSets();
     const run = async (): Promise<void> => {
       const res = await collectAllPrinters({
         settings: this.s,
@@ -1554,9 +1791,13 @@ export class BridgeState {
         printerNegFails: this.printerNegFails,
         deletedPrinterKeys: this.deletedPrinterKeys,
         candidateLanIps: this.collectPrinterCandidateLanIps(),
+        knownPrinterIps: knownIps,
+        knownPrinterV3Ips: knownV3Ips,
         isInLanCidrs: (ip) => this.isInLanCidrs(ip),
         isStopped: () => this.stopped,
         resolveMacByIp: (ip) => this.resolvePrinterMacByIp(ip),
+        onProtocolDiscovered: (mac, ip, proto) =>
+          this.recordDiscoveredEndpointProtocol(mac, ip, proto),
         onSamples: (rows) => {
           if (this.stopped || rows.length === 0) return;
           this.db.writePrinterSamples(rows);
@@ -1586,7 +1827,7 @@ export class BridgeState {
   }
 
   public async collectWinOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
-    if (!this.s.winExporterEnabled || this.stopped) return;
+    if (!this.s.winExporter.enabled || this.stopped) return;
     if (this.winInFlight) {
       await this.winInFlight;
       return;
@@ -1600,8 +1841,12 @@ export class BridgeState {
       winBackoffUntil: this.winBackoffUntil,
       winPrevCpu: this.winPrevCpu,
       isInLanCidrs: (ipStr) => this.isInLanCidrs(ipStr),
-      onSample: (ts, ip, cpu, mem, up, temp) =>
-        this.db.writeDeviceSample(ts, ip, cpu, mem, up, temp)
+      onProtocolDiscovered: (mac, ip) =>
+        this.recordDiscoveredEndpointProtocol(mac, ip, 'windows_exporter'),
+      onSample: (ts, ip, cpu, mem, up, temp) => {
+        if (this.hostSnmpStats.has(ip)) return;
+        this.db.writeDeviceSample(ts, ip, cpu, mem, up, temp);
+      }
     }).finally(() => {
       this.winInFlight = null;
       if (!opts?.skipRebuild && !this.stopped) {
@@ -1609,6 +1854,37 @@ export class BridgeState {
       }
     });
     this.winInFlight = p;
+    await p;
+  }
+
+  public async collectLinuxOnce(opts?: { skipRebuild?: boolean }): Promise<void> {
+    if (!this.s.nodeExporter.enabled || this.stopped) return;
+    if (this.linuxInFlight) {
+      await this.linuxInFlight;
+      return;
+    }
+    const p = collectAllLinuxHosts({
+      settings: this.s,
+      devices: this.devices,
+      dhcpLeases: this.dhcpLeases,
+      wifiClients: this.wifiData.clients,
+      linuxHostData: this.linuxHostData,
+      linuxBackoffUntil: this.linuxBackoffUntil,
+      linuxPrevCpu: this.linuxPrevCpu,
+      isInLanCidrs: (ipStr) => this.isInLanCidrs(ipStr),
+      onProtocolDiscovered: (mac, ip) =>
+        this.recordDiscoveredEndpointProtocol(mac, ip, 'node_exporter'),
+      onSample: (ts, ip, cpu, mem, up, temp) => {
+        if (this.hostSnmpStats.has(ip) || this.winHostData.has(ip)) return;
+        this.db.writeDeviceSample(ts, ip, cpu, mem, up, temp);
+      }
+    }).finally(() => {
+      this.linuxInFlight = null;
+      if (!opts?.skipRebuild && !this.stopped) {
+        this.rebuildTopology(undefined, undefined, 'poll');
+      }
+    });
+    this.linuxInFlight = p;
     await p;
   }
 
@@ -1625,8 +1901,12 @@ export class BridgeState {
     this.historyVersion += 1;
     this.negCache.clear();
     this.printerBackoffUntil.clear();
+    this.snmp.clearHwInventoryCache();
     for (const h of this.s.printerHosts) this.printerNegBackoffUntil.delete(h);
     for (const t of this.s.printerTargets) this.printerNegBackoffUntil.delete(t.host);
+    for (const ip of this.collectKnownPrinterSets().knownIps) {
+      this.printerNegBackoffUntil.delete(ip);
+    }
     this.reloadPersistedState();
     await this.refreshDeviceIdentities();
     await this.pollAllOnce();
@@ -1668,13 +1948,31 @@ export class BridgeState {
     return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
 
-  public setNodeIconKind(
-    nodeId: string,
-    iconKind: DeviceKind | null
-  ): { topology: TopologyPayload; etag: string } {
-    return this.applyExistingNodeMutation(nodeId, (nowTs) =>
-      this.db.setNodeIconKind(nodeId, iconKind, nowTs)
-    );
+  public approveNodeHostDescription(nodeId: string): {
+    topology: TopologyPayload;
+    etag: string;
+  } {
+    const { nowTs, liveNode, existingOv } = this.resolveNodeMutationContext(nodeId);
+    if (!liveNode && !existingOv) {
+      throw new NodeMutationError(HTTP_NOT_FOUND, `Node '${nodeId}' not found`);
+    }
+    const currentDesc =
+      liveNode?.host_description_present === true ? (liveNode.host_description ?? '').trim() : null;
+    const nextOv = this.db.setNodeApprovedHostDescription(nodeId, currentDesc || null, nowTs);
+    if (nextOv) {
+      this.nodeOverrides.set(nextOv.node_id, nextOv);
+    } else {
+      const prev = this.nodeOverrides.get(nodeId);
+      if (prev) {
+        this.nodeOverrides.set(nodeId, { ...prev, approved_host_description: null });
+      }
+    }
+    const prefix = `${nodeId}|`;
+    for (const key of this.hostDescriptionDriftSent) {
+      if (key.startsWith(prefix)) this.hostDescriptionDriftSent.delete(key);
+    }
+    this.rebuildTopology();
+    return { topology: this.topologyPayload, etag: this.topologyEtag };
   }
 
   public setNodeCustomName(
@@ -1803,43 +2101,34 @@ export class BridgeState {
   }
 
   private purgeDeletedMacAndPrinterState(nodeId: string): void {
-    const nodeMac = nodeId.startsWith('dev:') ? normalizeMac(nodeId.slice('dev:'.length)) : null;
+    const nodeMac = extractDeletedNodeMac(nodeId);
     if (nodeMac) {
-      this.db.deletePortAnchor(nodeMac);
-      this.portAnchors.delete(nodeMac);
-      this.wakingTargets.delete(nodeMac);
-      for (const [k, obs] of this.ipMacHistory) {
-        const filtered = obs.filter((o) => o.mac !== nodeMac);
-        if (filtered.length === 0) this.ipMacHistory.delete(k);
-        else if (filtered.length !== obs.length) this.ipMacHistory.set(k, filtered);
-      }
+      purgeDeletedMacState({
+        db: this.db,
+        portAnchors: this.portAnchors,
+        wakingTargets: this.wakingTargets,
+        ipMacHistory: this.ipMacHistory,
+        nodeMac
+      });
     }
-    const liveNode = this.topologyPayload.nodes.find((n) => n.id === nodeId);
-    const offlineRow = this.offlineNodes.get(nodeId);
-    const lastNode = this.lastKnownNodes.get(nodeId);
-    const nodeIp = liveNode?.ip ?? offlineRow?.ip ?? lastNode?.ip ?? null;
-    if (this.printerInFlight !== null) {
-      this.deletedPrinterKeys.add(nodeId);
-      if (nodeMac) this.deletedPrinterKeys.add(nodeMac);
-      if (nodeIp) this.deletedPrinterKeys.add(nodeIp);
-    }
-    this.lastPrinterInks.delete(nodeId);
-    if (nodeMac) this.lastPrinterInks.delete(`dev:${nodeMac}`);
-    if (nodeIp) this.lastPrinterInks.delete(nodeIp);
-    for (const extraIp of liveNode?.all_ips ?? []) this.lastPrinterInks.delete(extraIp);
-    for (const extraIp of lastNode?.all_ips ?? []) this.lastPrinterInks.delete(extraIp);
-    for (const [ip, entry] of this.printerData.entries()) {
-      if ((nodeMac && entry.mac === nodeMac) || (nodeIp && ip === nodeIp)) {
-        this.printerData.delete(ip);
-        this.printerBackoffUntil.delete(ip);
-        this.printerNegBackoffUntil.delete(ip);
-        this.printerNegFails.delete(ip);
-        if (this.printerInFlight !== null) this.deletedPrinterKeys.add(ip);
-      }
-    }
+    purgeDeletedPrinterState({
+      nodeId,
+      nodeMac,
+      liveNode: this.topologyPayload.nodes.find((n) => n.id === nodeId),
+      offlineRow: this.offlineNodes.get(nodeId),
+      lastNode: this.lastKnownNodes.get(nodeId),
+      printerPollInFlight: this.printerInFlight !== null,
+      deletedPrinterKeys: this.deletedPrinterKeys,
+      lastPrinterInks: this.lastPrinterInks,
+      printerData: this.printerData,
+      printerBackoffUntil: this.printerBackoffUntil,
+      printerNegBackoffUntil: this.printerNegBackoffUntil,
+      printerNegFails: this.printerNegFails
+    });
   }
 
   public deleteNode(nodeId: string): { topology: TopologyPayload; etag: string } {
+    this.discoveredProtocolBindings.clear();
     if (this.pollInFlight) this.deletedDuringPoll.add(nodeId);
     this.db.clearOfflineNodes([nodeId]);
     this.db.deleteNodeOverride(nodeId);
@@ -2168,7 +2457,8 @@ export class BridgeState {
       });
       await Promise.allSettled([
         this.collectDhcpOnce({ skipRebuild: true }),
-        this.collectWinOnce({ skipRebuild: true })
+        this.collectWinOnce({ skipRebuild: true }),
+        this.collectLinuxOnce({ skipRebuild: true })
       ]);
       const nowTs = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
       const localRows = this.readStickyLocalArp(nowTs);
@@ -2359,6 +2649,9 @@ export class BridgeState {
 
   public reloadPersistedState(): void {
     this.nodeOverrides = this.db.getNodeOverrides();
+    const nextProfiles = new Map<string, DeviceProfile>();
+    for (const p of this.db.listDeviceProfiles()) nextProfiles.set(p.id, p);
+    this.deviceProfiles = nextProfiles;
     this.locations = this.db.listLocations();
     this.reloadNodeIdentities();
     this.offlineNodes = this.db.getOfflineNodes();
@@ -2461,9 +2754,145 @@ export class BridgeState {
     }
     this.db.pruneExpiredAuthSessions(nowTs);
     this.db.pruneClosedActivityIntervals(nowTs - this.s.activityRetentionDays * SECONDS_PER_DAY);
+    this.db.pruneCredentialAuditLogs(VAULT_AUDIT_MAX_ROWS);
     pruneTelegramDeliveryState(this.db.getConnection(), nowTs - TELEGRAM_RESOLVED_TTL_SEC);
     this.telegramEvaluator.reloadDeliveryStateFromDb();
     this.historyVersion += 1;
+  }
+
+  private reloadSnmpVaultScope(
+    prev: Settings,
+    nextSettings: Settings,
+    scope: 'snmp_v3' | 'snmp_v2c' | 'snmp_v1'
+  ): void {
+    this.snmp.reloadCredentials(nextSettings);
+    if (
+      scope === 'snmp_v3' &&
+      (!nextSettings.routerEnabled || prev.routerHost !== nextSettings.routerHost)
+    ) {
+      this.devices.delete('router');
+    }
+    if (scope === 'snmp_v3') {
+      for (const ip of this.getDisabledProtocolIps('snmp_v3')) {
+        this.hostSnmpStats.delete(ip);
+        this.hostSnmpMisses.delete(ip);
+      }
+    }
+    if (
+      scope === 'snmp_v2c' &&
+      (!nextSettings.switchEnabled || prev.switchHost !== nextSettings.switchHost)
+    ) {
+      this.devices.delete('switch');
+    }
+    this.firstPrinterPollSettled = !nextSettings.printerEnabled;
+    if (!nextSettings.printerEnabled) this.printerData = new Map();
+    void this.seedConfiguredDevices();
+  }
+
+  private reloadAuxVaultScope(
+    nextSettings: Settings,
+    scope: VaultProtocol | 'sensor_tokens' | 'sensor_dhcp'
+  ): void {
+    if (scope === 'tplink') {
+      if (
+        'reloadCredentials' in this.tplink &&
+        typeof this.tplink.reloadCredentials === 'function'
+      ) {
+        this.tplink.reloadCredentials(nextSettings);
+      }
+      if (!nextSettings.tplinkEnabled) {
+        this.wifiData = { aps: [], clients: [], stale: false, error: null, last_ok_ts: null };
+      }
+      return;
+    }
+    if (scope === 'windows_exporter') {
+      this.winBackoffUntil.clear();
+      if (!nextSettings.winExporter.enabled) {
+        this.winHostData.clear();
+        this.winPrevCpu.clear();
+      } else {
+        for (const key of nextSettings.winExporter.disabledNodeKeys) {
+          this.winHostData.delete(key);
+          this.winPrevCpu.delete(key);
+        }
+      }
+      return;
+    }
+    if (scope === 'node_exporter') {
+      this.linuxBackoffUntil.clear();
+      if (!nextSettings.nodeExporter.enabled) {
+        this.linuxHostData.clear();
+        this.linuxPrevCpu.clear();
+      } else {
+        for (const key of nextSettings.nodeExporter.disabledNodeKeys) {
+          this.linuxHostData.delete(key);
+          this.linuxPrevCpu.delete(key);
+        }
+      }
+      return;
+    }
+    if (scope === 'telegram') {
+      this.telegramClient.reconfigure({
+        enabled: nextSettings.telegramEnabled,
+        botToken: nextSettings.telegramBotToken,
+        protectContent: nextSettings.telegramProtectContent,
+        timeoutSec: nextSettings.telegramTimeoutSeconds
+      });
+      this.telegramEvaluator.reconfigure(
+        nextSettings.telegramHoldDownSeconds,
+        nextSettings.telegramCooldownSeconds
+      );
+    }
+  }
+
+  public reloadVaultSettings(
+    nextSettings: Settings,
+    scope: VaultProtocol | 'sensor_tokens' | 'sensor_dhcp' | 'all'
+  ): void {
+    const prev = this.s;
+    this.s = nextSettings;
+    this.discoveredProtocolBindings.clear();
+    if (scope === 'all') {
+      this.reloadSnmpVaultScope(prev, nextSettings, 'snmp_v3');
+      this.reloadSnmpVaultScope(prev, nextSettings, 'snmp_v2c');
+      this.reloadSnmpVaultScope(prev, nextSettings, 'snmp_v1');
+      this.swosOpticalCache.clear();
+      if (!nextSettings.routerRestEnabled) {
+        this.dhcpLeases.clear();
+        this.routerQueuesByHost.clear();
+        this.routerRestOkHosts.clear();
+      }
+      if (!nextSettings.nvrEnabled) {
+        this.nvrResults.clear();
+      }
+      this.sensorStore.setAllowedDhcpServers(nextSettings.sensor.allowedDhcpServers);
+      this.reloadAuxVaultScope(nextSettings, 'windows_exporter');
+      this.reloadAuxVaultScope(nextSettings, 'node_exporter');
+      this.reloadAuxVaultScope(nextSettings, 'tplink');
+      this.reloadAuxVaultScope(nextSettings, 'telegram');
+      this.rebuildTopology();
+      return;
+    }
+    if (scope === 'snmp_v3' || scope === 'snmp_v2c' || scope === 'snmp_v1') {
+      this.reloadSnmpVaultScope(prev, nextSettings, scope);
+    } else if (scope === 'swos_http') {
+      this.swosOpticalCache.clear();
+    } else if (scope === 'router_rest') {
+      if (!nextSettings.routerRestEnabled) {
+        this.dhcpLeases.clear();
+        this.routerQueuesByHost.clear();
+        this.routerRestOkHosts.clear();
+      }
+    } else if (scope === 'nvr_isapi') {
+      if (!nextSettings.nvrEnabled) {
+        this.nvrResults.clear();
+      }
+    } else if (scope === 'sensor_dhcp') {
+      this.sensorStore.setAllowedDhcpServers(nextSettings.sensor.allowedDhcpServers);
+    } else {
+      this.reloadAuxVaultScope(nextSettings, scope);
+    }
+    this.rebuildTopology();
   }
 
   public buildHistorySnapshotInput(
@@ -2522,8 +2951,7 @@ export class BridgeState {
       lldpById: this.lldpById,
       lastParents: this.lastParents,
       oui: this.oui,
-      nvrData: this.nvrData,
-      nvrLastErr: this.nvrLastErr,
+      nvrResults: this.nvrResults,
       cameraHistory: this.cameraHistory,
       wifiData: this.wifiData,
       dhcpLeases: this.dhcpLeases,
@@ -2532,10 +2960,15 @@ export class BridgeState {
       routerWifiClients: this.routerWifiClients,
       hostSnmpStats: this.hostSnmpStats,
       winHostData: this.winHostData,
+      linuxHostData: this.linuxHostData,
       printerData: this.printerData,
       lastPrinterInks: this.lastPrinterInks,
       printerCollectorStatus: this.buildPrinterCollectorStatus(),
       nodeOverrides: this.nodeOverrides,
+      deviceProfilesById: this.deviceProfiles,
+      disabledNodeProtocols: this.loadDisabledNodeProtocols(),
+      routerRestOkHosts: this.routerRestOkHosts,
+      swosHttpOkDeviceIds: this.buildSwosHttpOkDeviceIds(),
       locationMetaMap: buildLocationMetaMap(this.locations),
       nodeIdentities: this.nodeIdentities,
       portAnchors: this.portAnchors,
@@ -2594,7 +3027,12 @@ export class BridgeState {
         devices: this.devices,
         wifiStale:
           this.s.tplinkEnabled && (this.wifiData.stale || this.wifiData.last_ok_ts === null),
-        nvrStale: this.s.nvrEnabled && (this.nvrData === null || this.nvrLastErr !== null),
+        nvrStale:
+          this.s.nvrEnabled &&
+          this.s.nvrTargets.some((t) => {
+            const r = this.nvrResults.get(t.hostKey);
+            return !r?.data || r.lastErr !== null;
+          }),
         printerStale: this.s.printerEnabled && Boolean(this.buildPrinterCollectorStatus()?.stale)
       });
       this.syncActivityIntervals(payload.nodes, health, nowTs);
@@ -2745,6 +3183,16 @@ export class BridgeState {
         critAnomalies.push(ev);
       }
     }
+    critAnomalies.push(
+      ...evaluateHostDescriptionDrift({
+        nodes: payload.nodes,
+        nodeOverrides: this.nodeOverrides,
+        db: this.db,
+        securityLogMaxRows: this.s.securityLogMaxRows,
+        hostDescriptionDriftSent: this.hostDescriptionDriftSent,
+        nowTs
+      })
+    );
     const baselineReady =
       this.firstPollAllDone &&
       (!this.s.snmpDiscoveryEnabled || this.initialDiscoveryDone) &&
@@ -2920,7 +3368,9 @@ export class BridgeState {
       status: dbOk ? 'ok' : 'degraded',
       db_ok: dbOk,
       devices: this.devices.size,
-      nvr_ok: this.s.nvrEnabled ? this.nvrLastErr === null : null,
+      nvr_ok: this.s.nvrEnabled
+        ? this.s.nvrTargets.every((t) => this.nvrResults.get(t.hostKey)?.lastErr === null)
+        : null,
       wifi_stale: this.wifiData.stale
     };
   }
@@ -2959,11 +3409,21 @@ export class BridgeState {
   }
 
   public getNvrPayload(): Record<string, unknown> {
+    const primaryTarget = this.s.nvrTargets[0];
+    const primary = primaryTarget ? this.nvrResults.get(primaryTarget.hostKey) : undefined;
     return {
       enabled: this.s.nvrEnabled,
       age_sec: ageSec(this.nvrLastOkTs),
-      error: this.nvrLastErr,
-      ...this.nvrData
+      error: primary?.lastErr ?? null,
+      ...primary?.data,
+      nvrs: this.s.nvrTargets.map((t) => {
+        const r = this.nvrResults.get(t.hostKey);
+        return {
+          host: t.hostKey,
+          error: r?.lastErr ?? null,
+          ...r?.data
+        };
+      })
     };
   }
 

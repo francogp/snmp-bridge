@@ -10,6 +10,7 @@ import type {
   TopologyNode
 } from '../shared/types.ts';
 import type { PrinterDataEntry } from './pollerPrinterCollector.ts';
+import { filterSnmpPlaceholder } from './snmpClient.ts';
 
 export function extractLastKnownPrinterInks(
   telemetry: PrinterTelemetry
@@ -96,6 +97,73 @@ function selectBestPrinterEntry(
   return best;
 }
 
+function buildPrinterEnrichedNode(
+  node: TopologyNode,
+  best: PrinterDataEntry,
+  nowTs: number | null,
+  promotedLinks: Map<string, { status: 'up'; label?: string }>
+): TopologyNode {
+  const ver = best.telemetry.snmp_version;
+  const isArpFallback = node.source === 'arp_fallback';
+  const isAnchoredArp = node.source === 'anchored+arp';
+  const isPromoted = isArpFallback || isAnchoredArp;
+  if (isArpFallback) {
+    promotedLinks.set(node.id, {
+      status: 'up',
+      label: formatRouterFallbackLinkLabel(`snmpv${ver}`, node.zone === 'public')
+    });
+  } else if (isAnchoredArp) {
+    promotedLinks.set(node.id, { status: 'up' });
+  }
+  const hasLoc = best.telemetry.location !== null && best.telemetry.location !== undefined;
+  const filteredLoc = filterSnmpPlaceholder(best.telemetry.location);
+  const missingUptime =
+    (node.uptime_sec === undefined || node.uptime_sec === null) &&
+    best.telemetry.uptime_sec !== null;
+  return {
+    ...node,
+    printer: best.telemetry,
+    source: mergePrinterSourceToken(node.source, node.type, ver),
+    ...(isPromoted ? { status: 'up' as const } : {}),
+    ...(isPromoted && nowTs !== null ? { last_seen_ts: nowTs } : {}),
+    ...(!node.model && best.telemetry.model ? { model: best.telemetry.model } : {}),
+    ...(!node.serial_number && best.telemetry.serial_number
+      ? { serial_number: best.telemetry.serial_number }
+      : {}),
+    ...(missingUptime ? { uptime_sec: best.telemetry.uptime_sec } : {}),
+    ...(!node.sys_descr && best.telemetry.sys_descr ? { sys_descr: best.telemetry.sys_descr } : {}),
+    ...(hasLoc ? { host_description: filteredLoc ?? '', host_description_present: true } : {})
+  };
+}
+
+function enrichSinglePrinterNode(
+  node: TopologyNode,
+  printerData: ReadonlyMap<string, PrinterDataEntry> | undefined,
+  lastPrinterInks: ReadonlyMap<string, LastKnownPrinterInks> | undefined,
+  liveCountByIp: ReadonlyMap<string, number>,
+  nowTs: number | null,
+  natIsolatedNodeIds: ReadonlySet<string> | undefined,
+  promotedLinks: Map<string, { status: 'up'; label?: string }>
+): TopologyNode {
+  if (node.type !== 'host' && node.type !== 'wifi_client') return node;
+  const attachLastInks = (fallback: LastKnownPrinterInks | null): TopologyNode => {
+    const last =
+      fallback ??
+      resolveLastKnownInksForNode(node, lastPrinterInks, liveCountByIp, natIsolatedNodeIds);
+    return last ? { ...node, printer_last_inks: last } : node;
+  };
+  if (isRetainedOrWol(node.source)) return attachLastInks(null);
+  const best = printerData
+    ? selectBestPrinterEntry(node, printerData, liveCountByIp, natIsolatedNodeIds)
+    : null;
+  if (!best) return attachLastInks(null);
+  const isFallback = node.source === 'arp_fallback' || node.source === 'anchored+arp';
+  if (isFallback && best.miss_count > 0) {
+    return attachLastInks(extractLastKnownPrinterInks(best.telemetry));
+  }
+  return buildPrinterEnrichedNode(node, best, nowTs, promotedLinks);
+}
+
 export function applyPrinterEnrichment(
   nodes: readonly TopologyNode[],
   links: readonly TopologyLink[],
@@ -114,61 +182,18 @@ export function applyPrinterEnrichment(
     if (isRetainedOrWol(n.source)) continue;
     if (n.ip) liveCountByIp.set(n.ip, (liveCountByIp.get(n.ip) ?? 0) + 1);
   }
-  const attachLastInksOnly = (node: TopologyNode): TopologyNode => {
-    const last = resolveLastKnownInksForNode(
+  const promotedLinks = new Map<string, { status: 'up'; label?: string }>();
+  const outNodes = nodes.map((node) =>
+    enrichSinglePrinterNode(
       node,
+      printerData,
       lastPrinterInks,
       liveCountByIp,
-      natIsolatedNodeIds
-    );
-    return last ? { ...node, printer_last_inks: last } : node;
-  };
-  const promotedLinks = new Map<string, { status: 'up'; label?: string }>();
-  const outNodes = nodes.map((node) => {
-    if (node.type !== 'host' && node.type !== 'wifi_client') return node;
-    if (isRetainedOrWol(node.source)) return attachLastInksOnly(node);
-    const best = printerData
-      ? selectBestPrinterEntry(node, printerData, liveCountByIp, natIsolatedNodeIds)
-      : null;
-    if (!best) return attachLastInksOnly(node);
-    const ver = best.telemetry.snmp_version;
-    const isArpFallback = node.source === 'arp_fallback';
-    const isAnchoredArp = node.source === 'anchored+arp';
-    if ((isArpFallback || isAnchoredArp) && best.miss_count > 0) {
-      const fromLive = extractLastKnownPrinterInks(best.telemetry);
-      const last =
-        fromLive ??
-        resolveLastKnownInksForNode(node, lastPrinterInks, liveCountByIp, natIsolatedNodeIds);
-      return last ? { ...node, printer_last_inks: last } : node;
-    }
-    const nextSource = mergePrinterSourceToken(node.source, node.type, ver);
-    if (isArpFallback) {
-      promotedLinks.set(node.id, {
-        status: 'up',
-        label: formatRouterFallbackLinkLabel(`snmpv${ver}`, node.zone === 'public')
-      });
-    } else if (isAnchoredArp) {
-      promotedLinks.set(node.id, { status: 'up' });
-    }
-    return {
-      ...node,
-      printer: best.telemetry,
-      source: nextSource,
-      ...(isArpFallback || isAnchoredArp ? { status: 'up' as const } : {}),
-      ...((isArpFallback || isAnchoredArp) && nowTs !== null ? { last_seen_ts: nowTs } : {}),
-      ...(!node.model && best.telemetry.model ? { model: best.telemetry.model } : {}),
-      ...(!node.serial_number && best.telemetry.serial_number
-        ? { serial_number: best.telemetry.serial_number }
-        : {}),
-      ...((node.uptime_sec === undefined || node.uptime_sec === null) &&
-      best.telemetry.uptime_sec !== null
-        ? { uptime_sec: best.telemetry.uptime_sec }
-        : {}),
-      ...(!node.sys_descr && best.telemetry.sys_descr
-        ? { sys_descr: best.telemetry.sys_descr }
-        : {})
-    };
-  });
+      nowTs,
+      natIsolatedNodeIds,
+      promotedLinks
+    )
+  );
   const outLinks =
     promotedLinks.size === 0
       ? [...links]

@@ -38,6 +38,7 @@ import { buildHostStatsIpsByMac, type HostBuildCtx } from './topologyNodes.ts';
 import { MAX_STALE_MISSES } from './topologyNodeUtils.ts';
 import { iterActiveAccessPorts, type PortLinkCtx } from './topologyPortLookup.ts';
 import { applyPrinterEnrichment } from './topologyPrinter.ts';
+import { enrichMissingProtocols } from './topologyProtocolCompliance.ts';
 import { appendRetainedOfflineNodes } from './topologyRetained.ts';
 import { appendRouterNodes } from './topologyRouterNodes.ts';
 import { appendSwitchNodes } from './topologySwitchNodes.ts';
@@ -146,7 +147,8 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     input.nodeOverrides,
     input.oui,
     input.locationMetaMap,
-    input.nameOrder
+    input.nameOrder,
+    input.deviceProfilesById
   );
 
   const { managedIpToId, dhcpOwnerNodesByIp } = buildIpOwnershipIndices(
@@ -164,7 +166,8 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     hostStatsIpsByMac: buildHostStatsIpsByMac(
       input.settings.lanCidrs,
       input.hostSnmpStats,
-      input.winHostData
+      input.winHostData,
+      input.linuxHostData
     )
   };
   const managedNameToId = buildUniqueNameToId(input.devices.values());
@@ -343,8 +346,9 @@ export function buildTopologyPayload(input: TopologyBuildInput): {
     : [];
 
   const nodesWithDrift = enrichLabelDrift(updatedNodes, enrichedLinks);
+  const nodesWithCompliance = enrichMissingProtocols(nodesWithDrift, input);
   const payload: TopologyPayload = {
-    nodes: nodesWithDrift,
+    nodes: nodesWithCompliance,
     links: enrichedLinks,
     collectors: {
       router: { online: rOnline > 0, online_count: rOnline, total_count: routers.length },

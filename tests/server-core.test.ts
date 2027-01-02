@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from 'vite-plus/test';
 import {
   isIpAllowed,
   isIpInCidr,
-  loadSettings,
   parseCidr,
   parseSnmpPortOverrides,
   snmpPortFor
@@ -26,7 +25,7 @@ import { parseSizeKb, parseTimeticksSec } from '../src/server/snmpScalarParsers.
 import { parseHrStorage } from '../src/server/snmpStorageParsers.ts';
 import { splitKv } from '../src/server/snmpTableParsers.ts';
 import { inferMultiDeviceTree } from '../src/server/topologyBuilder.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 
@@ -66,14 +65,14 @@ describe('server/config', () => {
   });
 
   it('loads SNMP_DISCOVERY_RETRIES with default 1 and honors explicit values', () => {
-    const defaults = loadSettings({
+    const defaults = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
       SWITCH_ENABLED: 'false'
     });
     expect(defaults.snmpDiscoveryRetries).toBe(1);
-    const custom = loadSettings({
+    const custom = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
@@ -83,7 +82,7 @@ describe('server/config', () => {
     });
     expect(custom.snmpDiscoveryTimeout).toBe(4);
     expect(custom.snmpDiscoveryRetries).toBe(3);
-    const zero = loadSettings({
+    const zero = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
@@ -94,8 +93,8 @@ describe('server/config', () => {
   });
 
   it('validates BRIDGE_API_KEY and loads defaults cleanly', () => {
-    expect(() => loadSettings({ BRIDGE_API_KEY: 'change-me' })).toThrow('BRIDGE_API_KEY');
-    const s = loadSettings({
+    expect(() => loadTestSettings({ BRIDGE_API_KEY: 'change-me' })).toThrow('BRIDGE_API_KEY');
+    const s = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'super-secret-non-placeholder-token-1234',
       ROUTER_ENABLED: 'false',
@@ -308,7 +307,7 @@ describe('server/poller helpers', () => {
   });
 
   it('parses OFFLINE_RETENTION_HOURS / DB_CLEANUP_HOUR and schedules daily midnight cleanup', () => {
-    const def = loadSettings({
+    const def = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
@@ -317,7 +316,7 @@ describe('server/poller helpers', () => {
     expect(def.offlineRetentionHours).toBe(336);
     expect(def.dbCleanupHour).toBe(0);
 
-    const custom = loadSettings({
+    const custom = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',

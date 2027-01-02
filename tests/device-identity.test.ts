@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import type { DbNodeIdentity } from '../src/server/db.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
@@ -13,7 +12,7 @@ import {
   sanitizeSerialNumber
 } from '../src/shared/deviceIdentity.ts';
 import type { TopologyNode } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 describe('canonicalEndpointId', () => {
   it('normalizes valid MACs into dev:<MAC>', () => {
@@ -124,7 +123,7 @@ describe('buildIpMacPairs', () => {
 
 describe('canonical Wi-Fi 7 MLO merging (Poco F8 Ultra live case)', () => {
   it('keeps primary wifi_client under AP and groups secondary FDB Ether 4 MAC/IP without phantom wired links', () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'Test',
       LAN_CIDRS: '192.168.88.0/24',
@@ -220,8 +219,7 @@ describe('canonical Wi-Fi 7 MLO merging (Poco F8 Ultra live case)', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(null, '', 7, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: {
         aps: [
           {

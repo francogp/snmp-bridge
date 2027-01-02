@@ -4,6 +4,7 @@
 
 import type { DeviceKind } from './deviceKinds.ts';
 import type { NodeNamePreference, NodeNameSource } from './nodeDisplayName.ts';
+import type { NodeDeviceProtocol } from './vault.ts';
 
 export type NodeStatus = 'up' | 'down' | 'stale' | 'arp';
 export type NodeZone = 'lan' | 'public';
@@ -455,6 +456,54 @@ export interface LabelDriftInfo {
   readonly host_name: string;
 }
 
+export interface HardwareCpuInfo {
+  readonly model: string;
+  readonly cores?: number | null;
+  readonly threads?: number | null;
+  readonly max_mhz?: number | null;
+}
+
+export interface HardwareBoardInfo {
+  readonly manufacturer?: string | null;
+  readonly product?: string | null;
+  readonly serial?: string | null;
+  readonly bios_vendor?: string | null;
+  readonly bios_version?: string | null;
+  readonly bios_date?: string | null;
+}
+
+export interface HardwareRamModule {
+  readonly slot: string;
+  readonly size_gb: number;
+  readonly speed_mhz?: number | null;
+  readonly type?: string | null;
+  readonly manufacturer?: string | null;
+  readonly part_number?: string | null;
+}
+
+export interface HardwareGpuInfo {
+  readonly name: string;
+  readonly vram_gb?: number | null;
+  readonly driver_version?: string | null;
+}
+
+export interface HardwareDiskInfo {
+  readonly model: string;
+  readonly size_gb: number;
+  readonly bus?: string | null;
+  readonly media_type?: string | null;
+  readonly health?: string | null;
+  readonly serial?: string | null;
+}
+
+export interface HostHardwareInventory {
+  readonly cpu?: readonly HardwareCpuInfo[];
+  readonly board?: HardwareBoardInfo | null;
+  readonly ram_modules?: readonly HardwareRamModule[];
+  readonly gpus?: readonly HardwareGpuInfo[];
+  readonly disks?: readonly HardwareDiskInfo[];
+}
+
 export interface BaseTopologyNode {
   readonly id: string;
   readonly name: string;
@@ -468,6 +517,9 @@ export interface BaseTopologyNode {
   readonly ip_conflicts?: readonly IpConflictInfo[];
   readonly vendor?: string | null;
   readonly icon_kind?: DeviceKind | null;
+  readonly device_profile_id?: string | null;
+  readonly device_profile_icon_kind?: DeviceKind | null;
+  readonly missing_protocols?: readonly NodeDeviceProtocol[];
   readonly status?: NodeStatus;
   readonly source?: string;
   readonly arp_disabled?: boolean;
@@ -496,6 +548,13 @@ export interface BaseTopologyNode {
   readonly model?: string | null;
   readonly firmware_version?: string | null;
   readonly sys_descr?: string | null;
+  readonly sys_contact?: string | null;
+  readonly host_description?: string | null;
+  readonly host_description_present?: boolean;
+  readonly approved_host_description?: string | null;
+  readonly host_description_changed?: boolean;
+  readonly load_avg?: string | null;
+  readonly hardware?: HostHardwareInventory | null;
   readonly uptime_sec?: number | null;
   readonly cpu_pct?: number | null;
   readonly mem_used_pct?: number | null;

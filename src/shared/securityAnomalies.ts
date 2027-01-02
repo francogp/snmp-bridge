@@ -12,7 +12,8 @@ export const SECURITY_ANOMALY_KINDS = [
   'mac_spoof_simultaneous',
   'mac_spoof_flapping',
   'rogue_dhcp',
-  'sensor_arp_spoof'
+  'sensor_arp_spoof',
+  'host_description_changed'
 ] as const;
 
 export type SecurityAnomalyKind = (typeof SECURITY_ANOMALY_KINDS)[number];

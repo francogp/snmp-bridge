@@ -376,10 +376,6 @@ test.describe('Playwright parity: TS/Vite topology UI', () => {
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'e2e-test-api-key-super-long-valid-1234',
       BRIDGE_DB_PATH: dbPath,
-      ROUTER_ENABLED: 'false',
-      SWITCH_ENABLED: 'false',
-      TPLINK_ENABLED: 'false',
-      NVR_ENABLED: 'false',
       TOPOLOGY_ALLOWED_CIDRS: '127.0.0.1/32,::1/128'
     });
     const db = new MetricsDB(dbPath, 7);

@@ -128,8 +128,7 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: fakeOui,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       hostSnmpStats: new Map(),
@@ -170,8 +169,7 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: fakeOui,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: {
         aps: [
           {
@@ -234,8 +232,7 @@ describe('topology PBT — Layer 2 (invariants I1-I5)', () => {
         lldpById: new Map(),
         lastParents: new Map(),
         oui: fakeOui,
-        nvrData: null,
-        nvrLastErr: null,
+        nvrResults: new Map(),
         wifiData: { aps: [], clients: [], stale: false },
         offlineNodes,
         dhcpLeases: new Map(),

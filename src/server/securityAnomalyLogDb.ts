@@ -26,7 +26,7 @@ export const SECURITY_ANOMALY_LOGS_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS security_anomaly_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts INTEGER NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('sysname_drift', 'managed_identity_mismatch', 'mac_spoof_simultaneous', 'mac_spoof_flapping', 'rogue_dhcp', 'sensor_arp_spoof')),
+  kind TEXT NOT NULL CHECK (kind IN ('sysname_drift', 'managed_identity_mismatch', 'mac_spoof_simultaneous', 'mac_spoof_flapping', 'rogue_dhcp', 'sensor_arp_spoof', 'host_description_changed')),
   severity TEXT NOT NULL CHECK (severity IN ('warn', 'crit')),
   node_id TEXT NOT NULL,
   node_name TEXT NOT NULL,

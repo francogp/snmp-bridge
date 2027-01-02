@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import {
   extractDerivedOwnerId,
@@ -30,7 +29,7 @@ import {
 } from '../src/server/snmpOids.ts';
 import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from '../src/server/topologySnapshot.ts';
 import type { TopologyPayload } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const openDbs: MetricsDB[] = [];
@@ -66,7 +65,7 @@ function makeTestState(probeDevice: SnmpClient['probeDevice']): {
   const db = new MetricsDB(join(dir, 'metrics.db'), 7);
   db.open();
   openDbs.push(db);
-  const settings = loadSettings({
+  const settings = loadTestSettings({
     ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     BRIDGE_DB_PATH: join(dir, 'metrics.db'),
@@ -248,7 +247,7 @@ describe('SnmpClient.probeDevice engine_id and bridge_mac', () => {
   it('fetches engine_id and bridge_mac with -Ox and handles No Such Object gracefully', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'snmp-probe-'));
     tempDirs.push(dir);
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),

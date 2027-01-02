@@ -6,7 +6,6 @@ import { Database } from 'node:sqlite';
 
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB, SCHEMA_VERSION } from '../src/server/db.ts';
 import { parseSensorConfig } from '../src/server/sensorConfig.ts';
 import { applySensorEnrichmentToPayload } from '../src/server/sensorEnrichment.ts';
@@ -19,6 +18,7 @@ import {
   type SensorBatchPayload
 } from '../src/shared/sensor.ts';
 import type { TopologyPayload } from '../src/shared/types.ts';
+import { loadTestSettings } from './helpers/testAuth.ts';
 
 const VALID_TOKEN = 'super-secret-sensor-token-123456';
 
@@ -411,7 +411,7 @@ describe('SensorStore', () => {
 
 describe('sensorRoutes and sensorEnrichment integration', () => {
   const makeSettings = (sensorTokens?: string) =>
-    loadSettings({
+    loadTestSettings({
       BRIDGE_API_KEY: 'test-bridge-api-key-0123456789abcdef',
       ALLOWED_CIDRS: '127.0.0.1/32',
       ROUTER_ENABLED: 'false',
@@ -691,7 +691,7 @@ describe('sensorRoutes and sensorEnrichment integration', () => {
       `);
       legacy.close();
 
-      expect(SCHEMA_VERSION).toBe(21);
+      expect(SCHEMA_VERSION).toBe(30);
       const db = new MetricsDB(dbPath, 7);
       db.open();
       db.insertSecurityAnomalyLog({

@@ -205,17 +205,7 @@ describe('/topology badges, contrast, multi-IP C, and delete confirmation', () =
       source: 'offline_retained'
     };
 
-    renderDetailPanel(
-      panel,
-      node,
-      undefined,
-      () => {},
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      onDelete
-    );
+    renderDetailPanel(panel, node, undefined, () => {}, undefined, undefined, undefined, onDelete);
 
     const infoPane = panel.querySelector('#sb-dp-panel-info');
     const configPane = panel.querySelector('#sb-dp-panel-config');

@@ -6,6 +6,7 @@ import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
 import type { TopologyLink, TopologyNode } from '../shared/types.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import { groupFdbByPort, isUplinkPort } from './topologyFdbUtils.ts';
+import { extractManagedDeviceCommonFields } from './topologyManagedDeviceFields.ts';
 import type { HostBuildCtx } from './topologyNodes.ts';
 import {
   findLeaseForDevice,
@@ -115,14 +116,10 @@ function appendSingleRouterNode(
     ip: r.ip,
     ...(routerMac ? { mac: routerMac } : {}),
     ...(r.topo?.serial_number ? { serial_number: r.topo.serial_number } : {}),
+    ...(r.sys_descr ? { sys_descr: r.sys_descr } : {}),
+    source: `snmpv${r.version}`,
     status: isStale ? 'stale' : 'up',
-    cpu_pct: m?.cpu_pct ?? null,
-    mem_used_pct: m?.mem_used_pct ?? null,
-    temp_c: m?.temp_c ?? null,
-    fan_rpm: m?.fan_rpm ?? null,
-    uptime_sec: m?.uptime_sec ?? null,
-    storage_used_pct: m?.storage_used_pct ?? null,
-    storage: m?.storage as TopologyNode['storage'],
+    ...extractManagedDeviceCommonFields(m),
     ...(m?.queues?.length ? { queues: m.queues } : {}),
     ...(interfaces.length ? { details: { interfaces } } : {})
   });

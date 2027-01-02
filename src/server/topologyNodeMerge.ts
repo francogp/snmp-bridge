@@ -3,6 +3,7 @@
  */
 import { buildIpMacPairs } from '../shared/deviceIdentity.ts';
 import { isDeviceKind } from '../shared/deviceKinds.ts';
+import type { DeviceProfile } from '../shared/deviceProfiles.ts';
 import type { LocationMeta } from '../shared/locations.ts';
 import { mergeLinkedMacs, normalizeMac } from '../shared/mac.ts';
 import {
@@ -14,12 +15,21 @@ import type { IpMacPair, TopologyNode } from '../shared/types.ts';
 import { detectVmNicVendor } from '../shared/vmVendor.ts';
 import type { DbNodeOverride } from './db.ts';
 import type { OuiResolver } from './portClassifier.ts';
+import { HOST_STATS_SOURCE_PRIORITY, mergeHardwareInventory } from './topologyNodeUtils.ts';
+
+const HOST_STATS_TOKEN_SET: ReadonlySet<string> = new Set(HOST_STATS_SOURCE_PRIORITY);
+
+function hasHostStatsToken(source: string | undefined): boolean {
+  if (!source) return false;
+  return source.split('+').some((tok) => HOST_STATS_TOKEN_SET.has(tok));
+}
 
 function nodeSourceRank(node: TopologyNode): number {
   if (node.type === 'host' && node.source?.startsWith('fdb')) return 4;
   if (
     node.type === 'host' &&
-    (node.source === 'anchored+snmpv3' || node.source === 'anchored+win_exporter')
+    node.source?.startsWith('anchored+') &&
+    hasHostStatsToken(node.source)
   ) {
     return 3;
   }
@@ -64,18 +74,39 @@ function resolveOverrideVendorFields(
   };
 }
 
+function resolveOverrideHostDescMeta(
+  node: TopologyNode,
+  ov: DbNodeOverride | undefined
+): { readonly approved_host_description?: string; readonly host_description_changed?: boolean } {
+  const approvedDesc =
+    ov?.approved_host_description !== undefined ? ov.approved_host_description : null;
+  const observedPresent = node.host_description_present === true;
+  const observedDesc = observedPresent ? (node.host_description ?? '').trim() : null;
+  const changed =
+    ov?.saved === true && approvedDesc !== null && observedPresent && observedDesc !== approvedDesc;
+  return {
+    ...(approvedDesc !== null ? { approved_host_description: approvedDesc } : {}),
+    ...(changed ? { host_description_changed: true } : {})
+  };
+}
+
 function enrichNodeForPush(
   node: TopologyNode,
   nodeOverrides: ReadonlyMap<string, DbNodeOverride> | undefined,
   locationMetaMap: ReadonlyMap<number, LocationMeta> | undefined,
   oui: OuiResolver,
-  nameOrder: readonly NodeNameSource[]
+  nameOrder: readonly NodeNameSource[],
+  deviceProfilesById?: ReadonlyMap<string, DeviceProfile>
 ): TopologyNode {
   const ov = nodeOverrides?.get(node.id);
   const locMeta =
     ov?.location_id !== null && ov?.location_id !== undefined
       ? locationMetaMap?.get(ov.location_id)
       : undefined;
+  const profileId = ov?.device_profile_id ?? null;
+  const profile = profileId ? deviceProfilesById?.get(profileId) : undefined;
+  const profileIconKind =
+    profile?.icon_kind && isDeviceKind(profile.icon_kind) ? profile.icon_kind : null;
   const customName = ov?.display_name?.trim() || undefined;
   const nameSource = ov?.name_source && ov.name_source !== 'auto' ? ov.name_source : undefined;
   const iconKind = ov?.icon_kind && isDeviceKind(ov.icon_kind) ? ov.icon_kind : undefined;
@@ -99,6 +130,10 @@ function enrichNodeForPush(
       : {}),
     ...(node.type === 'router' ? { detect_intruders: ov?.detect_intruders === true } : {}),
     ...(iconKind ? { icon_kind: iconKind } : {}),
+    ...(profileId
+      ? { device_profile_id: profileId, device_profile_icon_kind: profileIconKind }
+      : {}),
+    ...resolveOverrideHostDescMeta(node, ov),
     ...resolveOverrideVendorFields(node, oui),
     ...(hypervisorName ? { hypervisor_name: hypervisorName } : {}),
     ...(vmNotes ? { vm_notes: vmNotes } : {})
@@ -122,11 +157,22 @@ type FallbackMetricFields = Pick<
   TopologyNode,
   | 'serial_number'
   | 'sys_descr'
+  | 'sys_contact'
+  | 'host_description'
+  | 'host_description_present'
+  | 'approved_host_description'
+  | 'host_description_changed'
+  | 'load_avg'
+  | 'model'
+  | 'firmware_version'
+  | 'hardware'
   | 'host_name'
   | 'router_comment'
   | 'name_source'
   | 'cpu_pct'
   | 'mem_used_pct'
+  | 'memory_used_mb'
+  | 'memory_avail_mb'
   | 'temp_c'
   | 'hdd_temp_c'
   | 'fan_rpm'
@@ -145,49 +191,113 @@ function pickHostName(winner: TopologyNode, loser: TopologyNode): string | undef
   return winner.host_name ?? undefined;
 }
 
-function mergeFallbackMetrics(winner: TopologyNode, loser: TopologyNode): FallbackMetricFields {
-  const serial = pickFallback(winner.serial_number, loser.serial_number);
-  const sysDescr = pickFallback(winner.sys_descr, loser.sys_descr);
-  const hostName = pickHostName(winner, loser);
-  const routerComment = pickFallback(winner.router_comment, loser.router_comment);
-  const nameSource = pickFallback(winner.name_source, loser.name_source);
-  const cpu = pickFallback(winner.cpu_pct, loser.cpu_pct);
-  const mem = pickFallback(winner.mem_used_pct, loser.mem_used_pct);
-  const temp = pickFallback(winner.temp_c, loser.temp_c);
-  const hddTemp = pickFallback(winner.hdd_temp_c, loser.hdd_temp_c);
-  const fan = pickFallback(winner.fan_rpm, loser.fan_rpm);
-  const uptime = pickFallback(winner.uptime_sec, loser.uptime_sec);
-  const storagePct = pickFallback(winner.storage_used_pct, loser.storage_used_pct);
-  const storage = pickFallback(winner.storage, loser.storage);
+function mergeHostDescriptionFields(
+  winner: TopologyNode,
+  loser: TopologyNode
+): Partial<FallbackMetricFields> {
+  const winnerHasDesc = winner.host_description_present === true;
+  const loserHasDesc = loser.host_description_present === true;
+  const hostDesc = winnerHasDesc
+    ? winner.host_description
+    : loserHasDesc
+      ? loser.host_description
+      : pickFallback(winner.host_description, loser.host_description);
+  const approvedDesc = winnerHasDesc
+    ? winner.approved_host_description
+    : loserHasDesc
+      ? loser.approved_host_description
+      : pickFallback(winner.approved_host_description, loser.approved_host_description);
+  const hostDescChanged = winnerHasDesc
+    ? winner.host_description_changed === true
+    : loser.host_description_changed === true;
   return {
-    ...(serial !== undefined ? { serial_number: serial } : {}),
-    ...(sysDescr !== undefined ? { sys_descr: sysDescr } : {}),
-    ...(hostName !== undefined ? { host_name: hostName } : {}),
-    ...(routerComment !== undefined ? { router_comment: routerComment } : {}),
-    ...(nameSource !== undefined ? { name_source: nameSource } : {}),
-    ...(cpu !== undefined ? { cpu_pct: cpu } : {}),
-    ...(mem !== undefined ? { mem_used_pct: mem } : {}),
-    ...(temp !== undefined ? { temp_c: temp } : {}),
-    ...(hddTemp !== undefined ? { hdd_temp_c: hddTemp } : {}),
-    ...(fan !== undefined ? { fan_rpm: fan } : {}),
-    ...(uptime !== undefined ? { uptime_sec: uptime } : {}),
+    ...(hostDesc !== undefined ? { host_description: hostDesc } : {}),
+    ...(winnerHasDesc || loserHasDesc ? { host_description_present: true } : {}),
+    ...(approvedDesc !== undefined ? { approved_host_description: approvedDesc } : {}),
+    ...(hostDescChanged ? { host_description_changed: true } : {})
+  };
+}
+
+function mergeStorageFields(
+  winner: TopologyNode,
+  loser: TopologyNode
+): Partial<FallbackMetricFields> {
+  const winnerHasStorage = Array.isArray(winner.storage) && winner.storage.length > 0;
+  const winnerHasPct = typeof winner.storage_used_pct === 'number';
+  const storage =
+    winnerHasStorage || winnerHasPct
+      ? winner.storage
+      : Array.isArray(loser.storage) && loser.storage.length > 0
+        ? loser.storage
+        : pickFallback(winner.storage, loser.storage);
+  const storagePct =
+    winnerHasStorage || winnerHasPct ? winner.storage_used_pct : loser.storage_used_pct;
+  return {
     ...(storagePct !== undefined ? { storage_used_pct: storagePct } : {}),
     ...(storage !== undefined ? { storage } : {})
+  };
+}
+
+function pickDefined<K extends keyof FallbackMetricFields>(
+  key: K,
+  winner: TopologyNode,
+  loser: TopologyNode
+): Partial<FallbackMetricFields> {
+  const val = pickFallback(winner[key], loser[key]);
+  return val !== undefined ? { [key]: val } : {};
+}
+
+function mergeFallbackMetrics(winner: TopologyNode, loser: TopologyNode): FallbackMetricFields {
+  const hostName = pickHostName(winner, loser);
+  const hardware = mergeHardwareInventory(winner.hardware, loser.hardware);
+  return {
+    ...pickDefined('serial_number', winner, loser),
+    ...pickDefined('sys_descr', winner, loser),
+    ...pickDefined('sys_contact', winner, loser),
+    ...mergeHostDescriptionFields(winner, loser),
+    ...pickDefined('load_avg', winner, loser),
+    ...pickDefined('model', winner, loser),
+    ...pickDefined('firmware_version', winner, loser),
+    ...(hardware !== undefined ? { hardware } : {}),
+    ...(hostName !== undefined ? { host_name: hostName } : {}),
+    ...pickDefined('router_comment', winner, loser),
+    ...pickDefined('name_source', winner, loser),
+    ...pickDefined('cpu_pct', winner, loser),
+    ...pickDefined('mem_used_pct', winner, loser),
+    ...pickDefined('memory_used_mb', winner, loser),
+    ...pickDefined('memory_avail_mb', winner, loser),
+    ...pickDefined('temp_c', winner, loser),
+    ...pickDefined('hdd_temp_c', winner, loser),
+    ...pickDefined('fan_rpm', winner, loser),
+    ...pickDefined('uptime_sec', winner, loser),
+    ...mergeStorageFields(winner, loser)
   };
 }
 
 function mergeHostSource(winner: TopologyNode, loser: TopologyNode): string | undefined {
   const ls = loser.source;
   if (!ls || winner.type !== 'host') return undefined;
-  const statsSuffix = ls.includes('snmpv3')
-    ? 'snmpv3'
-    : ls.includes('win_exporter')
-      ? 'win_exporter'
-      : null;
-  if (!statsSuffix) return undefined;
-  const ws = winner.source;
-  if (ws?.includes(statsSuffix)) return undefined;
-  return ws ? `${ws}+${statsSuffix}` : statsSuffix;
+  const winnerTokens = (winner.source ?? '')
+    .split('+')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const loserTokens = ls
+    .split('+')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const winnerStats = new Set(winnerTokens.filter((t) => HOST_STATS_TOKEN_SET.has(t)));
+  const combinedStats = new Set(winnerStats);
+  let added = false;
+  for (const tok of loserTokens) {
+    if (HOST_STATS_TOKEN_SET.has(tok) && !combinedStats.has(tok)) {
+      combinedStats.add(tok);
+      added = true;
+    }
+  }
+  if (!added) return undefined;
+  const prefixes = winnerTokens.filter((t) => !HOST_STATS_TOKEN_SET.has(t));
+  const orderedStats = HOST_STATS_SOURCE_PRIORITY.filter((t) => combinedStats.has(t));
+  return [...prefixes, ...orderedStats].join('+');
 }
 
 function mergeAllIps(winner: TopologyNode, loser: TopologyNode): readonly string[] | undefined {
@@ -249,11 +359,19 @@ export function createNodePusher(
   nodeOverrides: ReadonlyMap<string, DbNodeOverride> | undefined,
   oui: OuiResolver,
   locationMetaMap?: ReadonlyMap<number, LocationMeta>,
-  nameOrder: readonly NodeNameSource[] = DEFAULT_NODE_NAME_ORDER
+  nameOrder: readonly NodeNameSource[] = DEFAULT_NODE_NAME_ORDER,
+  deviceProfilesById?: ReadonlyMap<string, DeviceProfile>
 ): (node: TopologyNode) => boolean {
   const indexById = new Map<string, number>();
   return (node: TopologyNode): boolean => {
-    const enriched = enrichNodeForPush(node, nodeOverrides, locationMetaMap, oui, nameOrder);
+    const enriched = enrichNodeForPush(
+      node,
+      nodeOverrides,
+      locationMetaMap,
+      oui,
+      nameOrder,
+      deviceProfilesById
+    );
     if (seen.has(node.id)) {
       const idx = indexById.get(node.id);
       if (idx !== undefined && nodes[idx]) {

@@ -14,6 +14,7 @@ import type { IncomingMessage } from 'node:http';
 
 import { type AuthRole, type AuthSessionPayload, MAX_AUTH_PASSWORD_LEN } from '../shared/auth.ts';
 import { normalizeTelegramChatId } from '../shared/telegram.ts';
+import { STEP_UP_TTL_SEC } from '../shared/vault.ts';
 import { type AuthCookieSecureMode, type Settings, stripIpv4Mapped } from './config.ts';
 import type { MetricsDB } from './db.ts';
 import { setLruEntry } from './lruMap.ts';
@@ -63,8 +64,14 @@ interface CachedAuthSession {
 export interface ResolvedSession {
   readonly session: ActiveSession;
   readonly rawToken: string;
+  readonly tokenHash: string;
   readonly shouldRenewCookie: boolean;
 }
+
+export type StepUpResult =
+  | { readonly status: 'ok'; readonly expiresAt: number }
+  | { readonly status: 'invalid_password' }
+  | { readonly status: 'session_revoked' };
 
 export type AuthenticateResult =
   | { readonly status: 'ok'; readonly rawToken: string; readonly session: ActiveSession }
@@ -154,6 +161,10 @@ export class AuthService {
   private readonly dummySalt: Buffer;
   private readonly dummyHash: Buffer;
   private readonly sessionCache = new Map<string, CachedAuthSession>();
+  private readonly stepUpBySessionHash = new Map<
+    string,
+    { usernameLower: string; expiresAt: number }
+  >();
   private readonly failedAttemptsByIp = new Map<string, number[]>();
 
   public constructor(
@@ -240,10 +251,117 @@ export class AuthService {
         this.sessionCache.delete(tokenHash);
       }
     }
+    for (const [tokenHash, entry] of this.stepUpBySessionHash) {
+      if (entry.usernameLower === norm) {
+        this.stepUpBySessionHash.delete(tokenHash);
+      }
+    }
     this.db
       .getConnection()
       .prepare('DELETE FROM auth_sessions WHERE LOWER(username) = ?')
       .run(norm);
+  }
+
+  public getStepUpExpiresAt(
+    tokenHash: string | null | undefined,
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
+  ): number | null {
+    if (!tokenHash) return null;
+    const entry = this.stepUpBySessionHash.get(tokenHash);
+    if (!entry) return null;
+    if (entry.expiresAt <= nowSec) {
+      this.stepUpBySessionHash.delete(tokenHash);
+      return null;
+    }
+    return entry.expiresAt;
+  }
+
+  public hasValidStepUp(
+    tokenHash: string | null | undefined,
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
+  ): boolean {
+    return this.getStepUpExpiresAt(tokenHash, nowSec) !== null;
+  }
+
+  public async grantStepUp(
+    tokenHash: string,
+    password: string,
+    username: string,
+    remoteIp: string,
+    nowSec: number = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND)
+  ): Promise<StepUpResult> {
+    const ipKey = stripIpv4Mapped(remoteIp || 'unknown');
+    const currentFails = this.pruneRateLimitForIp(ipKey, nowSec);
+    if (currentFails.length >= RATE_LIMIT_MAX_FAILURES) {
+      this.revokeSingleSession(tokenHash);
+      return { status: 'session_revoked' };
+    }
+    if (!password || password.length > MAX_AUTH_PASSWORD_LEN) {
+      const revoked = this.recordStepUpFailure(ipKey, tokenHash, nowSec);
+      return revoked ? { status: 'session_revoked' } : { status: 'invalid_password' };
+    }
+
+    const normUser = username.trim().toLowerCase();
+    let salt: Buffer = this.dummySalt;
+    let expectedHash: Buffer = this.dummyHash;
+    let isSuper = false;
+    let validUser = false;
+
+    if (normUser === this.superAdmin.usernameLower) {
+      salt = this.superAdmin.salt;
+      expectedHash = this.superAdmin.hash;
+      isSuper = true;
+      validUser = true;
+    } else {
+      const managed = getManagedUser(this.db.getConnection(), normUser);
+      if (managed?.active && managed.role === 'admin') {
+        salt = Buffer.from(managed.password_salt, 'hex');
+        expectedHash = Buffer.from(managed.password_hash, 'hex');
+        validUser = true;
+      }
+    }
+
+    const derived = await scryptAsync(password, salt);
+    const hashMatches =
+      derived.length === expectedHash.length && timingSafeEqual(derived, expectedHash);
+    if (!validUser || !hashMatches) {
+      const revoked = this.recordStepUpFailure(ipKey, tokenHash, nowSec);
+      return revoked ? { status: 'session_revoked' } : { status: 'invalid_password' };
+    }
+
+    if (!isSuper) {
+      const recheck = getManagedUser(this.db.getConnection(), normUser);
+      if (!recheck?.active || recheck.role !== 'admin') {
+        this.revokeSingleSession(tokenHash);
+        return { status: 'session_revoked' };
+      }
+    }
+
+    this.failedAttemptsByIp.delete(ipKey);
+    const expiresAt = nowSec + STEP_UP_TTL_SEC;
+    setLruEntry(
+      this.stepUpBySessionHash,
+      tokenHash,
+      { usernameLower: normUser, expiresAt },
+      MAX_CACHED_SESSIONS
+    );
+    return { status: 'ok', expiresAt };
+  }
+
+  private recordStepUpFailure(ipKey: string, tokenHash: string, nowSec: number): boolean {
+    this.recordFailure(ipKey, nowSec);
+    const fails = this.pruneRateLimitForIp(ipKey, nowSec);
+    if (fails.length >= RATE_LIMIT_MAX_FAILURES) {
+      this.revokeSingleSession(tokenHash);
+      return true;
+    }
+    return false;
+  }
+
+  private revokeSingleSession(tokenHash: string): void {
+    this.stepUpBySessionHash.delete(tokenHash);
+    this.sessionCache.delete(tokenHash);
+    this.db.deleteAuthSession(tokenHash);
   }
 
   private pruneRateLimitForIp(ipKey: string, nowSec: number): number[] {
@@ -416,6 +534,7 @@ export class AuthService {
       cached.credFingerprint !== expectedFingerprint
     ) {
       this.sessionCache.delete(tokenHash);
+      this.stepUpBySessionHash.delete(tokenHash);
       this.db.deleteAuthSession(tokenHash);
       return null;
     }
@@ -436,6 +555,7 @@ export class AuthService {
         expiresAt
       },
       rawToken,
+      tokenHash,
       shouldRenewCookie
     };
   }
@@ -444,8 +564,7 @@ export class AuthService {
     const rawToken = extractCookieToken(cookieHeader);
     if (!rawToken) return;
     const tokenHash = sha256Hex(rawToken);
-    this.sessionCache.delete(tokenHash);
-    this.db.deleteAuthSession(tokenHash);
+    this.revokeSingleSession(tokenHash);
   }
 
   public buildSessionCookie(token: string, req: IncomingMessage, maxAgeSec?: number): string {

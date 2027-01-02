@@ -10,22 +10,30 @@ import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 
 import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from 'undici';
 
+import type { DnsLookupFn } from './ssrfGuard.ts';
+
 export interface HttpClientOptions {
   readonly verifyTls: boolean;
   readonly timeoutMs: number;
   readonly maxBytes?: number;
   readonly signal?: AbortSignal;
+  readonly lookup?: DnsLookupFn;
 }
 
 const DEFAULT_MAX_BYTES = 2_097_152;
 const POST_JSON_DEFAULT_MAX_BYTES = 65_536;
 const DEFAULT_CONNECT_TIMEOUT_MS = 3000;
 
-export function createClientDispatcher(verifyTls: boolean, timeoutMs: number): Agent | undefined {
-  if (verifyTls) return undefined;
+export function createClientDispatcher(
+  verifyTls: boolean,
+  timeoutMs: number,
+  lookup?: HttpClientOptions['lookup']
+): Agent | undefined {
+  if (verifyTls && !lookup) return undefined;
   return new Agent({
     connect: {
-      rejectUnauthorized: false,
+      ...(verifyTls ? {} : { rejectUnauthorized: false }),
+      ...(lookup ? { lookup } : {}),
       timeout: Math.min(timeoutMs, DEFAULT_CONNECT_TIMEOUT_MS)
     }
   });
@@ -64,7 +72,7 @@ async function executeHttpRequest(
   body: string | undefined,
   defaultMaxBytes: number
 ): Promise<{ status: number; text: string; headers: UndiciResponse['headers'] }> {
-  const dispatcher = createClientDispatcher(options.verifyTls, options.timeoutMs);
+  const dispatcher = createClientDispatcher(options.verifyTls, options.timeoutMs, options.lookup);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   const signal = options.signal
@@ -73,7 +81,7 @@ async function executeHttpRequest(
   try {
     const resp = await undiciFetch(url, {
       method,
-      redirect: 'manual',
+      redirect: 'error',
       headers,
       ...(body !== undefined ? { body } : {}),
       signal,

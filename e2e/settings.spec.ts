@@ -73,10 +73,10 @@ test('settings gear tab edits server temp threshold and persists across reload',
     await page.waitForSelector('.sb-layer-nodes g[data-node-id="host:srv-hot"]');
     await expect(page.locator('.sb-alerts-panel .sb-alert-crit')).toHaveCount(0);
 
-    // Detail panel uses renamed label "Clasificación del equipo"
+    // Detail panel exposes Protocolos y credenciales / Template de dispositivo
     await page.click('.sb-layer-nodes g[data-node-id="host:srv-hot"]');
     await page.locator('.sb-detail-panel [data-dp-tab="config"]').click();
-    await expect(page.locator('.sb-detail-panel')).toContainText('Clasificación del equipo');
+    await expect(page.locator('.sb-detail-panel')).toContainText('Protocolos y credenciales');
   } finally {
     await srv.close();
   }

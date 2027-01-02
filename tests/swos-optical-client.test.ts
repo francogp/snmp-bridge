@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import {
   fetchSwosOpticalMetrics,
   parseSwosSfpBody,
   uwTenthToDbm
 } from '../src/server/swosOpticalClient.ts';
+import { loadTestSettings } from './helpers/testAuth.ts';
 
 describe('server/swosOpticalClient & config validation', () => {
   it('converts 0.1 uW to dBm and rejects non-positive or out-of-range values', () => {
@@ -55,7 +55,7 @@ describe('server/swosOpticalClient & config validation', () => {
     warnSpy.mockRestore();
   });
 
-  it('validates paired SWOS_HTTP_USER and SWOS_HTTP_PASS in loadSettings()', () => {
+  it('validates paired SWOS_HTTP_USER and SWOS_HTTP_PASS in loadTestSettings()', () => {
     const baseEnv = {
       BRIDGE_API_KEY: 'test-key-0123456789abcdef0123456789abcdef',
       AUTH_ADMIN_USER: 'admin',
@@ -68,13 +68,13 @@ describe('server/swosOpticalClient & config validation', () => {
       PRINTER_ENABLED: 'false'
     };
     expect(() =>
-      loadSettings({
+      loadTestSettings({
         ...baseEnv,
         SWOS_HTTP_USER: 'admin'
       })
-    ).toThrow(/SWOS_HTTP_USER and SWOS_HTTP_PASS/);
+    ).toThrow(/swos_http "user" and "pass" must both be set together/);
 
-    const ok = loadSettings({
+    const ok = loadTestSettings({
       ...baseEnv,
       SWOS_HTTP_USER: 'admin',
       SWOS_HTTP_PASS: 'pass'

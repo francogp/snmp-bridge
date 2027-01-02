@@ -70,14 +70,14 @@ test('Detail panel collapsible Telegram section saves per-node opt-in alert', as
     await page.click('g[data-node-id="h1"]');
     await page.locator('.sb-detail-panel [data-dp-tab="config"]').click();
 
-    const toggle = page.locator('.sb-tg-node-toggle');
+    const toggle = page.locator('[aria-controls="sb-tg-node-body-h1"]');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
     await page.selectOption('select[name="tg_node_disconnect"]', 'alert_and_recovery');
     await page.click('.sb-tg-save');
-    await expect(page.locator('.sb-tg-count-badge')).toContainText('1 activa');
+    await expect(toggle.locator('.sb-tg-count-badge')).toContainText('1 activa');
   } finally {
     await srv.close();
   }

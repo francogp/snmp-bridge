@@ -40,7 +40,7 @@ const HEX_KEY_PREFIX_RE = /^0x/i;
 const IPV4_MAPPED_PREFIX = '::ffff:';
 
 const VALID_VERSIONS: ReadonlySet<string> = new Set<PrinterSnmpVersion>(['3', '2c', '1']);
-const VALID_AUTH_PROTOS: ReadonlySet<string> = new Set<PrinterAuthProto>([
+export const VALID_AUTH_PROTOS: ReadonlySet<string> = new Set<PrinterAuthProto>([
   'MD5',
   'SHA',
   'SHA-224',
@@ -48,7 +48,7 @@ const VALID_AUTH_PROTOS: ReadonlySet<string> = new Set<PrinterAuthProto>([
   'SHA-384',
   'SHA-512'
 ]);
-const VALID_PRIV_PROTOS: ReadonlySet<string> = new Set<PrinterPrivProto>([
+export const VALID_PRIV_PROTOS: ReadonlySet<string> = new Set<PrinterPrivProto>([
   'DES',
   'AES',
   'AES-128',
@@ -170,7 +170,7 @@ function parseCredentialEntry(raw: unknown, label: string): PrinterSnmpCredentia
   };
 }
 
-export function parseSnmpCredentialMap(
+function parseSnmpCredentialMap(
   raw: string,
   envVarName: string,
   allowV1 = true
@@ -223,16 +223,33 @@ export function parsePrinterHosts(rawHosts: string): string[] {
   return out;
 }
 
-export function parseOptionalStrictBool(
-  raw: string | undefined,
-  name: string
-): boolean | undefined {
-  if (raw === undefined) return undefined;
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed) return undefined;
-  if (trimmed === 'true') return true;
-  if (trimmed === 'false') return false;
-  throw new Error(`Invalid ${name} value (expected true or false)`);
+export function parsePrinterAuthProto(raw: unknown): PrinterAuthProto {
+  const upper = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  switch (upper) {
+    case 'MD5':
+    case 'SHA':
+    case 'SHA-224':
+    case 'SHA-256':
+    case 'SHA-384':
+    case 'SHA-512':
+      return upper;
+    default:
+      return 'SHA';
+  }
+}
+
+export function parsePrinterPrivProto(raw: unknown): PrinterPrivProto {
+  const upper = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  switch (upper) {
+    case 'DES':
+    case 'AES':
+    case 'AES-128':
+    case 'AES-192':
+    case 'AES-256':
+      return upper;
+    default:
+      return 'AES';
+  }
 }
 
 export function resolvePrinterCredential(

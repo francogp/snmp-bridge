@@ -11,6 +11,7 @@ import {
 import type { TopologyNode, WolResult } from '../shared/types.ts';
 import { formatPortStatus } from './detailLabels.ts';
 import { createFaIconSvg, FA_ALERT_ICONS } from './deviceIcons.ts';
+import { isReducedMotionPreferred } from './modalMotion.ts';
 import { hEl } from './svgDom.ts';
 import { Z_LAYERS } from './zLayers.ts';
 
@@ -45,11 +46,6 @@ let uidCounter = 0;
 function nextDialogTitleId(): string {
   uidCounter += 1;
   return `${TITLE_ID}-${String(uidCounter)}`;
-}
-
-function isReducedMotionPreferred(): boolean {
-  if (typeof globalThis.matchMedia !== 'function') return false;
-  return globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 function appendKvRow(list: HTMLElement, label: string, value: string, mono = false): void {

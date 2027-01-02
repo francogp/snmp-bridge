@@ -28,6 +28,7 @@ import {
   PRINTER_PRIMARY_INK_COLORS,
   type TopologyNode
 } from './types.ts';
+import { VAULT_PROTOCOL_LABELS_ES } from './vault.ts';
 
 export type { AlertCategory, AlertLevel };
 export type ConnectivityState = 'online' | 'offline' | 'stale' | 'inactive';
@@ -306,6 +307,20 @@ export function getNodeAlerts(
       signalKey: 'intruder'
     });
   }
+  if (node.host_description_changed) {
+    const approved = node.approved_host_description?.trim() ?? '';
+    const current = node.host_description?.trim() ?? '';
+    const label = current
+      ? `Descripción modificada: "${approved}" → "${current}"`
+      : `Descripción eliminada (era "${approved}")`;
+    alerts.push({
+      icon: 'intruder',
+      level: 'crit',
+      label,
+      category: 'intruder',
+      signalKey: 'host_description_changed'
+    });
+  }
   pushIpConflictAlerts(node, alerts);
   if (node.type === 'camera') {
     if (isCritical && (node.status === 'down' || node.dropped)) {
@@ -365,7 +380,21 @@ export function getNodeAlerts(
   pushWifiAlerts(node, th, alerts);
   pushLinkQualityAlerts(node, alerts);
   pushLabelDriftAlert(node, isCritical, alerts);
+  pushMissingProtocolAlerts(node, alerts);
   return alerts;
+}
+
+function pushMissingProtocolAlerts(node: TopologyNode, alerts: NodeAlert[]): void {
+  if (node.status !== 'up' || !node.missing_protocols?.length) return;
+  for (const proto of node.missing_protocols) {
+    alerts.push({
+      icon: 'warn',
+      level: 'crit',
+      label: `Protocolo sin respuesta: ${VAULT_PROTOCOL_LABELS_ES[proto]}`,
+      category: 'protocol_missing',
+      signalKey: `protocol_missing:${proto}`
+    });
+  }
 }
 
 const PRINTER_SUPPLY_FLAGS = new Set(['noToner', 'lowToner', 'markerSupplyMissing']);

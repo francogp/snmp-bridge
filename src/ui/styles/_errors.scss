@@ -90,7 +90,8 @@
   }
 }
 
-.sb-errors-sort-btn {
+.sb-errors-sort-btn,
+.sb-dt-sort-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--sb-gap-xs);
@@ -123,7 +124,8 @@
   }
 }
 
-.sb-errors-sort-ico {
+.sb-errors-sort-ico,
+.sb-dt-sort-ico {
   color: var(--sb-muted);
   opacity: 0.35;
   transition:

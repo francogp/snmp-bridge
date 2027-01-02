@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
 import { AuthService } from '../src/server/auth.ts';
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { resetErrorLogRateLimits } from '../src/server/errorLogRoutes.ts';
 import { createAppServer } from '../src/server/main.ts';
@@ -14,7 +13,12 @@ import { BridgeState } from '../src/server/poller.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
 import type { TplinkClient } from '../src/server/tplinkClient.ts';
 import type { ErrorLogListPayload } from '../src/shared/errorLog.ts';
-import { loginTestAdmin, loginTestUser, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import {
+  loginTestAdmin,
+  loginTestUser,
+  TEST_AUTH_ENV,
+  loadTestSettings
+} from './helpers/testAuth.ts';
 
 async function listenTestServer(server: ReturnType<typeof createAppServer>) {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -31,7 +35,7 @@ const tempDirs: string[] = [];
 function createTestApp(publicViewer: boolean) {
   const dir = mkdtempSync(join(tmpdir(), 'sb-errors-http-'));
   tempDirs.push(dir);
-  const settings = loadSettings({
+  const settings = loadTestSettings({
     BRIDGE_API_KEY: 'test-errors-key-0123456789abcdef0123456789',
     DB_PATH: join(dir, 'metrics.db'),
     ROUTER_ENABLED: 'false',

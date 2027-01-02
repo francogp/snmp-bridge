@@ -110,6 +110,38 @@ export function detectSysnameDrift(
   };
 }
 
+export function detectHostDescriptionDrift(
+  node: {
+    readonly id: string;
+    readonly name: string;
+    readonly ip?: string | null;
+    readonly mac?: string | null;
+    readonly host_description?: string | null;
+    readonly host_description_present?: boolean;
+  },
+  approved: string | null | undefined,
+  nowTsMs: number
+): SecurityAnomalyEvent | null {
+  if (approved === null || approved === undefined) return null;
+  if (node.host_description_present !== true) return null;
+  const current = (node.host_description ?? '').trim();
+  if (current === approved) return null;
+  const detail =
+    current.length === 0
+      ? `Host description cleared (was "${approved}")`
+      : `Host description changed from "${approved}" to "${current}"`;
+  return {
+    kind: 'host_description_changed',
+    severity: 'crit',
+    node_id: node.id,
+    node_name: node.name,
+    ip: node.ip ?? null,
+    mac: node.mac ?? null,
+    detail,
+    ts: nowTsMs
+  };
+}
+
 export function detectManagedIdentityMismatch(
   dev: Pick<ManagedDevice, 'id' | 'ip' | 'name' | 'macs' | 'engine_id'>,
   observed: {

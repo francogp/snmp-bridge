@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import type { DbOfflineNode } from '../src/server/db.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
@@ -9,7 +8,7 @@ import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 import { appendRetainedOfflineNodes } from '../src/server/topologyRetained.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
 import { renderTopologyLink } from '../src/ui/rendererLinks.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 function makeSvgGroup(): SVGGElement {
   return document.createElementNS('http://www.w3.org/2000/svg', 'g');
@@ -117,7 +116,7 @@ describe('Router child Ethernet port pill rendering', () => {
 
 describe('Router FDB access ports do not steal EasyMesh Wi-Fi clients', () => {
   it('places Wi-Fi clients under their AP instead of a router ether4-LAN hub', () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       LAN_CIDR: '192.168.88.0/24',
@@ -184,8 +183,7 @@ describe('Router FDB access ports do not steal EasyMesh Wi-Fi clients', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(null, ''),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: {
         aps: [
           {

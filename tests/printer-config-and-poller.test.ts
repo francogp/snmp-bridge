@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import * as dhcpClient from '../src/server/dhcpClient.ts';
 import { createAppServer } from '../src/server/main.ts';
@@ -14,6 +13,7 @@ import {
   MAX_PRINTER_MISSES,
   type PrinterDataEntry
 } from '../src/server/pollerPrinterCollector.ts';
+import { buildPrinterCollectorStatus } from '../src/server/pollerPrinterHelpers.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import * as routerArpComments from '../src/server/routerArpComments.ts';
@@ -23,7 +23,7 @@ import { SnmpClient } from '../src/server/snmpClient.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
 import { serializeRuntimeSnapshot } from '../src/server/topologySnapshot.ts';
 import type { PrinterTelemetry } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const openedDbs: MetricsDB[] = [];
@@ -35,7 +35,7 @@ function createTestState(envOverrides: Record<string, string> = {}) {
   const db = new MetricsDB(dbPath, 7);
   db.open();
   openedDbs.push(db);
-  const settings = loadSettings({
+  const settings = loadTestSettings({
     ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     BRIDGE_DB_PATH: dbPath,
@@ -44,7 +44,10 @@ function createTestState(envOverrides: Record<string, string> = {}) {
     SWITCH_ENABLED: 'false',
     TPLINK_ENABLED: 'false',
     NVR_ENABLED: 'false',
+    WIN_EXPORTER_ENABLED: 'false',
+    NODE_EXPORTER_ENABLED: 'false',
     ROUTER_REST_ENABLED: 'true',
+    ROUTER_REST_URL: 'https://192.0.2.1:8443',
     ROUTER_REST_USER: 'ro_user',
     ROUTER_REST_PASS: 'ro_pass',
     ROUTER_HOST: '192.0.2.1',
@@ -272,8 +275,7 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
         lldpById: new Map(),
         lastParents: new Map(),
         oui,
-        nvrData: null,
-        nvrLastErr: null,
+        nvrResults: new Map(),
         wifiData: { aps: [], clients: [], stale: false },
         dhcpLeases: new Map(),
         printerData,
@@ -346,8 +348,7 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
           lldpById: new Map(),
           lastParents: new Map(),
           oui,
-          nvrData: null,
-          nvrLastErr: null,
+          nvrResults: new Map(),
           wifiData: { aps: [], clients: [], stale: false },
           dhcpLeases: new Map(),
           ...(portAnchors ? { portAnchors } : {}),
@@ -479,8 +480,7 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
         lldpById: new Map(),
         lastParents: new Map(),
         oui,
-        nvrData: null,
-        nvrLastErr: null,
+        nvrResults: new Map(),
         wifiData: { aps: [], clients: [], stale: false },
         dhcpLeases: new Map(),
         portAnchors,
@@ -515,8 +515,7 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
         lldpById: new Map(),
         lastParents: new Map(),
         oui,
-        nvrData: null,
-        nvrLastErr: null,
+        nvrResults: new Map(),
         wifiData: { aps: [], clients: [], stale: false },
         dhcpLeases: new Map(),
         printerData: new Map(),
@@ -852,6 +851,378 @@ describe('Phase 4: printer collector, topology enrichment, snapshot v3, and /api
     } finally {
       state.stop();
       await new Promise<void>((resolve) => srv.close(() => resolve()));
+      db.close();
+    }
+  });
+
+  it('uses per-node snmpCredentialOverrides for known/LAN printers without forcing printerHosts or turning collector red when powered off', async () => {
+    const {
+      state,
+      db,
+      snmp,
+      settings: baseSettings
+    } = createTestState({
+      ROUTER_REST_ENABLED: 'false',
+      PRINTER_ENABLED: 'true',
+      PRINTER_SNMP_COMMUNITY: 'switch_private'
+    });
+    const settings = {
+      ...baseSettings,
+      printerHosts: [] as const,
+      printerTargets: [] as const,
+      snmpCredentialOverrides: new Map([
+        ['192.0.2.40', { version: '2c' as const, community: 'public', port: 161 }]
+      ])
+    };
+    try {
+      const collectSpy = vi.spyOn(snmp, 'collectPrinter').mockResolvedValue({
+        telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c'),
+        mac: '02:11:22:33:44:40'
+      });
+      const printerData = new Map<string, PrinterDataEntry>();
+      const res = await collectAllPrinters({
+        settings,
+        snmp,
+        printerData,
+        printerBackoffUntil: new Map(),
+        printerNegBackoffUntil: new Map(),
+        printerNegFails: new Map(),
+        deletedPrinterKeys: new Set(),
+        candidateLanIps: ['192.0.2.40'],
+        knownPrinterIps: new Set(['192.0.2.40']),
+        isInLanCidrs: () => true,
+        isStopped: () => false,
+        resolveMacByIp: () => '02:11:22:33:44:40',
+        onSamples: () => {},
+        nowSec: 1_700_000_000
+      });
+      expect(collectSpy).toHaveBeenCalledWith(
+        '192.0.2.40',
+        { version: '2c', community: 'public', port: 161 },
+        false
+      );
+      expect(printerData.has('192.0.2.40')).toBe(true);
+      expect(res.onlineCount).toBe(1);
+      expect(res.totalCount).toBe(1);
+      const statusUp = buildPrinterCollectorStatus(
+        settings,
+        printerData,
+        res.collectedAt,
+        res.lastError,
+        1_700_000_000
+      );
+      expect(statusUp?.online).toBe(true);
+      expect(statusUp?.online_count).toBe(1);
+      expect(statusUp?.total_count).toBe(1);
+
+      // Powered-off known printer keeps collector green and caps retry backoff at 300s
+      printerData.clear();
+      collectSpy.mockResolvedValue(null);
+      const negBackoff = new Map<string, number>();
+      const negFails = new Map<string, number>();
+      const resOff1 = await collectAllPrinters({
+        settings,
+        snmp,
+        printerData,
+        printerBackoffUntil: new Map(),
+        printerNegBackoffUntil: negBackoff,
+        printerNegFails: negFails,
+        deletedPrinterKeys: new Set(),
+        candidateLanIps: [],
+        knownPrinterIps: new Set(['192.0.2.40']),
+        isInLanCidrs: () => true,
+        isStopped: () => false,
+        resolveMacByIp: () => '02:11:22:33:44:40',
+        onSamples: () => {},
+        nowSec: 1_700_000_100
+      });
+      expect(resOff1.lastError).toBeNull();
+      expect(resOff1.onlineCount).toBe(0);
+      expect(resOff1.totalCount).toBe(0);
+      expect(negBackoff.get('192.0.2.40')).toBe(1_700_000_400);
+
+      const resOff2 = await collectAllPrinters({
+        settings,
+        snmp,
+        printerData,
+        printerBackoffUntil: new Map(),
+        printerNegBackoffUntil: negBackoff,
+        printerNegFails: negFails,
+        deletedPrinterKeys: new Set(),
+        candidateLanIps: [],
+        knownPrinterIps: new Set(['192.0.2.40']),
+        isInLanCidrs: () => true,
+        isStopped: () => false,
+        resolveMacByIp: () => '02:11:22:33:44:40',
+        onSamples: () => {},
+        nowSec: 1_700_000_401
+      });
+      expect(resOff2.lastError).toBeNull();
+      expect(resOff2.onlineCount).toBe(0);
+      expect(resOff2.totalCount).toBe(0);
+      expect(negBackoff.get('192.0.2.40')).toBe(1_700_000_701);
+      const statusOff = buildPrinterCollectorStatus(
+        settings,
+        printerData,
+        resOff2.collectedAt,
+        resOff2.lastError,
+        1_700_000_401
+      );
+      expect(statusOff?.online).toBe(true);
+      expect(statusOff?.online_count).toBe(0);
+      expect(statusOff?.total_count).toBe(0);
+      expect(statusOff?.error).toBeUndefined();
+    } finally {
+      state.stop();
+      db.close();
+    }
+  });
+
+  it('polls known SNMPv3 printers using the global v3 template when no per-node override exists', async () => {
+    const {
+      state,
+      db,
+      snmp,
+      settings: baseSettings
+    } = createTestState({
+      ROUTER_REST_ENABLED: 'false',
+      ROUTER_ENABLED: 'true',
+      ROUTER_SNMP_USER: 'v3_user',
+      ROUTER_SNMP_AUTH_PROTO: 'SHA',
+      ROUTER_SNMP_AUTH_PASS: 'v3_auth_pass',
+      ROUTER_SNMP_PRIV_PROTO: 'AES',
+      ROUTER_SNMP_PRIV_PASS: 'v3_priv_pass',
+      PRINTER_ENABLED: 'true'
+    });
+    const settings = {
+      ...baseSettings,
+      printerEnabled: true,
+      printerHosts: [] as const,
+      printerTargets: [] as const,
+      printerSnmpCommunity: '',
+      snmpCredentialOverrides: new Map()
+    };
+    try {
+      const collectSpy = vi.spyOn(snmp, 'collectPrinter').mockResolvedValue({
+        telemetry: makeSyntheticPrinterTelemetry('192.0.2.41', '3'),
+        mac: '02:11:22:33:44:41'
+      });
+      const printerData = new Map<string, PrinterDataEntry>();
+      await collectAllPrinters({
+        settings,
+        snmp,
+        printerData,
+        printerBackoffUntil: new Map(),
+        printerNegBackoffUntil: new Map(),
+        printerNegFails: new Map(),
+        deletedPrinterKeys: new Set(),
+        candidateLanIps: [],
+        knownPrinterIps: new Set(['192.0.2.41']),
+        knownPrinterV3Ips: new Set(['192.0.2.41']),
+        isInLanCidrs: () => true,
+        isStopped: () => false,
+        resolveMacByIp: () => '02:11:22:33:44:41',
+        onSamples: () => {},
+        nowSec: 1_700_000_000
+      });
+      expect(collectSpy).toHaveBeenCalledWith(
+        '192.0.2.41',
+        {
+          version: '3',
+          user: 'v3_user',
+          authProto: 'SHA',
+          authPass: 'v3_auth_pass',
+          privProto: 'AES',
+          privPass: 'v3_priv_pass',
+          port: 161
+        },
+        false
+      );
+      expect(printerData.has('192.0.2.41')).toBe(true);
+    } finally {
+      state.stop();
+      db.close();
+    }
+  });
+
+  it('BridgeState.collectPrintersOnce() resolves printer profiles from nodeOverrides, stays green offline, and clears backoff on forceRefresh()', async () => {
+    const { state, db, snmp } = createTestState({
+      ROUTER_REST_ENABLED: 'false',
+      ROUTER_ENABLED: 'true',
+      ROUTER_SNMP_USER: 'v3_user',
+      ROUTER_SNMP_AUTH_PROTO: 'SHA',
+      ROUTER_SNMP_AUTH_PASS: 'v3_auth_pass',
+      ROUTER_SNMP_PRIV_PROTO: 'AES',
+      ROUTER_SNMP_PRIV_PASS: 'v3_priv_pass',
+      SWITCH_ENABLED: 'true',
+      SWITCH_SNMP_COMMUNITY: 'switch_private',
+      SNMP_CREDENTIAL_OVERRIDES: JSON.stringify({
+        '192.0.2.40': { version: '2c', community: 'public', port: 161 }
+      })
+    });
+    try {
+      const v3PrinterProfile = db.createDeviceProfile(
+        {
+          name: 'Impresora (SNMPv3 test)',
+          icon_kind: 'printer',
+          protocols: ['snmp_v3']
+        },
+        'test',
+        1000
+      );
+      db.setNodeDeviceProfile('dev:02:11:22:33:44:40', 'printer_snmp_v2c', '192.0.2.40', 1000);
+      db.setNodeDeviceProfile('ip:192.0.2.41', v3PrinterProfile.id, '192.0.2.41', 1000);
+      state.reloadPersistedState();
+      state.dhcpLeases.set('02:11:22:33:44:40', {
+        ip: '192.0.2.40',
+        hostname: 'Brother-TEST',
+        comment: 'Brother-TEST',
+        status: 'bound'
+      });
+
+      const collectSpy = vi.spyOn(snmp, 'collectPrinter').mockResolvedValue(null);
+
+      // Sub-case A: both printers powered off -> resolved from profiles, collector stays green
+      await state.collectPrintersOnce();
+      state.rebuildTopology();
+
+      expect(collectSpy).toHaveBeenCalledWith(
+        '192.0.2.40',
+        { version: '2c', community: 'public', port: 161 },
+        false
+      );
+      expect(collectSpy).toHaveBeenCalledWith(
+        '192.0.2.41',
+        {
+          version: '3',
+          user: 'v3_user',
+          authProto: 'SHA',
+          authPass: 'v3_auth_pass',
+          privProto: 'AES',
+          privPass: 'v3_priv_pass',
+          port: 161
+        },
+        false
+      );
+      const offStatus = state.getTopologyPayload().collectors?.printer;
+      expect(offStatus?.online).toBe(true);
+      expect(offStatus?.online_count).toBe(0);
+      expect(offStatus?.total_count).toBe(0);
+      expect(offStatus?.error).toBeUndefined();
+
+      // Immediate second call respects 300s negative backoff (no extra SNMP probes)
+      collectSpy.mockClear();
+      await state.collectPrintersOnce();
+      expect(collectSpy).not.toHaveBeenCalled();
+
+      // Sub-case B: forceRefresh() clears knownPrinterIps negative backoff and picks up newly powered-on printer
+      collectSpy.mockImplementation(async (ip) => {
+        if (ip === '192.0.2.40') {
+          return {
+            telemetry: makeSyntheticPrinterTelemetry('192.0.2.40', '2c', {
+              brother: {
+                status_code: 10001,
+                ink_ok_by_color: { black: true, yellow: true, cyan: true, magenta: true },
+                page_counter: 1234,
+                pages_breakdown: null,
+                job_breakdown: null,
+                media_breakdown: null,
+                scan_counts: null,
+                refill_counts: null,
+                recent_errors: []
+              }
+            }),
+            mac: '02:11:22:33:44:40'
+          };
+        }
+        return null;
+      });
+      vi.spyOn(state, 'refreshDeviceIdentities').mockResolvedValue();
+      vi.spyOn(state, 'seedConfiguredDevices').mockResolvedValue();
+      vi.spyOn(state, 'collectMetricsOnce').mockResolvedValue();
+      vi.spyOn(state, 'collectTopoOnce').mockResolvedValue();
+      vi.spyOn(state, 'collectWifiOnce').mockResolvedValue();
+      vi.spyOn(state, 'collectNvrOnce').mockResolvedValue();
+      vi.spyOn(state, 'collectDhcpOnce').mockResolvedValue();
+      vi.spyOn(state, 'collectWinOnce').mockResolvedValue();
+      vi.spyOn(state, 'collectLinuxOnce').mockResolvedValue();
+
+      const refreshRes = await state.forceRefresh();
+      expect(refreshRes.refreshed).toBe(true);
+      const inFlight = (state as unknown as { printerInFlight: Promise<void> | null })
+        .printerInFlight;
+      if (inFlight) {
+        await inFlight;
+      } else {
+        await state.collectPrintersOnce();
+      }
+
+      expect(collectSpy).toHaveBeenCalledWith(
+        '192.0.2.40',
+        { version: '2c', community: 'public', port: 161 },
+        false
+      );
+      expect(state.printerData.has('192.0.2.40')).toBe(true);
+      const upStatus = state.getTopologyPayload().collectors?.printer;
+      expect(upStatus?.online).toBe(true);
+      expect(upStatus?.online_count).toBe(1);
+      expect(upStatus?.total_count).toBe(1);
+      expect(upStatus?.error).toBeUndefined();
+    } finally {
+      state.stop();
+      db.close();
+    }
+  });
+
+  it('collectAllPrinters() with empty printerSnmpCommunity only probes candidateLanIps that have a snmpCredentialOverrides entry', async () => {
+    const {
+      state,
+      db,
+      snmp,
+      settings: baseSettings
+    } = createTestState({
+      ROUTER_REST_ENABLED: 'false'
+    });
+    const settings = {
+      ...baseSettings,
+      printerEnabled: true,
+      printerSnmpCommunity: '',
+      printerHosts: [] as const,
+      printerTargets: [] as const,
+      snmpCredentialOverrides: new Map([
+        ['192.0.2.40', { version: '2c' as const, community: 'public', port: 161 }]
+      ])
+    };
+    try {
+      const collectSpy = vi.spyOn(snmp, 'collectPrinter').mockResolvedValue(null);
+      await collectAllPrinters({
+        settings,
+        snmp,
+        printerData: new Map(),
+        printerBackoffUntil: new Map(),
+        printerNegBackoffUntil: new Map(),
+        printerNegFails: new Map(),
+        deletedPrinterKeys: new Set(),
+        candidateLanIps: ['192.0.2.40', '192.0.2.99'],
+        isInLanCidrs: () => true,
+        isStopped: () => false,
+        resolveMacByIp: () => null,
+        onSamples: () => {},
+        nowSec: 1_700_000_000
+      });
+      expect(collectSpy).toHaveBeenCalledTimes(1);
+      expect(collectSpy).toHaveBeenCalledWith(
+        '192.0.2.40',
+        { version: '2c', community: 'public', port: 161 },
+        false
+      );
+      expect(collectSpy).not.toHaveBeenCalledWith(
+        '192.0.2.99',
+        expect.anything(),
+        expect.anything()
+      );
+    } finally {
+      state.stop();
       db.close();
     }
   });

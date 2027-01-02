@@ -6,9 +6,13 @@ import { isPublicIp } from './ipUtils.ts';
 import type { TopologyBuildInput } from './topologyBuildTypes.ts';
 import { resolveEndpointNodeId } from './topologyEndpointHelpers.ts';
 import { buildHostStatsIpsByMac, linuxHostname } from './topologyHostStats.ts';
+import { mergeHostStatsRecords } from './topologyHostStatsMerge.ts';
 import {
+  type ActiveHostStatsSource,
   extractHostTelemetry,
   firstNonEmpty,
+  HOST_STATS_SOURCE_PRIORITY,
+  type HostStatsSource,
   isSnmpHypervisorStats,
   resolveCanonicalNodeName
 } from './topologyNodeUtils.ts';
@@ -54,35 +58,62 @@ function isIpOwnedByOtherCanonicalNode(
   return false;
 }
 
-type HostStatsSource = 'snmpv3' | 'win_exporter' | null;
+interface LookupStatsHit {
+  readonly ip: string;
+  readonly stats: Record<string, unknown>;
+  readonly statsSource: ActiveHostStatsSource;
+  readonly statsSources: readonly ActiveHostStatsSource[];
+  readonly matchedIps: readonly string[];
+}
+
+function getSourceMap(
+  ctx: HostBuildCtx,
+  source: ActiveHostStatsSource
+): ReadonlyMap<string, Record<string, unknown>> | undefined {
+  if (source === 'snmpv3') return ctx.input.hostSnmpStats;
+  if (source === 'win_exporter') return ctx.input.winHostData;
+  return ctx.input.linuxHostData;
+}
 
 function lookupHostStatsByIps(
   ctx: HostBuildCtx,
   candidates: readonly string[]
-): {
-  ip: string;
-  stats: Record<string, unknown>;
-  statsSource: Exclude<HostStatsSource, null>;
-} | null {
-  const sources: ReadonlyArray<
-    readonly [
-      Exclude<HostStatsSource, null>,
-      ReadonlyMap<string, Record<string, unknown>> | undefined
-    ]
-  > = [
-    ['snmpv3', ctx.input.hostSnmpStats],
-    ['win_exporter', ctx.input.winHostData]
-  ];
-  for (const [source, map] of sources) {
+): LookupStatsHit | null {
+  const hits: Array<{
+    readonly source: ActiveHostStatsSource;
+    readonly ip: string;
+    readonly stats: Record<string, unknown>;
+  }> = [];
+
+  for (const source of HOST_STATS_SOURCE_PRIORITY) {
+    const map = getSourceMap(ctx, source);
     if (!map) continue;
     for (const candidate of candidates) {
       const hit = map.get(candidate);
       if (hit && Object.keys(hit).length > 0) {
-        return { ip: candidate, stats: hit, statsSource: source };
+        hits.push({ source, ip: candidate, stats: hit });
+        break;
       }
     }
   }
-  return null;
+
+  const first = hits[0];
+  if (!first) return null;
+  let mergedStats: Record<string, unknown> = first.stats;
+  const matchedIps: string[] = [first.ip];
+  for (let i = 1; i < hits.length; i += 1) {
+    const next = hits[i];
+    if (!next) continue;
+    mergedStats = mergeHostStatsRecords(mergedStats, next.stats);
+    if (!matchedIps.includes(next.ip)) matchedIps.push(next.ip);
+  }
+  return {
+    ip: first.ip,
+    stats: mergedStats,
+    statsSource: first.source,
+    statsSources: hits.map((h) => h.source),
+    matchedIps
+  };
 }
 
 export function pickHostIpAndStats(
@@ -92,6 +123,7 @@ export function pickHostIpAndStats(
   ip: string | null;
   stats: Record<string, unknown>;
   statsSource: HostStatsSource;
+  statsSources: readonly ActiveHostStatsSource[];
   allIps: string[];
 } {
   const ips = ctx.allIpsByMac.get(mac) ?? [];
@@ -101,17 +133,20 @@ export function pickHostIpAndStats(
   const candidates = rawCandidates.filter((ip) => !isIpOwnedByOtherCanonicalNode(ip, mac, ctx));
   const found = lookupHostStatsByIps(ctx, candidates);
   if (found) {
+    const combinedIps = [...new Set([...found.matchedIps, ...ips])];
     return {
       ip: found.ip,
       stats: found.stats,
       statsSource: found.statsSource,
-      allIps: ips.includes(found.ip) ? ips : [found.ip, ...ips]
+      statsSources: found.statsSources,
+      allIps: combinedIps
     };
   }
   return {
     ip: ctx.lanArpByMac.get(mac) ?? leaseIp ?? null,
     stats: {},
     statsSource: null,
+    statsSources: [],
     allIps: ips
   };
 }
@@ -136,24 +171,35 @@ export function resolveWifiClientStats(
 ): {
   stats: Record<string, unknown>;
   statsSource: HostStatsSource;
+  statsSources: readonly ActiveHostStatsSource[];
   allIps: string[];
 } {
   if (isNatIsolated) {
-    return { stats: {}, statsSource: null, allIps: [] };
+    return { stats: {}, statsSource: null, statsSources: [], allIps: [] };
   }
   if (mac) {
     const picked = pickHostIpAndStats(ctx, mac);
     if (picked.statsSource !== null) {
-      return { stats: picked.stats, statsSource: picked.statsSource, allIps: picked.allIps };
+      return {
+        stats: picked.stats,
+        statsSource: picked.statsSource,
+        statsSources: picked.statsSources,
+        allIps: picked.allIps
+      };
     }
   }
   if (resolvedIp && !isIpOwnedByOtherCanonicalNode(resolvedIp, mac, ctx)) {
     const found = lookupHostStatsByIps(ctx, [resolvedIp]);
     if (found) {
-      return { stats: found.stats, statsSource: found.statsSource, allIps: [] };
+      return {
+        stats: found.stats,
+        statsSource: found.statsSource,
+        statsSources: found.statsSources,
+        allIps: []
+      };
     }
   }
-  return { stats: {}, statsSource: null, allIps: [] };
+  return { stats: {}, statsSource: null, statsSources: [], allIps: [] };
 }
 
 export function buildHostNode(

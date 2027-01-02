@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
 import { AuthService } from '../src/server/auth.ts';
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { createAppServer } from '../src/server/main.ts';
 import { BridgeState } from '../src/server/poller.ts';
@@ -18,7 +17,8 @@ import {
   seedTestManagedUser,
   TEST_AUTH_ENV,
   TEST_VIEWER_PASS,
-  TEST_VIEWER_USER
+  TEST_VIEWER_USER,
+  loadTestSettings
 } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
@@ -50,7 +50,7 @@ async function startTestServer(extraEnv: Record<string, string | undefined> = {}
     if (v === undefined) delete env[k];
     else env[k] = v;
   }
-  const settings = loadSettings(env);
+  const settings = loadTestSettings(env);
   const db = new MetricsDB(settings.dbPath, settings.retentionDays);
   db.open();
   const fakeTplink: TplinkClientLike = {

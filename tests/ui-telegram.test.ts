@@ -128,7 +128,7 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
 
     panel.setRole(true);
     const tabs = panel.element.querySelectorAll('[role="tab"]');
-    expect(tabs).toHaveLength(7);
+    expect(tabs).toHaveLength(8);
     expect((tabs[0] as HTMLButtonElement).hidden).toBe(false);
     expect((tabs[1] as HTMLButtonElement).hidden).toBe(false);
     expect((tabs[2] as HTMLButtonElement).hidden).toBe(false);
@@ -138,7 +138,8 @@ describe('Phase 4: Telegram UI detail editor & settings sub-tabs', () => {
     expect((tabs[0] as HTMLButtonElement).hidden).toBe(true);
     expect((tabs[1] as HTMLButtonElement).hidden).toBe(true);
     expect((tabs[2] as HTMLButtonElement).hidden).toBe(true);
-    expect((tabs[3] as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
+    expect((tabs[3] as HTMLButtonElement).hidden).toBe(true);
+    expect((tabs[4] as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
 
     panel.updateTelegram(
       makePayload({ min_cooldown_sec: 60 }),

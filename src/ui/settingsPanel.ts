@@ -37,6 +37,7 @@ import type {
   UpdateUserBody,
   UsersListPayload
 } from '../shared/users.ts';
+import { createCredentialsSettingsTab } from './credentialsSettingsTab.ts';
 import { formatSettingSource } from './detailLabels.ts';
 import {
   createFaIconSvg,
@@ -69,6 +70,7 @@ export type SettingsSubTab =
   | 'general'
   | 'locations'
   | 'users'
+  | 'credentials'
   | 'telegram'
   | 'errors'
   | 'moves'
@@ -95,6 +97,7 @@ export interface SettingsPanelOptions {
   readonly getLocations?: () => readonly LocationRecord[];
   readonly getNodes?: () => readonly TopologyNode[];
   readonly onLocationsChanged?: (locations: LocationRecord[]) => void;
+  readonly onTopologyChanged?: () => void;
   readonly onLocationsReordered?: (locations: LocationRecord[]) => void;
   readonly onErrorsOpen?: (query: ErrorLogsQuery) => void;
   readonly onErrorsRefresh?: (query: ErrorLogsQuery) => void;
@@ -551,7 +554,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   const runtimeNote = hEl(
     'p',
     'sb-settings-env-note',
-    'Por seguridad, credenciales, API keys, puertos, SNMP_PORT_OVERRIDES, exportadores y cadencias de sondeo permanecen exclusivamente en el archivo .env.'
+    'Las credenciales, hosts y tokens de dispositivos/sensores se gestionan cifrados desde la pestaña Credenciales. En .env solo permanecen VAULT_MASTER_KEY, acceso bootstrap, puertos, exportadores y cadencias.'
   );
   secRuntime.append(runtimeBody, runtimeNote);
 
@@ -671,15 +674,45 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
   telegramLogsTabBtn.setAttribute('role', 'tab');
   telegramLogsTabBtn.setAttribute('aria-controls', 'sb-settings-telegram-logs-panel');
   telegramLogsTabBtn.setAttribute('aria-selected', 'false');
+  const credentialsTabBtn = hEl('button', 'sb-btn sb-btn-sm sb-settings-subtab', 'Credenciales');
+  credentialsTabBtn.type = 'button';
+  credentialsTabBtn.id = 'sb-settings-subtab-credentials';
+  credentialsTabBtn.setAttribute('role', 'tab');
+  credentialsTabBtn.setAttribute('aria-controls', 'sb-settings-credentials-panel');
+  credentialsTabBtn.setAttribute('aria-selected', 'false');
   subtabsBar.append(
     generalTabBtn,
     locationsTabBtn,
     usersTabBtn,
+    credentialsTabBtn,
     telegramTabBtn,
     errorsTabBtn,
     movesTabBtn,
     telegramLogsTabBtn
   );
+
+  const credentialsWrap = hEl('div', 'sb-settings-users-wrap');
+  credentialsWrap.id = 'sb-settings-credentials-panel';
+  credentialsWrap.setAttribute('role', 'tabpanel');
+  credentialsWrap.setAttribute('aria-labelledby', 'sb-settings-subtab-credentials');
+  credentialsWrap.hidden = true;
+  let credentialsTab: ReturnType<typeof createCredentialsSettingsTab> | null = null;
+  const ensureCredentialsTab = (): ReturnType<typeof createCredentialsSettingsTab> => {
+    if (!credentialsTab) {
+      credentialsTab = createCredentialsSettingsTab({
+        baseUrl: options.locationsBaseUrl ?? '',
+        fetchFn: options.locationsFetchFn,
+        getNodes: options.getNodes,
+        onTopologyChanged: options.onTopologyChanged,
+        onNotify: options.onNotify,
+        onSessionExpired: () => {
+          globalThis.location.reload();
+        }
+      });
+      credentialsWrap.appendChild(credentialsTab.el);
+    }
+    return credentialsTab;
+  };
 
   const generalWrap = hEl('div', 'sb-settings-general-wrap');
   generalWrap.id = 'sb-settings-general-panel';
@@ -968,6 +1001,19 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
       setLoading: (state) => ensureUsersTab().setLoading(state),
       reset: () => usersTab?.reset(),
       destroy: () => usersTab?.destroy()
+    },
+    {
+      key: 'credentials',
+      tabBtn: credentialsTabBtn,
+      panelEl: credentialsWrap,
+      isVisible: () => isAuthenticated && isAdminRole,
+      ensureMounted: () => {
+        ensureCredentialsTab();
+      },
+      onOpen: () => {
+        void ensureCredentialsTab().load();
+      },
+      destroy: () => credentialsTab?.destroy()
     },
     {
       key: 'telegram',

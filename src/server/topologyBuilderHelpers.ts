@@ -8,7 +8,7 @@ import type { DhcpLeaseEntry } from './dhcpClient.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import type { TopologyBuildInput } from './topologyBuildTypes.ts';
 import { resolveEndpointNodeId } from './topologyEndpointHelpers.ts';
-import { extractHostFromSetting, MAX_STALE_MISSES } from './topologyNodeUtils.ts';
+import { MAX_STALE_MISSES } from './topologyNodeUtils.ts';
 import { inferMultiDeviceTree, type ParentTuple } from './topologyTree.ts';
 
 function isAnchorPortHijacked(
@@ -75,9 +75,10 @@ export function seedInitialPlacedMacs(
   lanArpByIp: ReadonlyMap<string, string>
 ): { placedMacs: Set<string>; apMacs: Set<string> } {
   const placedMacs = new Set<string>(managedMacs);
-  const nvrHostKey = extractHostFromSetting(input.settings.nvrHost);
-  if (input.nvrData && nvrHostKey) {
-    const nvrMac = lanArpByIp.get(nvrHostKey);
+  for (const target of input.settings.nvrTargets) {
+    const res = input.nvrResults.get(target.hostKey);
+    if (!res?.data) continue;
+    const nvrMac = res.data.mac ?? lanArpByIp.get(target.hostKey);
     if (nvrMac) placedMacs.add(nvrMac);
   }
   const apMacs = new Set<string>();

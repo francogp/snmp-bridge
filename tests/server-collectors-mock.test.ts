@@ -13,7 +13,6 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { collectDhcpLeases } from '../src/server/dhcpClient.ts';
 import { createAppServer } from '../src/server/main.ts';
@@ -23,7 +22,7 @@ import { SnmpClient } from '../src/server/snmpClient.ts';
 import { OID_SYS_NAME, OID_SYS_UPTIME } from '../src/server/snmpOids.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
 import { aesEncryptBase64, TplinkRouterSGClient } from '../src/server/tplinkProtocol.ts';
-import { loginTestAdmin, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { loginTestAdmin, TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const servers: Server[] = [];
 const tempDirs: string[] = [];
@@ -76,20 +75,14 @@ describe('server/dhcpClient collectDhcpLeases', () => {
         ])
       );
     });
-    const settings = loadSettings({
-      ...TEST_AUTH_ENV,
-      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
-      ROUTER_ENABLED: 'false',
-      SWITCH_ENABLED: 'false',
-      ROUTER_REST_ENABLED: 'true',
-      ROUTER_REST_URL: url,
-      ROUTER_REST_USER: 'admin',
-      ROUTER_REST_PASS: 'pass'
-    });
-
-    const target = settings.routerRestTargets[0];
-    expect(target).toBeDefined();
-    if (!target) return;
+    const target = {
+      url,
+      hostname: new URL(url).hostname,
+      user: 'admin',
+      pass: 'pass',
+      verifyTls: false,
+      timeoutSec: 5
+    };
 
     const leases = await collectDhcpLeases(target);
     expect(leases.get('AA:BB:CC:DD:EE:01')?.hostname).toBe('nas');
@@ -102,7 +95,7 @@ describe('server/dhcpClient collectDhcpLeases', () => {
   });
 
   it('parses multiple ROUTER_REST_URL targets with optional per-router credentials', () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'false',
@@ -140,7 +133,7 @@ describe('server/dhcpClient collectDhcpLeases', () => {
 
   it('fails loudly on invalid ROUTER_REST_URL or invalid ROUTER_REST_CREDENTIALS JSON', () => {
     expect(() =>
-      loadSettings({
+      loadTestSettings({
         ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         ROUTER_ENABLED: 'false',
@@ -150,10 +143,10 @@ describe('server/dhcpClient collectDhcpLeases', () => {
         ROUTER_REST_USER: 'u',
         ROUTER_REST_PASS: 'p'
       })
-    ).toThrow('Invalid ROUTER_REST_URL');
+    ).toThrow(/Invalid ROUTER_REST_URL|Invalid literal IP in router_rest\.urls/);
 
     expect(() =>
-      loadSettings({
+      loadTestSettings({
         ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         ROUTER_ENABLED: 'false',
@@ -162,10 +155,10 @@ describe('server/dhcpClient collectDhcpLeases', () => {
         ROUTER_REST_URL: 'https://192.168.0.1:8443',
         ROUTER_REST_CREDENTIALS: '{broken-json'
       })
-    ).toThrow('ROUTER_REST_CREDENTIALS');
+    ).toThrow(/ROUTER_REST_CREDENTIALS|Both "user" and "pass" are required/);
 
     expect(() =>
-      loadSettings({
+      loadTestSettings({
         ...TEST_AUTH_ENV,
         BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
         ROUTER_ENABLED: 'false',
@@ -224,17 +217,14 @@ describe('server/nvrClient collectNvr', () => {
         res.end();
       }
     });
-    const settings = loadSettings({
-      ...TEST_AUTH_ENV,
-      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
-      ROUTER_ENABLED: 'false',
-      SWITCH_ENABLED: 'false',
-      NVR_ENABLED: 'true',
-      NVR_HOST: `http://${hostPort}`,
-      NVR_ISAPI_USER: 'admin',
-      NVR_ISAPI_PASS: 'pass'
+    const payload = await collectNvr({
+      host: `http://${hostPort}`,
+      hostKey: hostPort.split(':')[0] ?? '127.0.0.1',
+      user: 'admin',
+      pass: 'pass',
+      verifyTls: false,
+      timeoutSec: 5
     });
-    const payload = await collectNvr(settings);
     expect(payload.device_name).toBe('NVR');
     expect(payload.cameras_online).toBe(1);
     expect(payload.hdd.temp_c).toBe(41);
@@ -346,15 +336,17 @@ describe('server/tplinkProtocol + tplinkClient mock RSA/AES server', () => {
       });
     });
 
-    const settings = loadSettings({
-      ...TEST_AUTH_ENV,
-      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
-      ROUTER_ENABLED: 'false',
-      SWITCH_ENABLED: 'false',
-      TPLINK_ENABLED: 'true',
-      TPLINK_HOST: hostPort,
-      TPLINK_PASSWORD: 'pw'
-    });
+    const settings = {
+      ...loadTestSettings({
+        ...TEST_AUTH_ENV,
+        BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+        ROUTER_ENABLED: 'false',
+        SWITCH_ENABLED: 'false'
+      }),
+      tplinkEnabled: true,
+      tplinkHosts: [`http://${hostPort}`],
+      tplinkPassword: 'pw'
+    };
     expect(createHash('md5').update('pw').digest('hex')).toHaveLength(32);
 
     const client = new TplinkClient(settings);
@@ -379,7 +371,7 @@ describe('server/main topology HTML, assets, refresh, and CIDR', () => {
     const dir = mkdtempSync(join(tmpdir(), 'main-extra-'));
     tempDirs.push(dir);
     const dbPath = join(dir, 'metrics.db');
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: dbPath,
@@ -441,7 +433,7 @@ describe('server/main topology HTML, assets, refresh, and CIDR', () => {
     expect(traversalRes.status).toBe(404);
     db.close();
 
-    const blockedSettings = loadSettings({
+    const blockedSettings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: dbPath,
@@ -477,7 +469,7 @@ describe('server/snmpClient sysName piggybacking', () => {
   it('fetches OID_SYS_UPTIME and OID_SYS_NAME in a single snmpget call for routers and switches', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'snmp-piggyback-'));
     tempDirs.push(dir);
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),

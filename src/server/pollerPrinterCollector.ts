@@ -8,10 +8,16 @@ import {
   type PrinterTelemetry,
   resolvePrinterTotalPages
 } from '../shared/types.ts';
-import type { Settings } from './config.ts';
+import type { NodeDeviceProtocol } from '../shared/vault.ts';
+import { snmpPortFor, type Settings } from './config.ts';
 import type { PrinterSampleRow } from './db.ts';
 import { negBackoffSec, runWithConcurrency } from './pollerUtils.ts';
-import { resolvePrinterCredential } from './printerConfig.ts';
+import {
+  parsePrinterAuthProto,
+  parsePrinterPrivProto,
+  type PrinterSnmpCredential,
+  resolvePrinterCredential
+} from './printerConfig.ts';
 import type { SnmpClient } from './snmpClient.ts';
 
 export const MAX_PRINTER_MISSES = 3;
@@ -37,9 +43,16 @@ export interface PrinterCollectorState {
   readonly printerNegFails: Map<string, number>;
   readonly deletedPrinterKeys: Set<string>;
   readonly candidateLanIps: readonly string[];
+  readonly knownPrinterIps?: ReadonlySet<string>;
+  readonly knownPrinterV3Ips?: ReadonlySet<string>;
   readonly isInLanCidrs: (ip: string) => boolean;
   readonly isStopped: () => boolean;
   readonly resolveMacByIp: (ip: string) => string | null;
+  readonly onProtocolDiscovered?: (
+    mac: string | null,
+    ip: string,
+    protocol: NodeDeviceProtocol
+  ) => void;
   readonly onSamples: (rows: readonly PrinterSampleRow[]) => void;
   readonly nowSec?: number;
 }
@@ -84,6 +97,41 @@ function recordNegativeBackoff(state: PrinterCollectorState, ip: string, nowSec:
   state.printerNegBackoffUntil.set(ip, nowSec + negBackoffSec(fails));
 }
 
+function resolveEffectivePrinterCredential(
+  settings: Settings,
+  targetsByHost: ReadonlyMap<string, PrinterSnmpCredential>,
+  ip: string,
+  preferV3Template: boolean
+): { readonly cred: PrinterSnmpCredential; readonly allowV1Fallback: boolean } | null {
+  const explicitCred = targetsByHost.get(ip) ?? settings.snmpCredentialOverrides.get(ip);
+  if (explicitCred) {
+    return { cred: explicitCred, allowV1Fallback: false };
+  }
+  if (
+    preferV3Template &&
+    settings.routerEnabled &&
+    settings.routerSnmpUser &&
+    settings.routerSnmpAuthPass &&
+    settings.routerSnmpPrivPass
+  ) {
+    return {
+      cred: {
+        version: '3',
+        user: settings.routerSnmpUser,
+        authProto: parsePrinterAuthProto(settings.routerSnmpAuthProto),
+        authPass: settings.routerSnmpAuthPass,
+        privProto: parsePrinterPrivProto(settings.routerSnmpPrivProto),
+        privPass: settings.routerSnmpPrivPass,
+        port: snmpPortFor(settings, ip)
+      },
+      allowV1Fallback: false
+    };
+  }
+  const fallback = resolvePrinterCredential(targetsByHost, settings.printerSnmpCommunity, ip);
+  if (!fallback) return null;
+  return { cred: fallback, allowV1Fallback: fallback.version === '2c' };
+}
+
 function handlePrinterMiss(
   state: PrinterCollectorState,
   ip: string,
@@ -93,7 +141,11 @@ function handlePrinterMiss(
   reason = 'unreachable'
 ): { changed: boolean; lastError: string | null } {
   if (!prev && !isExplicit) {
-    recordNegativeBackoff(state, ip, nowSec);
+    if (state.knownPrinterIps?.has(ip)) {
+      state.printerNegBackoffUntil.set(ip, nowSec + PRINTER_FAIL_BACKOFF_SEC);
+    } else {
+      recordNegativeBackoff(state, ip, nowSec);
+    }
     return { changed: false, lastError: null };
   }
   const nextMiss = (prev?.miss_count ?? 0) + 1;
@@ -139,9 +191,14 @@ async function pollSinglePrinterHost(
   samples: PrinterSampleRow[]
 ): Promise<{ changed: boolean; lastError: string | null }> {
   if (state.isStopped()) return { changed: false, lastError: null };
-  const cred = resolvePrinterCredential(targetsByHost, state.settings.printerSnmpCommunity, ip);
-  if (!cred) return { changed: false, lastError: null };
-  const allowV1Fallback = !targetsByHost.has(ip) && cred.version === '2c';
+  const resolvedCred = resolveEffectivePrinterCredential(
+    state.settings,
+    targetsByHost,
+    ip,
+    Boolean(state.knownPrinterV3Ips?.has(ip))
+  );
+  if (!resolvedCred) return { changed: false, lastError: null };
+  const { cred, allowV1Fallback } = resolvedCred;
   const isExplicit = explicitSet.has(ip);
   const prev = state.printerData.get(ip);
 
@@ -154,6 +211,9 @@ async function pollSinglePrinterHost(
     if (isDeletedTarget(state.deletedPrinterKeys, ip, resolvedMac)) {
       return { changed: false, lastError: null };
     }
+    const proto: NodeDeviceProtocol =
+      cred.version === '3' ? 'snmp_v3' : cred.version === '1' ? 'snmp_v1' : 'snmp_v2c';
+    state.onProtocolDiscovered?.(resolvedMac, ip, proto);
 
     const identityChanged =
       prev !== undefined &&
@@ -189,6 +249,38 @@ async function pollSinglePrinterHost(
   }
 }
 
+function collectDuePrinterIps(
+  state: PrinterCollectorState,
+  explicitSet: ReadonlySet<string>,
+  nowSec: number
+): string[] {
+  const candidateSet = new Set<string>(explicitSet);
+  const addIfInLan = (ips: Iterable<string>, filter?: (ip: string) => boolean): void => {
+    for (const ip of ips) {
+      if (state.isInLanCidrs(ip) && (!filter || filter(ip))) candidateSet.add(ip);
+    }
+  };
+  addIfInLan(state.printerData.keys());
+  if (state.settings.printerSnmpCommunity) {
+    addIfInLan(state.candidateLanIps);
+  } else if (state.settings.snmpCredentialOverrides.size > 0) {
+    addIfInLan(state.candidateLanIps, (ip) => state.settings.snmpCredentialOverrides.has(ip));
+  }
+  addIfInLan(state.knownPrinterIps ?? []);
+
+  const dueIps: string[] = [];
+  for (const ip of candidateSet) {
+    if (isDeletedTarget(state.deletedPrinterKeys, ip, state.resolveMacByIp(ip))) continue;
+    const isKnown = state.printerData.has(ip) || explicitSet.has(ip);
+    const backoffUntil = isKnown
+      ? (state.printerBackoffUntil.get(ip) ?? 0)
+      : (state.printerNegBackoffUntil.get(ip) ?? 0);
+    if (nowSec < backoffUntil) continue;
+    dueIps.push(ip);
+  }
+  return dueIps;
+}
+
 export async function collectAllPrinters(
   state: PrinterCollectorState
 ): Promise<CollectPrintersResult> {
@@ -207,24 +299,7 @@ export async function collectAllPrinters(
 
   const targetsByHost = new Map(state.settings.printerTargets.map((t) => [t.host, t.credential]));
   const explicitSet = new Set<string>([...state.settings.printerHosts, ...targetsByHost.keys()]);
-  const candidateSet = new Set<string>(explicitSet);
-
-  if (state.settings.printerSnmpCommunity) {
-    for (const ip of state.candidateLanIps) {
-      if (state.isInLanCidrs(ip)) candidateSet.add(ip);
-    }
-  }
-
-  const dueIps: string[] = [];
-  for (const ip of candidateSet) {
-    if (isDeletedTarget(state.deletedPrinterKeys, ip, state.resolveMacByIp(ip))) continue;
-    const isKnown = state.printerData.has(ip) || explicitSet.has(ip);
-    const backoffUntil = isKnown
-      ? (state.printerBackoffUntil.get(ip) ?? 0)
-      : (state.printerNegBackoffUntil.get(ip) ?? 0);
-    if (nowSec < backoffUntil) continue;
-    dueIps.push(ip);
-  }
+  const dueIps = collectDuePrinterIps(state, explicitSet, nowSec);
 
   const samples: PrinterSampleRow[] = [];
   let changed = false;

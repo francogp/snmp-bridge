@@ -40,23 +40,21 @@ export function seedWarmHostState(
     if (mac && target.isInLanCidrs(n.ip)) {
       target.lastLocalArpByMac.set(mac, { ip: n.ip, mac, seenTs: nowTs });
     }
+    const sourceTokens = (n.source ?? '').split('+');
+    if (!sourceTokens.includes('snmpv3')) continue;
     const hasSnmpMetrics =
       n.is_hypervisor === true ||
-      n.cpu_pct !== null ||
-      n.mem_used_pct !== null ||
+      typeof n.cpu_pct === 'number' ||
+      typeof n.mem_used_pct === 'number' ||
       Boolean(n.storage?.length);
     if (!hasSnmpMetrics) continue;
     target.hostSnmpStats.set(n.ip, {
       ...(n.is_hypervisor ? { is_hypervisor: true } : {}),
-      ...(n.cpu_pct !== null && n.cpu_pct !== undefined ? { cpu_pct: n.cpu_pct } : {}),
-      ...(n.mem_used_pct !== null && n.mem_used_pct !== undefined
-        ? { mem_used_pct: n.mem_used_pct }
-        : {}),
+      ...(typeof n.cpu_pct === 'number' ? { cpu_pct: n.cpu_pct } : {}),
+      ...(typeof n.mem_used_pct === 'number' ? { mem_used_pct: n.mem_used_pct } : {}),
       ...(n.storage ? { storage: n.storage } : {}),
-      ...(n.storage_used_pct !== null && n.storage_used_pct !== undefined
-        ? { storage_used_pct: n.storage_used_pct }
-        : {}),
-      ...(n.uptime_sec !== null && n.uptime_sec !== undefined ? { uptime_sec: n.uptime_sec } : {})
+      ...(typeof n.storage_used_pct === 'number' ? { storage_used_pct: n.storage_used_pct } : {}),
+      ...(typeof n.uptime_sec === 'number' ? { uptime_sec: n.uptime_sec } : {})
     });
   }
 }

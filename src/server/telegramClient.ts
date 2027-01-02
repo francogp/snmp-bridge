@@ -134,11 +134,11 @@ function describeTelegramFailure(status: number, rawText: string, token: string 
 }
 
 export class TelegramClient {
-  public readonly enabled: boolean;
-  private readonly botToken: string | null;
+  public enabled: boolean;
+  private botToken: string | null;
   private siteName: string;
-  private readonly timeoutMs: number;
-  private readonly protectContent: boolean;
+  private timeoutMs: number;
+  private protectContent: boolean;
   private readonly batchWindowMs: number;
   private readonly maxQueueGlobal: number;
   private readonly maxQueuePerUser: number;
@@ -198,6 +198,20 @@ export class TelegramClient {
   ): void {
     this.onDeliveryConfirmed = onConfirmed;
     this.onDeliveryDropped = onDropped;
+  }
+
+  public reconfigure(opts: {
+    readonly enabled: boolean;
+    readonly botToken: string | null;
+    readonly protectContent: boolean;
+    readonly timeoutSec: number;
+  }): void {
+    this.enabled = opts.enabled;
+    this.botToken = opts.botToken;
+    this.protectContent = opts.protectContent;
+    this.timeoutMs = Math.max(1000, opts.timeoutSec * MS_PER_SECOND);
+    this.getMeCache = null;
+    this.globalBreakerUntil = 0;
   }
 
   public setSiteName(siteName: string): void {

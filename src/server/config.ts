@@ -26,17 +26,12 @@ import {
 import { RUNTIME_SETTING_BOUNDS, type RuntimeSettingKey } from '../shared/thresholds.ts';
 import { TOPOLOGY_MOVE_LOG_MAX_ROWS } from '../shared/topologyMoveLog.ts';
 import {
-  assertSafeSnmpConfValue,
   normalizePrinterIp,
-  parseOptionalStrictBool,
-  parsePrinterCredentials,
-  parsePrinterHosts,
-  parseSnmpCredentialMap,
   type PrinterSnmpCredential,
   type PrinterSnmpTarget
 } from './printerConfig.ts';
-import { parseRouterRestTargets, type RouterRestTarget } from './routerRestConfig.ts';
-import { parseSensorConfig, type SensorConfig } from './sensorConfig.ts';
+import type { RouterRestTarget } from './routerRestConfig.ts';
+import type { SensorConfig } from './sensorConfig.ts';
 
 export type { PrinterSnmpTarget } from './printerConfig.ts';
 
@@ -80,8 +75,11 @@ const DEFAULT_PRINTER_POLL_INTERVAL = 300;
 const MIN_PRINTER_POLL_INTERVAL_SEC = 60;
 const DEFAULT_PRINTER_TIMEOUT = 5;
 const MAX_PRINTER_TIMEOUT_SEC = 30;
-const DEFAULT_REST_TIMEOUT = 5;
+const DEFAULT_SENSOR_HOST_TTL_SEC = 3_600;
+const DEFAULT_SENSOR_MAX_HOSTS = 2_048;
 const DEFAULT_WIN_EXP_PORT = 9182;
+const DEFAULT_NODE_EXP_PORT = 9100;
+const DEFAULT_EXPORTER_TIMEOUT_MS = 3000;
 const DEFAULT_DISCOVERY_INTERVAL = 300;
 const DEFAULT_CONCURRENCY = 8;
 const DEFAULT_DISCOVERY_TIMEOUT = 2;
@@ -113,6 +111,37 @@ export interface ParsedCidr {
   readonly family: 4 | 6;
   readonly network: bigint;
   readonly prefix: number;
+}
+
+export interface ExporterTargetOverride {
+  readonly scheme: 'http' | 'https';
+  readonly port: number;
+  readonly verifyTls: boolean;
+  readonly timeoutMs: number;
+  readonly user: string | null;
+  readonly pass: string | null;
+}
+
+export interface PrometheusExporterConfig {
+  readonly enabled: boolean;
+  readonly scheme: 'http' | 'https';
+  readonly port: number;
+  readonly verifyTls: boolean;
+  readonly timeoutMs: number;
+  readonly user: string | null;
+  readonly pass: string | null;
+  readonly nodeOverrides: ReadonlyMap<string, ExporterTargetOverride>;
+  readonly explicitNodeIps: readonly string[];
+  readonly disabledNodeKeys: ReadonlySet<string>;
+}
+
+export interface NvrTarget {
+  readonly host: string;
+  readonly hostKey: string;
+  readonly user: string;
+  readonly pass: string;
+  readonly verifyTls: boolean;
+  readonly timeoutSec: number;
 }
 
 export interface Settings {
@@ -172,12 +201,9 @@ export interface Settings {
   readonly tplinkStaleTtl: number;
 
   readonly nvrEnabled: boolean;
-  readonly nvrHost: string;
+  readonly nvrTargets: readonly NvrTarget[];
   readonly nvrPollInterval: number;
   readonly nvrTimeout: number;
-  readonly nvrIsapiUser: string;
-  readonly nvrIsapiPass: string;
-  readonly nvrIsapiVerifyTls: boolean;
 
   readonly routerRestEnabled: boolean;
   readonly routerRestTargets: readonly RouterRestTarget[];
@@ -189,8 +215,8 @@ export interface Settings {
   readonly printerTargets: readonly PrinterSnmpTarget[];
   readonly printerTimeout: number;
 
-  readonly winExporterEnabled: boolean;
-  readonly winExporterPort: number;
+  readonly winExporter: PrometheusExporterConfig;
+  readonly nodeExporter: PrometheusExporterConfig;
   readonly errorLogMaxServer: number;
   readonly errorLogMaxClient: number;
   readonly topologyMoveLogMaxRows: number;
@@ -217,6 +243,9 @@ export interface Settings {
   readonly authSessionSecret: string;
   readonly authSessionTtlSec: number;
   readonly authCookieSecure: AuthCookieSecureMode;
+
+  readonly vaultMasterKey: string;
+  readonly vaultMasterKeyPrevious: string | null;
 
   readonly telegramEnabled: boolean;
   readonly telegramBotToken: string | null;
@@ -559,97 +588,84 @@ function resolveAuthSettings(
   };
 }
 
-function parseTplinkHosts(env: NodeJS.ProcessEnv): readonly string[] {
-  return Array.from(
-    new Set(
-      readStr(env, 'TPLINK_HOST')
-        .split(',')
-        .map((s) => s.trim().replace(/\/+$/, ''))
-        .filter(Boolean)
-    )
-  );
-}
+const LEGACY_ENV_KEYS = [
+  'ROUTER_ENABLED',
+  'ROUTER_HOST',
+  'ROUTER_NAME',
+  'ROUTER_SNMP_USER',
+  'ROUTER_SNMP_AUTH_PROTO',
+  'ROUTER_SNMP_AUTH_PASS',
+  'ROUTER_SNMP_PRIV_PROTO',
+  'ROUTER_SNMP_PRIV_PASS',
+  'SWITCH_ENABLED',
+  'SWITCH_HOST',
+  'SWITCH_NAME',
+  'SWITCH_SNMP_COMMUNITY',
+  'SWOS_HTTP_USER',
+  'SWOS_HTTP_PASS',
+  'SNMP_CREDENTIAL_OVERRIDES',
+  'ROUTER_REST_ENABLED',
+  'ROUTER_REST_URL',
+  'ROUTER_REST_USER',
+  'ROUTER_REST_PASS',
+  'ROUTER_REST_VERIFY_TLS',
+  'ROUTER_REST_TIMEOUT_SECONDS',
+  'ROUTER_REST_CREDENTIALS',
+  'TPLINK_ENABLED',
+  'TPLINK_HOST',
+  'TPLINK_PASSWORD',
+  'TPLINK_TLS_INSECURE',
+  'TPLINK_TIMEOUT_SECONDS',
+  'NVR_ENABLED',
+  'NVR_HOST',
+  'NVR_ISAPI_USER',
+  'NVR_ISAPI_PASS',
+  'NVR_ISAPI_VERIFY_TLS',
+  'NVR_TIMEOUT_SECONDS',
+  'PRINTER_ENABLED',
+  'PRINTER_HOSTS',
+  'PRINTER_SNMP_COMMUNITY',
+  'PRINTER_SNMP_CREDENTIALS',
+  'TELEGRAM_ENABLED',
+  'TELEGRAM_BOT_TOKEN',
+  'TELEGRAM_PROTECT_CONTENT',
+  'TELEGRAM_TIMEOUT_SECONDS',
+  'TELEGRAM_HOLD_DOWN_SECONDS',
+  'TELEGRAM_COOLDOWN_SECONDS',
+  'SENSOR_TOKENS',
+  'ALLOWED_DHCP_SERVERS',
+  'WIN_EXPORTER_ENABLED',
+  'WIN_EXPORTER_PORT',
+  'NODE_EXPORTER_ENABLED',
+  'NODE_EXPORTER_PORT',
+  'HW_EXPORTER_PORT'
+] as const;
 
-type TplinkSettingsSlice = Pick<
-  Settings,
-  | 'tplinkEnabled'
-  | 'tplinkHosts'
-  | 'tplinkPassword'
-  | 'tplinkTlsInsecure'
-  | 'tplinkTimeout'
-  | 'tplinkBackoff'
-  | 'tplinkStaleTtl'
->;
+export const LEGACY_ENV_VARS: ReadonlySet<string> = new Set<string>(LEGACY_ENV_KEYS);
 
-type PrinterSettingsSlice = Pick<
-  Settings,
-  | 'printerEnabled'
-  | 'printerPollInterval'
-  | 'printerHosts'
-  | 'printerSnmpCommunity'
-  | 'printerTargets'
-  | 'printerTimeout'
->;
-
-function resolveTplinkSettings(env: NodeJS.ProcessEnv): TplinkSettingsSlice {
-  const tplinkEnabled = readBool(env, 'TPLINK_ENABLED', false);
-  const tplinkHosts = parseTplinkHosts(env);
-  const tplinkPassword = readStr(env, 'TPLINK_PASSWORD');
-  if (tplinkEnabled && (tplinkHosts.length === 0 || !tplinkPassword)) {
-    throw new Error('TPLINK_ENABLED=true requires TPLINK_HOST, TPLINK_PASSWORD');
+export function assertNoLegacyCredentialEnvVars(env: NodeJS.ProcessEnv): void {
+  const found: string[] = [];
+  for (const key of LEGACY_ENV_VARS) {
+    const val = env[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      found.push(key);
+    }
   }
-  return {
-    tplinkEnabled,
-    tplinkHosts,
-    tplinkPassword,
-    tplinkTlsInsecure: readBool(env, 'TPLINK_TLS_INSECURE', false),
-    tplinkTimeout: readInt(env, 'TPLINK_TIMEOUT_SECONDS', DEFAULT_TPLINK_TIMEOUT, 2),
-    tplinkBackoff: readInt(env, 'TPLINK_BACKOFF_SECONDS', DEFAULT_TPLINK_BACKOFF, 10),
-    tplinkStaleTtl: readInt(
-      env,
-      'TPLINK_STALE_TTL_SECONDS',
-      DEFAULT_TPLINK_STALE_TTL,
-      MIN_TPLINK_STALE_TTL_SEC
-    )
-  };
-}
-
-function resolvePrinterSettings(env: NodeJS.ProcessEnv): PrinterSettingsSlice {
-  const printerRawEnabled = parseOptionalStrictBool(env.PRINTER_ENABLED, 'PRINTER_ENABLED');
-  const printerSnmpCommunityRaw = readStr(env, 'PRINTER_SNMP_COMMUNITY', '');
-  const printerSnmpCommunity = printerSnmpCommunityRaw
-    ? assertSafeSnmpConfValue(printerSnmpCommunityRaw, 'PRINTER_SNMP_COMMUNITY')
-    : '';
-  const printerTargets = parsePrinterCredentials(readStr(env, 'PRINTER_SNMP_CREDENTIALS', ''));
-  const printerHosts = parsePrinterHosts(readStr(env, 'PRINTER_HOSTS', ''));
-  const hasPrinterCreds = Boolean(printerSnmpCommunity) || printerTargets.length > 0;
-  if (printerRawEnabled === true && !hasPrinterCreds) {
+  if (found.length > 0) {
     throw new Error(
-      'PRINTER_ENABLED=true requires PRINTER_SNMP_COMMUNITY or PRINTER_SNMP_CREDENTIALS'
+      `Legacy credential/collector env vars are forbidden in .env (migrate once with importEnvCredentials.js and remove them): ${found.join(', ')}`
     );
   }
-  return {
-    printerEnabled: printerRawEnabled ?? hasPrinterCreds,
-    printerPollInterval: Math.min(
-      SECONDS_PER_DAY,
-      readInt(
-        env,
-        'PRINTER_POLL_INTERVAL_SECONDS',
-        DEFAULT_PRINTER_POLL_INTERVAL,
-        MIN_PRINTER_POLL_INTERVAL_SEC
-      )
-    ),
-    printerHosts,
-    printerSnmpCommunity,
-    printerTargets,
-    printerTimeout: Math.min(
-      MAX_PRINTER_TIMEOUT_SEC,
-      readInt(env, 'PRINTER_TIMEOUT_SECONDS', DEFAULT_PRINTER_TIMEOUT, 1)
-    )
-  };
 }
 
 export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
+  assertNoLegacyCredentialEnvVars(env);
+  const vaultMasterKey = readStr(env, 'VAULT_MASTER_KEY');
+  if (!vaultMasterKey) {
+    throw new Error('VAULT_MASTER_KEY is required in .env (32-byte base64 key)');
+  }
+  const vaultMasterKeyPrevious = readStr(env, 'VAULT_MASTER_KEY_PREVIOUS') || null;
+
   const apiKey = readStr(env, 'BRIDGE_API_KEY');
   if (PLACEHOLDER_KEYS.has(apiKey.toLowerCase())) {
     throw new Error('BRIDGE_API_KEY must be set to a strong non-placeholder value in .env');
@@ -675,55 +691,6 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     .map((s) => s.trim())
     .filter(Boolean)
     .map(parseCidr);
-
-  const routerEnabled = readBool(env, 'ROUTER_ENABLED', true);
-  const routerSnmpUser = readStr(env, 'ROUTER_SNMP_USER');
-  const routerSnmpAuthPass = readStr(env, 'ROUTER_SNMP_AUTH_PASS');
-  const routerSnmpPrivPass = readStr(env, 'ROUTER_SNMP_PRIV_PASS');
-  if (routerEnabled && (!routerSnmpUser || !routerSnmpAuthPass || !routerSnmpPrivPass)) {
-    throw new Error(
-      'ROUTER_ENABLED=true requires ROUTER_SNMP_USER, ROUTER_SNMP_AUTH_PASS, ROUTER_SNMP_PRIV_PASS'
-    );
-  }
-
-  const switchEnabled = readBool(env, 'SWITCH_ENABLED', true);
-  const switchSnmpCommunity = readStr(env, 'SWITCH_SNMP_COMMUNITY');
-  if (switchEnabled && !switchSnmpCommunity) {
-    throw new Error('SWITCH_ENABLED=true requires SWITCH_SNMP_COMMUNITY');
-  }
-  const swosHttpUser = readStr(env, 'SWOS_HTTP_USER') || null;
-  const swosHttpPass = readStr(env, 'SWOS_HTTP_PASS') || null;
-  if (Boolean(swosHttpUser) !== Boolean(swosHttpPass)) {
-    throw new Error('SWOS_HTTP_USER and SWOS_HTTP_PASS must both be set together');
-  }
-
-  const tplinkSettings = resolveTplinkSettings(env);
-
-  const nvrEnabled = readBool(env, 'NVR_ENABLED', false);
-  const nvrHost = readStr(env, 'NVR_HOST');
-  const nvrIsapiUser = readStr(env, 'NVR_ISAPI_USER');
-  const nvrIsapiPass = readStr(env, 'NVR_ISAPI_PASS');
-  if (nvrEnabled && (!nvrHost || !nvrIsapiUser || !nvrIsapiPass)) {
-    throw new Error('NVR_ENABLED=true requires NVR_HOST, NVR_ISAPI_USER, NVR_ISAPI_PASS');
-  }
-
-  const routerRestEnabled = readBool(env, 'ROUTER_REST_ENABLED', false);
-  const routerRestUrlRaw = readStr(env, 'ROUTER_REST_URL', 'https://192.168.1.1');
-  const routerRestUser = readStr(env, 'ROUTER_REST_USER');
-  const routerRestPass = readStr(env, 'ROUTER_REST_PASS');
-  const routerRestVerifyTls = readBool(env, 'ROUTER_REST_VERIFY_TLS', false);
-  const routerRestTimeout = readInt(env, 'ROUTER_REST_TIMEOUT_SECONDS', DEFAULT_REST_TIMEOUT, 1);
-  const routerRestTargets = parseRouterRestTargets({
-    enabled: routerRestEnabled,
-    rawUrls: routerRestUrlRaw,
-    sharedUser: routerRestUser,
-    sharedPass: routerRestPass,
-    sharedVerifyTls: routerRestVerifyTls,
-    sharedTimeoutSec: routerRestTimeout,
-    rawCredentials: readStr(env, 'ROUTER_REST_CREDENTIALS', '')
-  });
-
-  const printerSettings = resolvePrinterSettings(env);
 
   const hasEnvValue = (name: string): 'default' | 'env' => {
     const raw = env[name];
@@ -764,7 +731,6 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     );
   }
   const authSettings = resolveAuthSettings(env, apiKey);
-  const telegramSettings = resolveTelegramSettings(env);
 
   const activityRetentionDays = readInt(
     env,
@@ -819,11 +785,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     switchUseGetbulk: readBool(env, 'SWITCH_USE_GETBULK', true),
     snmpDefaultPort: readInt(env, 'SNMP_DEFAULT_PORT', DEFAULT_SNMP_PORT, 1),
     snmpPortOverrides: parseSnmpPortOverrides(readStr(env, 'SNMP_PORT_OVERRIDES', '')),
-    snmpCredentialOverrides: parseSnmpCredentialMap(
-      readStr(env, 'SNMP_CREDENTIAL_OVERRIDES', ''),
-      'SNMP_CREDENTIAL_OVERRIDES',
-      false
-    ),
+    snmpCredentialOverrides: new Map(),
 
     dbPath: readStr(env, 'DB_PATH', '/app/data/metrics.db'),
     retentionDays,
@@ -839,44 +801,90 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     ),
     dbCleanupInterval: readInt(env, 'DB_CLEANUP_INTERVAL_SECONDS', DEFAULT_DB_CLEANUP_INTERVAL, 60),
 
-    routerEnabled,
-    routerName: readStr(env, 'ROUTER_NAME', 'Router'),
-    routerHost: readStr(env, 'ROUTER_HOST', ''),
-    routerSnmpUser,
-    routerSnmpAuthProto: readStr(env, 'ROUTER_SNMP_AUTH_PROTO', 'SHA'),
-    routerSnmpAuthPass,
-    routerSnmpPrivProto: readStr(env, 'ROUTER_SNMP_PRIV_PROTO', 'AES'),
-    routerSnmpPrivPass,
+    routerEnabled: false,
+    routerName: 'Router',
+    routerHost: '',
+    routerSnmpUser: '',
+    routerSnmpAuthProto: 'SHA',
+    routerSnmpAuthPass: '',
+    routerSnmpPrivProto: 'AES',
+    routerSnmpPrivPass: '',
 
-    switchEnabled,
-    switchName: readStr(env, 'SWITCH_NAME', 'Switch'),
-    switchHost: readStr(env, 'SWITCH_HOST', ''),
-    switchSnmpCommunity,
-    swosHttpUser,
-    swosHttpPass,
+    switchEnabled: false,
+    switchName: 'Switch',
+    switchHost: '',
+    switchSnmpCommunity: '',
+    swosHttpUser: null,
+    swosHttpPass: null,
 
-    ...tplinkSettings,
+    tplinkEnabled: false,
+    tplinkHosts: [],
+    tplinkPassword: '',
+    tplinkTlsInsecure: false,
+    tplinkTimeout: DEFAULT_TPLINK_TIMEOUT,
+    tplinkBackoff: readInt(env, 'TPLINK_BACKOFF_SECONDS', DEFAULT_TPLINK_BACKOFF, 10),
+    tplinkStaleTtl: readInt(
+      env,
+      'TPLINK_STALE_TTL_SECONDS',
+      DEFAULT_TPLINK_STALE_TTL,
+      MIN_TPLINK_STALE_TTL_SEC
+    ),
 
-    nvrEnabled,
-    nvrHost,
+    nvrEnabled: false,
+    nvrTargets: [],
     nvrPollInterval: readInt(
       env,
       'NVR_POLL_INTERVAL_SECONDS',
       DEFAULT_NVR_INTERVAL,
       MIN_NVR_INTERVAL_SEC
     ),
-    nvrTimeout: readInt(env, 'NVR_TIMEOUT_SECONDS', DEFAULT_NVR_TIMEOUT, 1),
-    nvrIsapiUser,
-    nvrIsapiPass,
-    nvrIsapiVerifyTls: readBool(env, 'NVR_ISAPI_VERIFY_TLS', false),
+    nvrTimeout: DEFAULT_NVR_TIMEOUT,
 
-    routerRestEnabled,
-    routerRestTargets,
+    routerRestEnabled: false,
+    routerRestTargets: [],
 
-    ...printerSettings,
+    printerEnabled: false,
+    printerPollInterval: Math.min(
+      SECONDS_PER_DAY,
+      readInt(
+        env,
+        'PRINTER_POLL_INTERVAL_SECONDS',
+        DEFAULT_PRINTER_POLL_INTERVAL,
+        MIN_PRINTER_POLL_INTERVAL_SEC
+      )
+    ),
+    printerHosts: [],
+    printerSnmpCommunity: '',
+    printerTargets: [],
+    printerTimeout: Math.min(
+      MAX_PRINTER_TIMEOUT_SEC,
+      readInt(env, 'PRINTER_TIMEOUT_SECONDS', DEFAULT_PRINTER_TIMEOUT, 1)
+    ),
 
-    winExporterEnabled: readBool(env, 'WIN_EXPORTER_ENABLED', true),
-    winExporterPort: readInt(env, 'WIN_EXPORTER_PORT', DEFAULT_WIN_EXP_PORT, 1),
+    winExporter: {
+      enabled: false,
+      scheme: 'http',
+      port: DEFAULT_WIN_EXP_PORT,
+      verifyTls: false,
+      timeoutMs: DEFAULT_EXPORTER_TIMEOUT_MS,
+      user: null,
+      pass: null,
+      nodeOverrides: new Map(),
+      explicitNodeIps: [],
+      disabledNodeKeys: new Set()
+    },
+    nodeExporter: {
+      enabled: false,
+      scheme: 'http',
+      port: DEFAULT_NODE_EXP_PORT,
+      verifyTls: false,
+      timeoutMs: DEFAULT_EXPORTER_TIMEOUT_MS,
+      user: null,
+      pass: null,
+      nodeOverrides: new Map(),
+      explicitNodeIps: [],
+      disabledNodeKeys: new Set()
+    },
     errorLogMaxServer: readInt(env, 'ERROR_LOG_MAX_SERVER', ERROR_LOG_MAX_SERVER, 1),
     errorLogMaxClient: readInt(env, 'ERROR_LOG_MAX_CLIENT', ERROR_LOG_MAX_CLIENT, 1),
     topologyMoveLogMaxRows: readInt(
@@ -912,7 +920,20 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     wolBroadcastAddr,
     wolCooldownSeconds: wolCooldownRaw,
     ...authSettings,
-    ...telegramSettings,
-    sensor: parseSensorConfig(env)
+    vaultMasterKey,
+    vaultMasterKeyPrevious,
+    telegramEnabled: false,
+    telegramBotToken: null,
+    telegramProtectContent: true,
+    telegramTimeoutSeconds: DEFAULT_TELEGRAM_TIMEOUT_SEC,
+    telegramHoldDownSeconds: DEFAULT_TELEGRAM_HOLD_DOWN_SEC,
+    telegramCooldownSeconds: DEFAULT_TELEGRAM_COOLDOWN_SEC,
+    sensor: {
+      enabled: false,
+      tokenHashes: new Map(),
+      allowedDhcpServers: [],
+      hostTtlSec: DEFAULT_SENSOR_HOST_TTL_SEC,
+      maxHosts: DEFAULT_SENSOR_MAX_HOSTS
+    }
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings, parseCidr } from '../src/server/config.ts';
+import { parseCidr } from '../src/server/config.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../src/server/portClassifier.ts';
 import { createMacFlapTrackerState } from '../src/server/securityAnomalyDetector.ts';
@@ -18,7 +18,7 @@ import { getNodeAlerts } from '../src/shared/nodeAlerts.ts';
 import type { TopologyLink, TopologyNode } from '../src/shared/types.ts';
 import { buildNodeFields } from '../src/ui/detailFields.ts';
 import { collectTrustEarSegments, trustEarWidth } from '../src/ui/nodeGeometry.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 function makeNode(overrides: Partial<TopologyNode> & { id: string; name: string }): TopologyNode {
   return {
@@ -522,7 +522,7 @@ describe('label_drift alert registry, severities, and detail fields', () => {
       last_ok_ts: 1000,
       miss_count: 0
     };
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: ':memory:',
@@ -548,8 +548,7 @@ describe('label_drift alert registry, severities, and detail fields', () => {
       lastParents: new Map(),
       macFlapState: createMacFlapTrackerState(),
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeIdentities: new Map(),

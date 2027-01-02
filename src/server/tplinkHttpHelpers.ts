@@ -116,7 +116,11 @@ export async function postTplinkForm(
   body: string,
   timeoutMs: number,
   label: string,
-  opts?: { readonly cookie?: string; readonly onCookie?: (cookie: string) => void }
+  opts?: {
+    readonly cookie?: string;
+    readonly onCookie?: (cookie: string) => void;
+    readonly signal?: AbortSignal;
+  }
 ): Promise<Record<string, unknown>> {
   const targetUrl = new URL(`${baseUrl}${path}`);
   if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
@@ -134,12 +138,13 @@ export async function postTplinkForm(
       origin: baseUrl
     });
     if (opts?.cookie) headers.set('cookie', opts.cookie);
+    const signal = opts?.signal ? AbortSignal.any([ctrl.signal, opts.signal]) : ctrl.signal;
     const res = await undiciFetch(targetUrl, {
       method: 'POST',
-      redirect: 'manual',
+      redirect: 'error',
       headers,
       body,
-      signal: ctrl.signal,
+      signal,
       ...(dispatcher ? { dispatcher } : {})
     });
     const sysauth = extractSysauthCookie(res.headers.get('set-cookie'));

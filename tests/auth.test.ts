@@ -6,11 +6,10 @@ import { Database } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
 import { AuthService, SESSION_RENEW_INTERVAL_SEC } from '../src/server/auth.ts';
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB, SCHEMA_VERSION } from '../src/server/db.ts';
 import { updateManagedUser } from '../src/server/usersDb.ts';
 import { MAX_AUTH_PASSWORD_LEN } from '../src/shared/auth.ts';
-import { seedTestManagedUser, TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { seedTestManagedUser, TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const openDbs: MetricsDB[] = [];
@@ -52,7 +51,7 @@ function baseEnv(overrides: Record<string, string | undefined> = {}): NodeJS.Pro
 
 describe('loadSettings auth validation', () => {
   it('loads valid super-admin credentials with defaults', () => {
-    const s = loadSettings(baseEnv());
+    const s = loadTestSettings(baseEnv());
     expect(s.authPublicViewer).toBe(false);
     expect(s.authAdminUser).toBe('testadmin');
     expect(s.authSessionTtlSec).toBe(7 * 86400);
@@ -61,43 +60,45 @@ describe('loadSettings auth validation', () => {
   });
 
   it('derives deterministic authSessionSecret via HKDF when unset', () => {
-    const a = loadSettings(baseEnv());
-    const b = loadSettings(baseEnv());
+    const a = loadTestSettings(baseEnv());
+    const b = loadTestSettings(baseEnv());
     expect(a.authSessionSecret).toBe(b.authSessionSecret);
   });
 
   it('rejects missing or placeholder admin credentials', () => {
-    expect(() => loadSettings(baseEnv({ AUTH_ADMIN_USER: undefined }))).toThrow(/AUTH_ADMIN_USER/);
+    expect(() => loadTestSettings(baseEnv({ AUTH_ADMIN_USER: undefined }))).toThrow(
+      /AUTH_ADMIN_USER/
+    );
     expect(() =>
-      loadSettings(baseEnv({ AUTH_ADMIN_PASS: 'change-me-strong-admin-password' }))
+      loadTestSettings(baseEnv({ AUTH_ADMIN_PASS: 'change-me-strong-admin-password' }))
     ).toThrow(/AUTH_ADMIN_PASS/);
   });
 
   it('fails loudly when legacy AUTH_VIEWER_USER or AUTH_VIEWER_PASS is set', () => {
-    expect(() => loadSettings(baseEnv({ AUTH_VIEWER_USER: 'legacyviewer' }))).toThrow(
+    expect(() => loadTestSettings(baseEnv({ AUTH_VIEWER_USER: 'legacyviewer' }))).toThrow(
       /AUTH_VIEWER_USER and AUTH_VIEWER_PASS were removed/i
     );
-    expect(() => loadSettings(baseEnv({ AUTH_VIEWER_PASS: 'LegacyViewerPass!99' }))).toThrow(
+    expect(() => loadTestSettings(baseEnv({ AUTH_VIEWER_PASS: 'LegacyViewerPass!99' }))).toThrow(
       /AUTH_VIEWER_USER and AUTH_VIEWER_PASS were removed/i
     );
   });
 
   it('validates AUTH_SESSION_TTL_DAYS, AUTH_SESSION_SECRET, AUTH_COOKIE_SECURE, and RETENTION_DAYS max', () => {
-    expect(() => loadSettings(baseEnv({ AUTH_SESSION_TTL_DAYS: '0' }))).toThrow(
+    expect(() => loadTestSettings(baseEnv({ AUTH_SESSION_TTL_DAYS: '0' }))).toThrow(
       /AUTH_SESSION_TTL_DAYS/
     );
-    expect(() => loadSettings(baseEnv({ AUTH_SESSION_TTL_DAYS: '91' }))).toThrow(
+    expect(() => loadTestSettings(baseEnv({ AUTH_SESSION_TTL_DAYS: '91' }))).toThrow(
       /AUTH_SESSION_TTL_DAYS/
     );
-    expect(() => loadSettings(baseEnv({ AUTH_SESSION_SECRET: 'too-short' }))).toThrow(
+    expect(() => loadTestSettings(baseEnv({ AUTH_SESSION_SECRET: 'too-short' }))).toThrow(
       /AUTH_SESSION_SECRET/
     );
-    expect(() => loadSettings(baseEnv({ AUTH_COOKIE_SECURE: 'maybe' }))).toThrow(
+    expect(() => loadTestSettings(baseEnv({ AUTH_COOKIE_SECURE: 'maybe' }))).toThrow(
       /AUTH_COOKIE_SECURE/
     );
-    expect(() => loadSettings(baseEnv({ RETENTION_DAYS: '366' }))).toThrow(/RETENTION_DAYS/);
+    expect(() => loadTestSettings(baseEnv({ RETENTION_DAYS: '366' }))).toThrow(/RETENTION_DAYS/);
 
-    const ok = loadSettings(
+    const ok = loadTestSettings(
       baseEnv({
         AUTH_SESSION_TTL_DAYS: '14',
         AUTH_COOKIE_SECURE: 'true',
@@ -140,8 +141,8 @@ describe('SQLite v6 migration, rollups, and chunked cleanup', () => {
     const db = new MetricsDB(dbPath, 30);
     db.open();
     openDbs.push(db);
-    expect(SCHEMA_VERSION).toBe(21);
-    expect(db.getMeta('schema_version')).toBe('21');
+    expect(SCHEMA_VERSION).toBe(30);
+    expect(db.getMeta('schema_version')).toBe('30');
     expect(db.getNodeOverrides().get('dev:AA:BB:CC:DD:EE:FF')?.display_name).toBe('NAS');
     expect(db.getNodeOverrides().get('dev:AA:BB:CC:DD:EE:FF')?.wol_enabled).toBe(true);
   });
@@ -194,7 +195,7 @@ describe('SQLite v6 migration, rollups, and chunked cleanup', () => {
 describe('AuthService sliding sessions and revocation', () => {
   it('renews sliding session only after 12h throttle window and revokes on credential change', async () => {
     const { db, dbPath } = makeTempDb(30);
-    const settings1 = loadSettings(baseEnv({ DB_PATH: dbPath }));
+    const settings1 = loadTestSettings(baseEnv({ DB_PATH: dbPath }));
     const auth1 = new AuthService(settings1, db, 1_000_000);
     const res = await auth1.authenticate(
       'testadmin',
@@ -216,7 +217,7 @@ describe('AuthService sliding sessions and revocation', () => {
     );
 
     // Password rotation invalidates existing sessions immediately
-    const settings2 = loadSettings(
+    const settings2 = loadTestSettings(
       baseEnv({ DB_PATH: dbPath, AUTH_ADMIN_PASS: 'RotatedAdminPass!42' })
     );
     const auth2 = new AuthService(settings2, db, 1_000_000 + SESSION_RENEW_INTERVAL_SEC + 20);
@@ -225,7 +226,7 @@ describe('AuthService sliding sessions and revocation', () => {
 
   it('authenticates SQLite managed users, enforces MAX_AUTH_PASSWORD_LEN, and revokes sessions', async () => {
     const { db, dbPath } = makeTempDb(30);
-    const settings = loadSettings(baseEnv({ DB_PATH: dbPath }));
+    const settings = loadTestSettings(baseEnv({ DB_PATH: dbPath }));
     const auth = new AuthService(settings, db, 1_000_000);
     const conn = db.getConnection();
 

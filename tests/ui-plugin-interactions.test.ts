@@ -481,6 +481,26 @@ describe('ui/plugin interactions', () => {
         );
       }
       if (url.includes('/topology/settings')) return new Response('{}', { status: 404 });
+      if (url.includes('/topology/admin/device-profiles')) {
+        return new Response(JSON.stringify({ profiles: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+      if (url.includes('/topology/admin/vault/node/')) {
+        return new Response(
+          JSON.stringify({
+            node_id: primaryId,
+            device_profile_id: null,
+            device_profile_protocols: [],
+            bindings: []
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          }
+        );
+      }
       if (url.includes('/topology/locations')) {
         return new Response(JSON.stringify({ locations: [] }), {
           status: 200,
@@ -655,6 +675,12 @@ describe('ui/plugin interactions', () => {
       if (url.includes('/topology/auth/session')) return adminSessionResponse();
       if (url.includes('/topology/history')) return new Response('{"router":[]}', { status: 200 });
       if (url.includes('/topology/settings')) return new Response('{}', { status: 404 });
+      if (url.includes('/topology/admin/vault/node/')) {
+        return new Response(JSON.stringify({ node_id: 'node', bindings: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
       if (url.includes('/topology/locations')) {
         return new Response(JSON.stringify({ locations: [] }), {
           status: 200,

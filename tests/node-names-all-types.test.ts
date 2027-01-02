@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import type { DbNodeOverride, DbOfflineNode, DbPortAnchor } from '../src/server/db.ts';
 import type { DhcpLeaseEntry } from '../src/server/dhcpClient.ts';
 import type { NvrPayload } from '../src/server/nvrClient.ts';
 import type { ManagedDevice } from '../src/server/pollerUtils.ts';
 import type { OuiResolver } from '../src/server/portClassifier.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
+import { loadTestSettings } from './helpers/testAuth.ts';
 
 const BASE_ENV = {
   AUTH_ADMIN_USER: 'testadmin',
@@ -26,7 +26,20 @@ const BASE_ENV = {
 
 describe('Node display names across all topology node types', () => {
   it('populates host_name/router_comment and never falls back to IP or raw id for nvr, camera, wan, hub, and anchored_wol', () => {
-    const settings = loadSettings(BASE_ENV);
+    const settings = {
+      ...loadTestSettings(BASE_ENV),
+      nvrEnabled: true,
+      nvrTargets: [
+        {
+          host: 'https://192.168.88.34',
+          hostKey: '192.168.88.34',
+          user: 'admin',
+          pass: 'pass',
+          verifyTls: false,
+          timeoutSec: 5
+        }
+      ]
+    };
     const nvrMac = '54:8C:81:3C:A8:FB';
     const wolMac = '24:5E:BE:41:1C:DE';
     const router: ManagedDevice = {
@@ -210,8 +223,7 @@ describe('Node display names across all topology node types', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData,
-      nvrLastErr: null,
+      nvrResults: new Map([['192.168.88.34', { data: nvrData, lastErr: null }]]),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases,
       nodeOverrides,
@@ -263,8 +275,7 @@ describe('Node display names across all topology node types', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData,
-      nvrLastErr: null,
+      nvrResults: new Map([['192.168.88.34', { data: nvrData, lastErr: null }]]),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases,
       nodeOverrides: new Map([
@@ -303,8 +314,7 @@ describe('Node display names across all topology node types', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: { lookup: () => null } as unknown as OuiResolver,
-      nvrData,
-      nvrLastErr: null,
+      nvrResults: new Map([['192.168.88.34', { data: nvrData, lastErr: null }]]),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases,
       nodeOverrides: new Map([
@@ -334,7 +344,20 @@ describe('Node display names across all topology node types', () => {
   });
 
   it('applies global nameOrder permutations consistently across ap, wifi_client, host, and offline_retained', () => {
-    const settings = loadSettings(BASE_ENV);
+    const settings = {
+      ...loadTestSettings(BASE_ENV),
+      nvrEnabled: true,
+      nvrTargets: [
+        {
+          host: 'https://192.168.88.34',
+          hostKey: '192.168.88.34',
+          user: 'admin',
+          pass: 'pass',
+          verifyTls: false,
+          timeoutSec: 5
+        }
+      ]
+    };
     const apMac = '68:7F:F0:00:00:10';
     const wifiMac = 'B0:78:39:D2:A6:9A';
     const hostMac = '24:5E:BE:41:1C:11';
@@ -475,8 +498,7 @@ describe('Node display names across all topology node types', () => {
         lldpById: new Map(),
         lastParents: new Map(),
         oui: { lookup: () => null } as unknown as OuiResolver,
-        nvrData: null,
-        nvrLastErr: null,
+        nvrResults: new Map(),
         wifiData: {
           aps: [
             {

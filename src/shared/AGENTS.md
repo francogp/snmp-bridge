@@ -22,6 +22,7 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [deviceIdentity.ts](deviceIdentity.ts) — Canonical `dev:<MAC>` ID helpers, physical MAC eligibility filters, OEM serial sanitizer, and multi-IP/MAC pair builder.
 - [deviceKindResolver.ts](deviceKindResolver.ts) — Pure device kind classification heuristics and `ALERT_ICON_KEYS` catalog.
 - [deviceKinds.ts](deviceKinds.ts) — Canonical `DEVICE_KINDS` union, type guard, and Spanish labels for UI icon overrides.
+- [deviceProfiles.ts](deviceProfiles.ts) — Shared Layer-2 `device_profiles` DTOs, `DEFAULT_DEVICE_PROFILES_SEED` (60 default profiles including monitored exporters, passive A1 kinds, `ups_snmp_v2c`, and SNMPv3 defaults), protocol normalization, and runtime response guards.
 - [diskFormat.ts](diskFormat.ts) — Pure disk name, size formatting, and fullest-volume selection helpers.
 - [errorLog.ts](errorLog.ts) — Shared error log DTOs, per-source quota constants (`700`/`300`), pre-truncation secret redaction, validators, and Markdown formatter.
 - [format.ts](format.ts) — Pure port and uptime display formatting helpers.
@@ -37,13 +38,14 @@ Core maintainers governing cross-boundary contracts between `src/server` and `sr
 - [nodeDisplayName.ts](nodeDisplayName.ts) — Canonical node display name source resolution, preference guards, and global priority order validation.
 - [normalize.ts](normalize.ts) — Pure text and device name normalization helpers.
 - [routerFallbackLabels.ts](routerFallbackLabels.ts) — Single source of truth for synthetic router fallback link labels shared between server and UI.
-- [securityAnomalies.ts](securityAnomalies.ts) — Shared security anomaly DTOs (`sysname_drift`, `managed_identity_mismatch`, `mac_spoof_simultaneous`, `mac_spoof_flapping`, `rogue_dhcp`, `sensor_arp_spoof`), severity/kind guards, and quota constants (`SECURITY_LOG_MAX_ROWS = 1000`).
+- [securityAnomalies.ts](securityAnomalies.ts) — Shared security anomaly DTOs (`sysname_drift`, `managed_identity_mismatch`, `mac_spoof_simultaneous`, `mac_spoof_flapping`, `rogue_dhcp`, `sensor_arp_spoof`, `host_description_changed`), severity/kind guards, and quota constants (`SECURITY_LOG_MAX_ROWS = 1000`).
 - [sensor.ts](sensor.ts) — Shared domain types, bounds constants, and strict runtime validator (`validateSensorBatch`) for the passive multi-network sensor sidecar.
 - [serialSanitizer.ts](serialSanitizer.ts) — OEM serial number and SMBIOS UUID sanitizer rejecting dummy vendor placeholders.
 - [signal.ts](signal.ts) — Pure wireless signal quality classification helpers.
 - [telegram.ts](telegram.ts) — Shared Telegram DTOs, validation bounds, `normalizeTelegramChatId()`, role-clamped cooldown helper, and `isTelegramMePayload()` guard (`can_edit_chat_id`, `protect_content`).
 - [telegramSendLog.ts](telegramSendLog.ts) — Shared DTOs, quota constants (`TELEGRAM_SEND_LOG_MAX_ROWS = 1_000`), and kind guard for the general Telegram send history log.
 - [users.ts](users.ts) — Shared managed-user DTOs (`ManagedUserSummary`, `UsersListPayload`, create/update/delete bodies), username regex, and runtime guards.
+- [vault.ts](vault.ts) — Shared protocol-based credential vault unions (`VAULT_PROTOCOLS`, `NODE_DEVICE_PROTOCOLS`, including `windows_exporter` and `node_exporter`), DTOs (including `NodeBindingsResponse` device profile fields), step-up TTL, audit/rate-limit bounds, `SENSOR_DHCP_ALLOWLIST_META_KEY`, and runtime type guards (`isVaultProtocol`, `isNodeDeviceProtocol`, `isVaultBindingLevel`).
 - [thresholds.ts](thresholds.ts) — Pure shared alert threshold contracts, defaults (including descending `wifi_rssi` and `printer_supply`), `evalFanStatus()`, per-`DeviceKind` resolution, and fail-loud validation.
 - [topologyMoveLog.ts](topologyMoveLog.ts) — Shared topology-move diagnostic log DTOs, outcome union (`alert` | `batch` | `grace` | `frozen`), and quota constants (`TOPOLOGY_MOVE_LOG_MAX_ROWS = 1_000`).
 - [types.ts](types.ts) — Canonical topology, device, printer (`PrinterTelemetry`, `isPrinterHrStatus`, `isReceptacleFull`, `resolvePrinterTotalPages`, `PRINTER_PRIMARY_INK_COLORS`), connectivity SSoT (`isRetainedOfflineSource`, `isConfirmedOnlineNode`), alert, history (`hours`, `bucket_seconds`), and API payload TypeScript interfaces (`TopologyPrefs` removed in favor of browser `localStorage`).

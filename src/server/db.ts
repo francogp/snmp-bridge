@@ -2,7 +2,7 @@
  * SQLite metrics, camera history, node overrides, OUI cache, and UI metadata store.
  * Uses native Node.js 26 `node:sqlite` (`Database` — no deprecated `*Sync` aliases).
  */
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Database } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
@@ -10,6 +10,13 @@ import type { SQLInputValue } from 'node:sqlite';
 import type { AuthRole } from '../shared/auth.ts';
 import { canonicalEndpointId } from '../shared/deviceIdentity.ts';
 import { type DeviceKind, isDeviceKind } from '../shared/deviceKinds.ts';
+import type {
+  CreateDeviceProfileInput,
+  DeviceProfile,
+  DeviceProfileSummary,
+  UpdateDeviceProfileInput
+} from '../shared/deviceProfiles.ts';
+import { DEFAULT_DEVICE_PROFILES_SEED } from '../shared/deviceProfiles.ts';
 import { numOrNull } from '../shared/format.ts';
 import {
   LOCATION_NAME_MAX_LEN,
@@ -21,6 +28,7 @@ import { isNodeNamePreference, type NodeNamePreference } from '../shared/nodeDis
 import { asText, hasControlChar } from '../shared/normalize.ts';
 import { DEFAULT_THRESHOLDS } from '../shared/thresholds.ts';
 import { type AlertMode, isAlertMode, type PrinterHrStatus } from '../shared/types.ts';
+import { type NodeDeviceProtocol, SENSOR_DHCP_ALLOWLIST_META_KEY } from '../shared/vault.ts';
 import {
   ACTIVITY_INTERVALS_DROP_TABLES_SQL,
   ACTIVITY_INTERVALS_SCHEMA_SQL,
@@ -30,6 +38,27 @@ import {
   queryActivityIntervals,
   recordActivityTransition
 } from './activityIntervalDb.ts';
+import {
+  insertCredentialAuditLog,
+  pruneCredentialAuditLogs,
+  queryCredentialAuditLogs,
+  VAULT_DROP_TABLES_SQL,
+  VAULT_SCHEMA_SQL,
+  type CredentialAuditFilter,
+  type InsertCredentialAuditInput
+} from './credentialVaultSchema.ts';
+import {
+  DEVICE_PROFILES_DROP_SQL,
+  DEVICE_PROFILES_SCHEMA_SQL,
+  createDeviceProfile as createDeviceProfileRow,
+  deleteDeviceProfile as deleteDeviceProfileRow,
+  getDeviceProfileById as getDeviceProfileRowById,
+  listDeviceProfiles as listDeviceProfileRows,
+  listDeviceProfilesWithCounts as listDeviceProfileRowsWithCounts,
+  seedDefaultDeviceProfilesIfEmpty,
+  setNodeDeviceProfile as setNodeDeviceProfileRow,
+  updateDeviceProfile as updateDeviceProfileRow
+} from './deviceProfilesDb.ts';
 import { ERROR_LOGS_DROP_TABLES_SQL, ERROR_LOGS_SCHEMA_SQL } from './errorLogDb.ts';
 import {
   type DbHistoryPayload,
@@ -87,7 +116,76 @@ const SCHEMA_V17 = 17;
 const SCHEMA_V18 = 18;
 const SCHEMA_V19 = 19;
 const SCHEMA_V20 = 20;
-export const SCHEMA_VERSION = 21;
+const SCHEMA_V21 = 21;
+const SCHEMA_V22 = 22;
+const SCHEMA_V23 = 23;
+const SCHEMA_V24 = 24;
+const SCHEMA_V25 = 25;
+const SCHEMA_V26 = 26;
+const SCHEMA_V27 = 27;
+const SCHEMA_V28 = 28;
+const SCHEMA_V29 = 29;
+export const SCHEMA_VERSION = 30;
+
+const LEGACY_DEVICE_PROFILE_MERGES: ReadonlyArray<readonly [string, string]> = [
+  ['614d72d8-8fd3-4b9b-87c3-6de5e3ec19ad', 'smart_ac'],
+  ['4fa67f3f-492c-4d49-b538-bcd5985d5f3e', 'smart_light'],
+  ['74d1dd13-a8c1-43bf-9141-8450b8028aed', 'mobile_phone'],
+  ['5b3280fb-bde9-4cb0-80d2-d37727d4cb4b', 'laptop_passive'],
+  ['79f91baa-db66-48ac-97d5-3c8de57462f9', 'smart_tv'],
+  ['e10e2d62-b859-4e56-944e-dc5dca8bf1b4', 'tablet_device'],
+  ['linux_node_exporter', 'server_linux_exporter']
+];
+
+const ICON_KIND_TO_PROFILE_ID: Readonly<Record<DeviceKind, string | null>> = {
+  router: 'mikrotik_router',
+  switch: 'managed_switch_v2c',
+  server: 'server_linux_exporter',
+  nas: 'nas_snmp_v2c',
+  vm: 'vm_passive',
+  pc: 'pc_workstation',
+  laptop: 'laptop_passive',
+  phone: 'mobile_phone',
+  voip: 'voip_phone',
+  tablet: 'tablet_device',
+  tv: 'smart_tv',
+  ac: 'smart_ac',
+  light: 'smart_light',
+  plug: 'smart_plug',
+  speaker: 'smart_speaker',
+  gamepad: 'game_console',
+  iot: 'generic_iot',
+  ups: 'ups_snmp_v2c',
+  printer: 'printer_snmp_v2c',
+  camera: 'ip_camera',
+  nvr: 'hikvision_nvr',
+  ap: 'tplink_easymesh_controller',
+  hub: null,
+  wan: null,
+  generic: null,
+  hypervisor: 'server_hypervisor_v2c',
+  pbx: 'pbx_snmp_v3',
+  radio: 'radio_snmp_v2c',
+  firewall: 'firewall_snmp_v3',
+  access: 'access_control',
+  bmc: 'bmc_snmp_v2c',
+  ereader: 'ereader_device',
+  container: 'container_passive',
+  pos: 'pos_terminal',
+  scanner: 'barcode_scanner',
+  solar: 'solar_inverter',
+  meter: 'telemetry_meter',
+  intercom: 'ip_intercom',
+  alarm: 'alarm_panel',
+  lock: 'smart_lock',
+  satellite: 'satellite_link',
+  media: 'media_player',
+  robot: 'smart_robot',
+  thermostat: 'smart_thermostat',
+  irrigation: 'smart_irrigation',
+  ev: 'ev_charger',
+  printer3d: 'printer_3d'
+};
 
 export type LocationMutationErrorCode = 'conflict' | 'not_found' | 'invalid';
 
@@ -198,6 +296,7 @@ DROP TABLE IF EXISTS printer_samples;
 DROP TABLE IF EXISTS nvr_camera_state;
 DROP TABLE IF EXISTS device_samples;
 DROP TABLE IF EXISTS node_overrides;
+${DEVICE_PROFILES_DROP_SQL}
 DROP TABLE IF EXISTS locations;
 DROP TABLE IF EXISTS node_identities;
 DROP TABLE IF EXISTS port_anchors;
@@ -212,6 +311,7 @@ ${TOPOLOGY_MOVE_LOGS_DROP_TABLES_SQL}
 ${SECURITY_ANOMALY_LOGS_DROP_TABLES_SQL}
 ${ACTIVITY_INTERVALS_DROP_TABLES_SQL}
 ${TELEGRAM_SEND_LOGS_DROP_TABLES_SQL}
+${VAULT_DROP_TABLES_SQL}
 `;
 
 const LEGACY_ENDPOINT_PREFIXES = ['host:', 'arp:', 'wifi:'] as const;
@@ -289,6 +389,8 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
   hypervisor_name: string | null;
   notes: string | null;
   location_id: number | null;
+  device_profile_id: string | null;
+  approved_host_description: string | null;
   saved: 0 | 1;
   alert_mode: AlertMode;
   detect_intruders: 0 | 1;
@@ -304,8 +406,12 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
   let bestMode: AlertMode = 'normal';
   let maxUpdated = 0;
   let locationId: number | null = null;
+  let deviceProfileId: string | null = null;
+  let approvedHostDescription: string | null = null;
   for (const r of sorted) {
     locationId ??= intOrNull(r.location_id);
+    deviceProfileId ??= strOrNull(r.device_profile_id);
+    approvedHostDescription ??= strOrNull(r.approved_host_description);
     if (Number(r.saved ?? 0) === 1) saved = 1;
     if (Number(r.detect_intruders ?? 0) === 1) detectIntruders = 1;
     if (Number(r.wol_enabled ?? 0) === 1) wolEnabled = 1;
@@ -326,6 +432,8 @@ function mergeOverrideRows(rows: ReadonlyArray<Record<string, unknown>>): {
     hypervisor_name: pickFirstNonEmpty(sorted, 'hypervisor_name'),
     notes: pickFirstNonEmpty(sorted, 'notes'),
     location_id: locationId,
+    device_profile_id: deviceProfileId,
+    approved_host_description: approvedHostDescription,
     saved,
     alert_mode: bestMode,
     detect_intruders: detectIntruders,
@@ -395,6 +503,8 @@ export interface DbNodeOverride {
   readonly hypervisor_name: string | null;
   readonly notes: string | null;
   readonly location_id: number | null;
+  readonly device_profile_id?: string | null;
+  readonly approved_host_description?: string | null;
   readonly saved: boolean;
   readonly alert_mode: AlertMode;
   readonly detect_intruders: boolean;
@@ -473,6 +583,7 @@ CREATE TABLE IF NOT EXISTS device_samples (
 );
 CREATE INDEX IF NOT EXISTS idx_dev_ts ON device_samples(ts);
 ${LOCATIONS_SCHEMA_SQL}
+${DEVICE_PROFILES_SCHEMA_SQL}
 CREATE TABLE IF NOT EXISTS node_overrides (
   node_id TEXT PRIMARY KEY,
   display_name TEXT,
@@ -482,6 +593,8 @@ CREATE TABLE IF NOT EXISTS node_overrides (
   hypervisor_name TEXT,
   notes TEXT,
   location_id INTEGER,
+  device_profile_id TEXT REFERENCES device_profiles(id) ON DELETE SET NULL,
+  approved_host_description TEXT,
   saved INTEGER NOT NULL DEFAULT 0 CHECK (saved IN (0, 1)),
   alert_mode TEXT NOT NULL DEFAULT 'normal' CHECK (alert_mode IN ('normal', 'critical', 'ignored')),
   detect_intruders INTEGER NOT NULL DEFAULT 0 CHECK (detect_intruders IN (0, 1)),
@@ -597,6 +710,7 @@ ${TOPOLOGY_MOVE_LOGS_SCHEMA_SQL}
 ${SECURITY_ANOMALY_LOGS_SCHEMA_SQL}
 ${ACTIVITY_INTERVALS_SCHEMA_SQL}
 ${TELEGRAM_SEND_LOGS_SCHEMA_SQL}
+${VAULT_SCHEMA_SQL}
 `;
 
 function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
@@ -612,6 +726,8 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
     hypervisor_name: strOrNull(r.hypervisor_name),
     notes: strOrNull(r.notes),
     location_id: intOrNull(r.location_id),
+    device_profile_id: strOrNull(r.device_profile_id),
+    approved_host_description: strOrNull(r.approved_host_description),
     saved: Boolean(r.saved),
     alert_mode: parseAlertMode(r.alert_mode),
     detect_intruders: Boolean(r.detect_intruders),
@@ -621,7 +737,7 @@ function mapNodeOverrideRow(r: Record<string, unknown>): DbNodeOverride {
   };
 }
 
-const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, name_source, node_kind, icon_kind, hypervisor_name, notes, location_id, saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at
+const NODE_OVERRIDE_SELECT = `SELECT node_id, display_name, name_source, node_kind, icon_kind, hypervisor_name, notes, location_id, device_profile_id, approved_host_description, saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at
   FROM node_overrides`;
 
 function strOrNull(v: unknown): string | null {
@@ -650,6 +766,7 @@ export class MetricsDB {
     const tmpDir = process.env.SQLITE_TMPDIR?.trim();
     if (tmpDir) {
       mkdirSync(tmpDir, { recursive: true });
+      chmodSync(tmpDir, 0o700);
     }
     const db = new Database(this.dbPath, { timeout: BUSY_TIMEOUT_MS });
     db.exec('PRAGMA journal_mode=WAL;');
@@ -683,6 +800,7 @@ export class MetricsDB {
     }
     const applySchema = (): void => {
       db.exec(SCHEMA_SQL);
+      seedDefaultDeviceProfilesIfEmpty(db);
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`
@@ -708,7 +826,16 @@ export class MetricsDB {
         storedVersion === SCHEMA_V17 ||
         storedVersion === SCHEMA_V18 ||
         storedVersion === SCHEMA_V19 ||
-        storedVersion === SCHEMA_V20)
+        storedVersion === SCHEMA_V20 ||
+        storedVersion === SCHEMA_V21 ||
+        storedVersion === SCHEMA_V22 ||
+        storedVersion === SCHEMA_V23 ||
+        storedVersion === SCHEMA_V24 ||
+        storedVersion === SCHEMA_V25 ||
+        storedVersion === SCHEMA_V26 ||
+        storedVersion === SCHEMA_V27 ||
+        storedVersion === SCHEMA_V28 ||
+        storedVersion === SCHEMA_V29)
     ) {
       this.runAdditiveMigration(db, tables, storedVersion, applySchema);
       return;
@@ -753,7 +880,16 @@ export class MetricsDB {
       | 17
       | 18
       | 19
-      | 20,
+      | 20
+      | 21
+      | 22
+      | 23
+      | 24
+      | 25
+      | 26
+      | 27
+      | 28
+      | 29,
     applySchema: () => void
   ): void {
     const hasOfflineNodes = tables.some((t) => t.name === 'offline_nodes');
@@ -767,57 +903,41 @@ export class MetricsDB {
           db.exec('ALTER TABLE offline_nodes ADD COLUMN last_band TEXT;');
         }
       }
+      if (storedVersion < SCHEMA_V23) {
+        this.migrateV22ToV23(db);
+      }
       applySchema();
       if (storedVersion === 2 || storedVersion === 3) {
         this.migrateV3ToV4(db, tables);
       }
-      if (storedVersion < 5) {
-        this.migrateV4ToV5(db, tables);
-      }
-      if (storedVersion < SCHEMA_V7) {
-        this.migrateV6ToV7(db);
-      }
-      if (storedVersion < SCHEMA_V8) {
-        this.migrateV7ToV8(db);
-      }
-      if (storedVersion < SCHEMA_V9) {
-        this.migrateV8ToV9(db);
-      }
-      if (storedVersion < SCHEMA_V10) {
-        this.migrateV9ToV10(db);
-      }
-      if (storedVersion < SCHEMA_V11) {
-        this.migrateV10ToV11(db);
-      }
-      if (storedVersion < SCHEMA_V12) {
-        this.migrateV11ToV12(db);
-      }
-      if (storedVersion < SCHEMA_V13) {
-        this.migrateV12ToV13(db);
-      }
-      if (storedVersion < SCHEMA_V14) {
-        this.migrateV13ToV14(db);
-      }
-      if (storedVersion < SCHEMA_V15) {
-        this.migrateV14ToV15(db);
-      }
-      if (storedVersion < SCHEMA_V16) {
-        this.migrateV15ToV16(db);
-      }
-      if (storedVersion < SCHEMA_V17) {
-        this.migrateV16ToV17(db);
-      }
-      if (storedVersion < SCHEMA_V18) {
-        this.migrateV17ToV18(db);
-      }
-      if (storedVersion < SCHEMA_V19) {
-        this.migrateV18ToV19(db);
-      }
-      if (storedVersion < SCHEMA_V20) {
-        this.migrateV19ToV20(db);
-      }
-      if (storedVersion < SCHEMA_VERSION) {
-        this.migrateV20ToV21(db);
+      const steps: ReadonlyArray<readonly [number, () => void]> = [
+        [5, () => this.migrateV4ToV5(db, tables)],
+        [SCHEMA_V7, () => this.migrateV6ToV7(db)],
+        [SCHEMA_V8, () => this.migrateV7ToV8(db)],
+        [SCHEMA_V9, () => this.migrateV8ToV9(db)],
+        [SCHEMA_V10, () => this.migrateV9ToV10(db)],
+        [SCHEMA_V11, () => this.migrateV10ToV11(db)],
+        [SCHEMA_V12, () => this.migrateV11ToV12(db)],
+        [SCHEMA_V13, () => this.migrateV12ToV13(db)],
+        [SCHEMA_V14, () => this.migrateV13ToV14(db)],
+        [SCHEMA_V15, () => this.migrateV14ToV15(db)],
+        [SCHEMA_V16, () => this.migrateV15ToV16(db)],
+        [SCHEMA_V17, () => this.migrateV16ToV17(db)],
+        [SCHEMA_V18, () => this.migrateV17ToV18(db)],
+        [SCHEMA_V19, () => this.migrateV18ToV19(db)],
+        [SCHEMA_V20, () => this.migrateV19ToV20(db)],
+        [SCHEMA_V21, () => this.migrateV20ToV21(db)],
+        [SCHEMA_V22, () => this.migrateV21ToV22(db)],
+        [SCHEMA_V24, () => this.migrateV23ToV24(db)],
+        [SCHEMA_V25, () => this.migrateV24ToV25(db)],
+        [SCHEMA_V26, () => this.migrateV25ToV26(db)],
+        [SCHEMA_V27, () => this.migrateV26ToV27(db)],
+        [SCHEMA_V28, () => this.migrateV27ToV28(db)],
+        [SCHEMA_V29, () => this.migrateV28ToV29(db)],
+        [SCHEMA_VERSION, () => this.migrateV29ToV30(db)]
+      ];
+      for (const [targetVersion, runStep] of steps) {
+        if (storedVersion < targetVersion) runStep();
       }
       db.prepare(
         `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
@@ -830,6 +950,420 @@ export class MetricsDB {
       this.conn = null;
       throw err;
     }
+  }
+
+  private migrateV21ToV22(db: Database): void {
+    db.exec(VAULT_SCHEMA_SQL);
+  }
+
+  private migrateV22ToV23(db: Database): void {
+    const cols = db.prepare('PRAGMA table_info(credential_vault)').all() as Array<{
+      name?: string;
+    }>;
+    const hasLegacyScope = cols.some((c) => c.name === 'scope');
+    if (hasLegacyScope) {
+      // Extract non-secret sensor_dhcp_allowlist into meta before renaming legacy table.
+      const dhcpRow = db
+        .prepare(`SELECT meta_json FROM credential_vault WHERE scope = 'sensor_dhcp_allowlist'`)
+        .get() as { meta_json?: string } | undefined;
+      if (dhcpRow?.meta_json) {
+        try {
+          const parsed: unknown = JSON.parse(dhcpRow.meta_json);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            'allowed_dhcp_servers' in parsed &&
+            Array.isArray(parsed.allowed_dhcp_servers)
+          ) {
+            const list = parsed.allowed_dhcp_servers.filter(
+              (v): v is string => typeof v === 'string' && v.trim().length > 0
+            );
+            db.prepare(
+              `INSERT INTO meta (key, value) VALUES (?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+            ).run(SENSOR_DHCP_ALLOWLIST_META_KEY, JSON.stringify(list));
+          }
+        } catch (err) {
+          throw new Error(
+            'Corrupt meta_json in legacy credential_vault sensor_dhcp_allowlist row during v22->v23 migration',
+            { cause: err }
+          );
+        }
+      }
+      db.exec('ALTER TABLE credential_vault RENAME TO credential_vault_v22_legacy;');
+    }
+    db.exec(VAULT_SCHEMA_SQL);
+  }
+
+  private migrateV23ToV24(db: Database): void {
+    db.exec(DEVICE_PROFILES_SCHEMA_SQL);
+    const cols = db.prepare('PRAGMA table_info(node_overrides)').all() as Array<{
+      name?: string;
+    }>;
+    if (!cols.some((c) => c.name === 'device_profile_id')) {
+      db.exec(
+        'ALTER TABLE node_overrides ADD COLUMN device_profile_id TEXT REFERENCES device_profiles(id) ON DELETE SET NULL;'
+      );
+    }
+    seedDefaultDeviceProfilesIfEmpty(db);
+  }
+
+  public listDeviceProfiles(): DeviceProfile[] {
+    return listDeviceProfileRows(this.requireConn());
+  }
+
+  public listDeviceProfilesWithCounts(): DeviceProfileSummary[] {
+    return listDeviceProfileRowsWithCounts(this.requireConn());
+  }
+
+  public getDeviceProfileById(id: string): DeviceProfile | null {
+    return getDeviceProfileRowById(this.requireConn(), id);
+  }
+
+  public createDeviceProfile(
+    input: CreateDeviceProfileInput,
+    actor: string,
+    nowSec?: number
+  ): DeviceProfileSummary {
+    return createDeviceProfileRow(this.requireConn(), input, actor, nowSec);
+  }
+
+  public updateDeviceProfile(
+    id: string,
+    input: UpdateDeviceProfileInput,
+    actor: string,
+    nowSec?: number
+  ): {
+    profile: DeviceProfileSummary;
+    addedProtocols: NodeDeviceProtocol[];
+    removedProtocols: NodeDeviceProtocol[];
+  } | null {
+    return updateDeviceProfileRow(this.requireConn(), id, input, actor, nowSec);
+  }
+
+  public deleteDeviceProfile(id: string): { deleted: boolean; unassignedNodes: number } {
+    return deleteDeviceProfileRow(this.requireConn(), id);
+  }
+
+  private migrateV24ToV25(db: Database): void {
+    const existingTables = new Set(
+      (
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+          name?: string;
+        }>
+      )
+        .map((r) => r.name ?? '')
+        .filter(Boolean)
+    );
+
+    // 1. Rebuild tables with expanded CHECK constraints preserving rows & indexes.
+    if (existingTables.has('credential_vault')) {
+      db.exec('ALTER TABLE credential_vault RENAME TO credential_vault_v24;');
+    }
+    if (existingTables.has('node_protocol_bindings')) {
+      db.exec('ALTER TABLE node_protocol_bindings RENAME TO node_protocol_bindings_v24;');
+    }
+    if (existingTables.has('security_anomaly_logs')) {
+      db.exec('ALTER TABLE security_anomaly_logs RENAME TO security_anomaly_logs_v24;');
+    }
+    db.exec(VAULT_SCHEMA_SQL);
+    db.exec(SECURITY_ANOMALY_LOGS_SCHEMA_SQL);
+
+    if (existingTables.has('credential_vault_v24') || existingTables.has('credential_vault')) {
+      db.exec(`
+        INSERT INTO credential_vault (
+          id, protocol, binding_level, node_id, last_ip, enabled, meta_json,
+          wrapped_dek, dek_iv, dek_tag, secret_ct, secret_iv, secret_tag,
+          key_version, updated_at, updated_by
+        )
+        SELECT
+          id, protocol, binding_level, node_id, last_ip, enabled, meta_json,
+          wrapped_dek, dek_iv, dek_tag, secret_ct, secret_iv, secret_tag,
+          key_version, updated_at, updated_by
+        FROM credential_vault_v24;
+        DROP TABLE credential_vault_v24;
+      `);
+    }
+    if (
+      existingTables.has('node_protocol_bindings_v24') ||
+      existingTables.has('node_protocol_bindings')
+    ) {
+      db.exec(`
+        INSERT INTO node_protocol_bindings (node_id, protocol, enabled, last_ip, updated_at, updated_by)
+        SELECT node_id, protocol, enabled, last_ip, updated_at, updated_by
+        FROM node_protocol_bindings_v24;
+        DROP TABLE node_protocol_bindings_v24;
+      `);
+    }
+    if (
+      existingTables.has('security_anomaly_logs_v24') ||
+      existingTables.has('security_anomaly_logs')
+    ) {
+      db.exec(`
+        INSERT INTO security_anomaly_logs (id, ts, kind, severity, node_id, node_name, ip, mac, detail)
+        SELECT id, ts, kind, severity, node_id, node_name, ip, mac, detail
+        FROM security_anomaly_logs_v24;
+        DROP TABLE security_anomaly_logs_v24;
+      `);
+    }
+
+    // 2. Add approved_host_description column to node_overrides.
+    const cols = db.prepare('PRAGMA table_info(node_overrides)').all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === 'approved_host_description')) {
+      db.exec('ALTER TABLE node_overrides ADD COLUMN approved_host_description TEXT;');
+    }
+
+    // 3. Direct idempotent INSERT OR IGNORE for v25 device profiles (supports both legacy and v26 column sets).
+    const ts = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000);
+    const dpCols = db.prepare('PRAGMA table_info(device_profiles)').all() as Array<{
+      name?: string;
+    }>;
+    const hasLegacyAlertCols = dpCols.some((c) => c.name === 'default_saved');
+    if (hasLegacyAlertCols) {
+      const seedStmt = db.prepare(
+        `INSERT OR IGNORE INTO device_profiles
+         (id, name, icon_kind, protocols_json, default_saved, default_alert_mode, updated_at, updated_by)
+         VALUES (?, ?, ?, ?, 0, 'normal', ?, 'seed')`
+      );
+      for (const seed of DEFAULT_DEVICE_PROFILES_SEED) {
+        seedStmt.run(seed.id, seed.name, seed.icon_kind, JSON.stringify(seed.protocols), ts);
+      }
+    } else {
+      const seedStmt = db.prepare(
+        `INSERT OR IGNORE INTO device_profiles
+         (id, name, icon_kind, protocols_json, updated_at, updated_by)
+         VALUES (?, ?, ?, ?, ?, 'seed')`
+      );
+      for (const seed of DEFAULT_DEVICE_PROFILES_SEED) {
+        seedStmt.run(seed.id, seed.name, seed.icon_kind, JSON.stringify(seed.protocols), ts);
+      }
+    }
+
+    // 4. FK-safe Opción A1 migration: map legacy icon_kind -> device_profile_id.
+    const updateStmt = db.prepare(
+      `UPDATE node_overrides
+       SET device_profile_id = ?
+       WHERE icon_kind = ?
+         AND device_profile_id IS NULL
+         AND EXISTS (SELECT 1 FROM device_profiles WHERE id = ?)`
+    );
+    for (const [kind, profileId] of Object.entries(ICON_KIND_TO_PROFILE_ID)) {
+      if (!profileId) continue;
+      updateStmt.run(profileId, kind, profileId);
+    }
+  }
+
+  private migrateV25ToV26(db: Database): void {
+    const dpCols = db.prepare('PRAGMA table_info(device_profiles)').all() as Array<{
+      name?: string;
+    }>;
+    const hasLegacyAlertCols =
+      dpCols.some((c) => c.name === 'default_saved') ||
+      dpCols.some((c) => c.name === 'default_alert_mode');
+
+    // Snapshot node profile assignments before rebuilding device_profiles because
+    // Node.js node:sqlite enables PRAGMA foreign_keys = ON by default, so
+    // DROP TABLE device_profiles fires ON DELETE SET NULL on node_overrides.
+    const savedAssignments = db
+      .prepare(
+        'SELECT node_id, device_profile_id FROM node_overrides WHERE device_profile_id IS NOT NULL'
+      )
+      .all() as Array<{ node_id?: string; device_profile_id?: string }>;
+
+    if (hasLegacyAlertCols) {
+      db.exec(`
+        CREATE TABLE device_profiles_v26 (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          icon_kind TEXT,
+          protocols_json TEXT NOT NULL DEFAULT '[]',
+          updated_at INTEGER NOT NULL,
+          updated_by TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO device_profiles_v26
+          (id, name, icon_kind, protocols_json, updated_at, updated_by)
+        SELECT id, name, icon_kind, protocols_json, updated_at, updated_by
+        FROM device_profiles;
+        DROP TABLE device_profiles;
+        ALTER TABLE device_profiles_v26 RENAME TO device_profiles;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_device_profiles_name_lower ON device_profiles(LOWER(name));
+      `);
+    }
+
+    // Refresh canonical seed rows first so FK targets exist before restoring assignments.
+    this.upsertDefaultDeviceProfileSeeds(db);
+
+    // Restore assignments, merging legacy duplicate UUIDs and renamed IDs into canonical IDs.
+    const mergeMap = new Map<string, string>(LEGACY_DEVICE_PROFILE_MERGES);
+    const restoreStmt = db.prepare(
+      `UPDATE node_overrides
+       SET device_profile_id = ?
+       WHERE node_id = ?
+         AND EXISTS (SELECT 1 FROM device_profiles WHERE id = ?)`
+    );
+    for (const row of savedAssignments) {
+      if (typeof row.node_id !== 'string' || typeof row.device_profile_id !== 'string') continue;
+      const targetId = mergeMap.get(row.device_profile_id) ?? row.device_profile_id;
+      restoreStmt.run(targetId, row.node_id, targetId);
+    }
+
+    // Delete legacy duplicate/renamed rows now that no node references them.
+    const deleteLegacyStmt = db.prepare('DELETE FROM device_profiles WHERE id = ?');
+    for (const [legacyId] of LEGACY_DEVICE_PROFILE_MERGES) {
+      deleteLegacyStmt.run(legacyId);
+    }
+
+    // Remove phantom Hyper-V/WSL bindings (auto-discovered or superseded by a real node on the same IP + protocol).
+    db.exec(`
+      DELETE FROM node_protocol_bindings
+      WHERE UPPER(node_id) LIKE 'DEV:00:15:5D:%'
+        AND (
+          updated_by = 'auto-discovery'
+          OR (
+            last_ip IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM node_protocol_bindings other
+              WHERE other.last_ip = node_protocol_bindings.last_ip
+                AND other.protocol = node_protocol_bindings.protocol
+                AND UPPER(other.node_id) NOT LIKE 'DEV:00:15:5D:%'
+            )
+          )
+        );
+    `);
+  }
+
+  private upsertDefaultDeviceProfileSeeds(db: Database): void {
+    const ts = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000);
+    const upsertSeedStmt = db.prepare(
+      `INSERT INTO device_profiles (id, name, icon_kind, protocols_json, updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?, 'seed')
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         icon_kind = excluded.icon_kind,
+         protocols_json = excluded.protocols_json`
+    );
+    for (const seed of DEFAULT_DEVICE_PROFILES_SEED) {
+      upsertSeedStmt.run(seed.id, seed.name, seed.icon_kind, JSON.stringify(seed.protocols), ts);
+    }
+  }
+
+  private migrateV26ToV27(db: Database): void {
+    this.upsertDefaultDeviceProfileSeeds(db);
+    db.prepare(
+      "UPDATE node_overrides SET device_profile_id = 'server_linux_exporter' WHERE device_profile_id = 'server_linux_full'"
+    ).run();
+    db.prepare("DELETE FROM device_profiles WHERE id = 'server_linux_full'").run();
+  }
+
+  private migrateV27ToV28(db: Database): void {
+    this.upsertDefaultDeviceProfileSeeds(db);
+    const repoint = db.prepare(
+      'UPDATE node_overrides SET device_profile_id = ? WHERE device_profile_id = ?'
+    );
+    repoint.run('nas_snmp_v3_linux', 'nas_snmp_v3');
+    repoint.run('server_linux_exporter', 'server_hypervisor_v3');
+    repoint.run('server_linux_exporter', 'server_linux_full');
+    db.prepare(
+      "DELETE FROM device_profiles WHERE id IN ('nas_snmp_v3', 'server_hypervisor_v3')"
+    ).run();
+  }
+
+  private migrateV28ToV29(db: Database): void {
+    this.upsertDefaultDeviceProfileSeeds(db);
+  }
+
+  private migrateV29ToV30(db: Database): void {
+    this.upsertDefaultDeviceProfileSeeds(db);
+  }
+
+  public setNodeApprovedHostDescription(
+    nodeId: string,
+    description: string | null,
+    updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): DbNodeOverride | null {
+    const validId = assertValidNodeId(nodeId);
+    const db = this.requireConn();
+    const cleaned = description === null ? null : description.trim() || null;
+    if (cleaned === null) {
+      const existing = db.prepare('SELECT 1 FROM node_overrides WHERE node_id = ?').get(validId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) return null;
+      db.prepare(
+        'UPDATE node_overrides SET approved_host_description = NULL, updated_at = ? WHERE node_id = ?'
+      ).run(updatedAt, validId);
+      return this.getNodeOverride(validId);
+    }
+    db.prepare(
+      `INSERT INTO node_overrides (node_id, approved_host_description, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         approved_host_description = excluded.approved_host_description,
+         updated_at = excluded.updated_at`
+    ).run(validId, cleaned, updatedAt);
+    return this.getNodeOverride(validId);
+  }
+
+  public seedNodeApprovedHostDescriptionIfUnset(
+    nodeId: string,
+    description: string,
+    updatedAt: number = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000)
+  ): boolean {
+    const validId = assertValidNodeId(nodeId);
+    const cleaned = description.trim();
+    if (!cleaned) return false;
+    const db = this.requireConn();
+    const res = db
+      .prepare(
+        `UPDATE node_overrides
+         SET approved_host_description = ?, updated_at = ?
+         WHERE node_id = ? AND saved = 1 AND approved_host_description IS NULL`
+      )
+      .run(cleaned, updatedAt, validId);
+    return Number(res.changes) > 0;
+  }
+
+  public setNodeDeviceProfile(
+    nodeId: string,
+    profileId: string | null,
+    lastIp: string | null,
+    nowSec?: number
+  ): DeviceProfile | null {
+    return setNodeDeviceProfileRow(this.requireConn(), nodeId, profileId, lastIp, nowSec);
+  }
+
+  public recordDiscoveredProtocolBinding(
+    nodeId: string,
+    protocol: NodeDeviceProtocol,
+    lastIp: string | null,
+    nowSec?: number
+  ): boolean {
+    const db = this.requireConn();
+    const ts = nowSec ?? Math.floor(Temporal.Now.instant().epochMilliseconds / 1000);
+    const res = db
+      .prepare(
+        `INSERT OR IGNORE INTO node_protocol_bindings (node_id, protocol, enabled, last_ip, updated_at, updated_by)
+         VALUES (?, ?, 1, ?, ?, 'auto-discovery')`
+      )
+      .run(nodeId, protocol, lastIp, ts);
+    return Number(res.changes) > 0;
+  }
+
+  public getSensorDhcpAllowlist(): string[] {
+    const raw = this.getMeta(SENSOR_DHCP_ALLOWLIST_META_KEY);
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public setSensorDhcpAllowlist(servers: readonly string[]): void {
+    this.setMeta(SENSOR_DHCP_ALLOWLIST_META_KEY, JSON.stringify([...servers]));
   }
 
   private migrateV20ToV21(db: Database): void {
@@ -1470,7 +2004,7 @@ export class MetricsDB {
     return row ? mapNodeOverrideRow(row) : undefined;
   }
 
-  private getNodeOverride(nodeId: string): DbNodeOverride {
+  public getNodeOverride(nodeId: string): DbNodeOverride {
     const found = this.findNodeOverride(nodeId);
     if (!found) throw new Error(`Failed to read node_override for ${nodeId}`);
     return found;
@@ -2243,9 +2777,9 @@ export class MetricsDB {
         const merged = mergeOverrideRows(rowsToMerge);
         db.prepare(
           `INSERT OR REPLACE INTO node_overrides
-           (node_id, display_name, name_source, node_kind, icon_kind, hypervisor_name, notes, location_id,
-            saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (node_id, display_name, name_source, node_kind, icon_kind, hypervisor_name, notes, location_id, device_profile_id,
+            approved_host_description, saved, alert_mode, detect_intruders, wol_enabled, ignore_label_drift, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           validTargetId,
           merged.display_name,
@@ -2255,6 +2789,8 @@ export class MetricsDB {
           merged.hypervisor_name,
           merged.notes,
           merged.location_id,
+          merged.device_profile_id,
+          merged.approved_host_description,
           merged.saved,
           merged.alert_mode,
           merged.detect_intruders,
@@ -2520,6 +3056,20 @@ export class MetricsDB {
     return clearTelegramSendLogs(this.requireConn());
   }
 
+  public insertCredentialAuditLog(entry: InsertCredentialAuditInput): void {
+    insertCredentialAuditLog(this.requireConn(), entry);
+  }
+
+  public queryCredentialAuditLogs(
+    filter: CredentialAuditFilter
+  ): ReturnType<typeof queryCredentialAuditLogs> {
+    return queryCredentialAuditLogs(this.requireConn(), filter);
+  }
+
+  public pruneCredentialAuditLogs(maxRows: number): number {
+    return pruneCredentialAuditLogs(this.requireConn(), maxRows);
+  }
+
   /**
    * Creates a consistent standalone SQLite backup snapshot via `VACUUM INTO`.
    * Safe to run while WAL mode is active without blocking concurrent readers.
@@ -2528,9 +3078,12 @@ export class MetricsDB {
     if (destPath.includes('\0')) {
       throw new Error('Invalid backup destination path');
     }
-    mkdirSync(dirname(destPath), { recursive: true });
+    const dir = dirname(destPath);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
     const escaped = destPath.replaceAll("'", "''");
     this.requireConn().exec(`VACUUM INTO '${escaped}'`);
+    chmodSync(destPath, 0o600);
   }
 
   /** Returns the primary SQLite connection handle for inline read helpers and tests. */

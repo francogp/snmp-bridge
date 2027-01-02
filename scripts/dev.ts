@@ -93,16 +93,9 @@ function runBuildUi(rootDir: string): void {
 function resolveFirstSensorCredentials(
   envContent: string
 ): { readonly sensorId: string; readonly sensorToken: string } | null {
-  const raw = parseEnvValue(envContent, 'SENSOR_TOKENS');
-  if (!raw) return null;
-  for (const part of raw.split(',')) {
-    const trimmed = part.trim();
-    const sep = trimmed.indexOf(':');
-    if (sep <= 0) continue;
-    const sensorId = trimmed.slice(0, sep).trim();
-    const sensorToken = trimmed.slice(sep + 1).trim();
-    if (sensorId && sensorToken) return { sensorId, sensorToken };
-  }
+  const sensorId = parseEnvValue(envContent, 'SENSOR_ID')?.trim() ?? '';
+  const sensorToken = parseEnvValue(envContent, 'SENSOR_TOKEN')?.trim() ?? '';
+  if (sensorId && sensorToken) return { sensorId, sensorToken };
   return null;
 }
 

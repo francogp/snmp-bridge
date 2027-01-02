@@ -99,17 +99,21 @@ const SOURCE_EXACT_LABELS: ReadonlyMap<string, string> = new Map([
   ['fdb+arp+snmpv2c', 'Tabla de puertos + ARP + SNMPv2c'],
   ['fdb+arp+snmpv1', 'Tabla de puertos + ARP + SNMPv1'],
   ['fdb+arp+win_exporter', 'Tabla de puertos + ARP + Windows Exporter'],
+  ['fdb+arp+node_exporter', 'Tabla de puertos + ARP + Linux Exporter'],
   ['arp+snmpv3', 'Caché ARP + SNMPv3'],
   ['arp+snmpv2c', 'Caché ARP + SNMPv2c'],
   ['arp+snmpv1', 'Caché ARP + SNMPv1'],
   ['arp+win_exporter', 'Caché ARP + Windows Exporter'],
+  ['arp+node_exporter', 'Caché ARP + Linux Exporter'],
   ['anchored_wol', 'Puerto anclado (Wake-on-LAN)'],
   ['anchored+arp', 'Puerto anclado + ARP'],
   ['anchored+snmpv3', 'Puerto anclado + SNMPv3'],
   ['anchored+snmpv2c', 'Puerto anclado + SNMPv2c'],
   ['anchored+snmpv1', 'Puerto anclado + SNMPv1'],
   ['anchored+win_exporter', 'Puerto anclado + Windows Exporter'],
+  ['anchored+node_exporter', 'Puerto anclado + Linux Exporter'],
   ['wifi+win_exporter', 'Wi-Fi + Windows Exporter'],
+  ['wifi+node_exporter', 'Wi-Fi + Linux Exporter'],
   ['wifi+snmpv3', 'Wi-Fi + SNMPv3'],
   ['wifi+snmpv2c', 'Wi-Fi + SNMPv2c'],
   ['wifi+snmpv1', 'Wi-Fi + SNMPv1']
@@ -122,6 +126,7 @@ const SOURCE_TOKEN_LABELS: ReadonlyMap<string, string> = new Map([
   ['snmpv2c', 'SNMPv2c'],
   ['snmpv3', 'SNMPv3'],
   ['win_exporter', 'Windows Exporter'],
+  ['node_exporter', 'Linux Exporter'],
   ['anchored', 'Puerto anclado'],
   ['wifi', 'Wi-Fi'],
   ['wol', 'Wake-on-LAN']
@@ -129,6 +134,7 @@ const SOURCE_TOKEN_LABELS: ReadonlyMap<string, string> = new Map([
 
 const SYNTHETIC_LINK_LABELS: ReadonlyMap<string, string> = new Map([
   ['win_exporter', 'Windows Exporter'],
+  ['node_exporter', 'Linux Exporter'],
   ['wired', 'Cableado'],
   ['unknown', 'Desconocido']
 ]);

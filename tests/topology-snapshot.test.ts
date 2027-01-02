@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import type { DhcpLeaseEntry } from '../src/server/dhcpClient.ts';
 import { BridgeState } from '../src/server/poller.ts';
@@ -13,7 +12,7 @@ import type { SimpleQueueRestEntry } from '../src/server/routerQueues.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
 import { parseRuntimeSnapshot, serializeRuntimeSnapshot } from '../src/server/topologySnapshot.ts';
 import type { TopologyPayload } from '../src/shared/types.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const openDbs: MetricsDB[] = [];
 afterEach(() => {
@@ -278,7 +277,7 @@ describe('topologySnapshot serialization and validation', () => {
 
   it('skips clean flushSnapshot calls and restores ipToDevId and initialDiscoveryDone on load', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sb-snap-poller-'));
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       SITE_NAME: 'CEVT',
       BRIDGE_API_KEY: 'test-key-for-snapshot-unit-tests-123456',

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import {
   OID_ARP_PHYS_ADDR,
   OID_ARP_TYPE,
@@ -47,7 +46,7 @@ import {
   OID_SYS_NAME,
   OID_SYS_UPTIME
 } from '../src/server/snmpOids.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 type ExecCallback = (err: Error | null, stdout: string, stderr: string) => void;
 
@@ -141,7 +140,7 @@ afterEach(() => {
 
 describe('server/snmpClient', () => {
   it('sets up temp dirs, probes devices, collects router/switch metrics, topo, LLDP, and QNAP info', async () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'true',
@@ -196,7 +195,7 @@ describe('server/snmpClient', () => {
   });
 
   it('marks default_route_known=false and uses configured timeout/retries when route walk fails', async () => {
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       ROUTER_ENABLED: 'true',

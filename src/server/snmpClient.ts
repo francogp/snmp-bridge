@@ -11,7 +11,13 @@ import { join } from 'node:path';
 import { isEligiblePhysicalMac, sanitizeSerialNumber } from '../shared/deviceIdentity.ts';
 import { normalizeMac } from '../shared/mac.ts';
 import type {
+  HardwareBoardInfo,
+  HardwareCpuInfo,
+  HardwareDiskInfo,
+  HardwareGpuInfo,
+  HardwareRamModule,
   HddDisk,
+  HostHardwareInventory,
   LinkDuplexMode,
   OpticalDdmMetrics,
   PrinterTelemetry,
@@ -19,7 +25,13 @@ import type {
 } from '../shared/types.ts';
 import { snmpCredentialFor, snmpPortFor, type Settings } from './config.ts';
 import { normalizeEngineId } from './deviceEngineId.ts';
-import type { PrinterSnmpCredential } from './printerConfig.ts';
+import {
+  assertSafeSnmpConfValue,
+  normalizePrinterIp,
+  VALID_AUTH_PROTOS,
+  VALID_PRIV_PROTOS,
+  type PrinterSnmpCredential
+} from './printerConfig.ts';
 import {
   buildBrotherMetrics,
   decodeHrPrinterErrorState,
@@ -35,6 +47,7 @@ import {
   stripColPrefix,
   sumPrinterNetOctets
 } from './printerSnmpParsers.ts';
+import { buildHardwareInventoryOrNull } from './promTextParser.ts';
 import { parseLldpRemRows, parseSimpleQueues } from './snmpNeighborParsers.ts';
 import {
   assertAllowedOid,
@@ -54,8 +67,13 @@ import {
   OID_BROTHER_STATUS_CODE,
   OID_CIDR_ROUTE_IFINDEX,
   OID_ENT_PHYSICAL_CLASS,
+  OID_ENT_PHYSICAL_FIRMWARE_REV,
+  OID_ENT_PHYSICAL_MODEL_NAME,
   OID_ENT_PHYSICAL_SERIAL,
+  OID_ENT_PHYSICAL_SOFTWARE_REV,
   OID_EXT_HW_FAN,
+  OID_EXT_HW_INV,
+  OID_EXT_HW_META,
   OID_EXT_HW_TEMP,
   OID_HPE_TEMP_CELSIUS,
   OID_HPE_TEMP_COND,
@@ -91,6 +109,7 @@ import {
   OID_IF_TYPE,
   OID_IP_FORWARDING,
   OID_MT_SERIAL_NUMBER,
+  OID_MT_SOFT_VERSION,
   OID_PRT_ALERT_TABLE,
   OID_PRT_COLORANT_TABLE,
   OID_PRT_CONSOLE_DISPLAY_TABLE,
@@ -103,6 +122,7 @@ import {
   OID_PRT_MARKER_POWER_ON_COUNT_COL,
   OID_PRT_OUTPUT_TABLE,
   OID_PRT_SUPPLIES_TABLE,
+  OID_SYS_CONTACT,
   OID_SYS_LOCATION,
   OID_SYS_OBJECT_ID,
   OID_LLDP_LOC_PORT_DESC,
@@ -130,7 +150,18 @@ import {
   OID_QNAP_HD_MODEL,
   OID_QNAP_HD_SMART,
   OID_QNAP_HD_TEMP,
+  OID_QNAP_MODEL_NAME,
   OID_QNAP_SYS_TEMP,
+  OID_QTS_FIRMWARE,
+  OID_QTS_MODEL,
+  OID_UCD_DSK_AVAIL_HIGH,
+  OID_UCD_DSK_AVAIL_LOW,
+  OID_UCD_DSK_PATH,
+  OID_UCD_DSK_TOTAL_HIGH,
+  OID_UCD_DSK_TOTAL_LOW,
+  OID_UCD_LOAD_15M,
+  OID_UCD_LOAD_1M,
+  OID_UCD_LOAD_5M,
   OID_QNAP_VOL_DESCR,
   OID_QNAP_VOL_FREE_KB,
   OID_QNAP_VOL_FS,
@@ -148,7 +179,7 @@ import {
   type SwosPortEntry
 } from './snmpPortFormat.ts';
 import { parseIntVal, parseSizeKb, parseTimeticksSec, unquote } from './snmpScalarParsers.ts';
-import { parseHrStorage } from './snmpStorageParsers.ts';
+import { parseHrStorage, parseUcdDskTable } from './snmpStorageParsers.ts';
 import {
   oidTail,
   readInterfaceRowFields,
@@ -160,6 +191,7 @@ import {
 import type {
   KvRow,
   LldpNeighbor,
+  SnmpChassisInfo,
   SnmpInterfaceMetric,
   SnmpProbedDevice,
   SnmpQueueMetric,
@@ -172,7 +204,154 @@ const MAX_SNMP_STDOUT_BYTES = 10 * 1024 * 1024;
 const DEFAULT_SNMP_PORT = 161;
 const IPV6_FAMILY = 6;
 const PRINTER_LANG_CACHE_TTL_SEC = 21_600;
+const HW_INV_CACHE_TTL_SEC = 1_800;
 const MS_PER_SECOND = 1000;
+
+const SNMP_PLACEHOLDER_PATTERNS = [
+  /^sitting on the dock of the bay$/i,
+  /^unknown$/i,
+  /^system location$/i,
+  /^root\s*<root@localhost>/i,
+  /^me\s*<me@example\.org>/i,
+  /^none$/i,
+  /^n\/a$/i
+] as const;
+
+export function filterSnmpPlaceholder(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (SNMP_PLACEHOLDER_PATTERNS.some((re) => re.test(trimmed))) return null;
+  return trimmed;
+}
+
+export function extractMikrotikModelFromDescr(sysDescr: string): string | null {
+  const m = /^\s*RouterOS\s+(.+?)\s*$/i.exec(sysDescr);
+  return m?.[1]?.trim() || null;
+}
+
+export function parseHwMetaOutput(raw: string | null | undefined): {
+  readonly description: string | null;
+  readonly location: string | null;
+  readonly model: string | null;
+  readonly serial: string | null;
+  readonly bios: string | null;
+} {
+  const out = {
+    description: null as string | null,
+    location: null as string | null,
+    model: null as string | null,
+    serial: null as string | null,
+    bios: null as string | null
+  };
+  if (!raw) return out;
+  for (const line of raw.split(/\r?\n/)) {
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim().toLowerCase();
+    const val = filterSnmpPlaceholder(line.slice(eq + 1));
+    if (!val) continue;
+    if (key === 'description') out.description = val;
+    else if (key === 'location') out.location = val;
+    else if (key === 'model') out.model = val;
+    else if (key === 'serial') out.serial = sanitizeSerialNumber(val);
+    else if (key === 'bios') out.bios = val;
+  }
+  return out;
+}
+
+function parsePositiveIntOrNull(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function parsePositiveFloatRounded(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+}
+
+function applyHwInventoryLine(
+  parts: readonly string[],
+  acc: {
+    cpus: HardwareCpuInfo[];
+    board: HardwareBoardInfo | null;
+    ramModules: HardwareRamModule[];
+    gpus: HardwareGpuInfo[];
+    disks: HardwareDiskInfo[];
+  }
+): void {
+  const kind = parts[0]?.toLowerCase();
+  if (kind === 'cpu' && parts[1]) {
+    acc.cpus.push({
+      model: parts[1],
+      cores: parsePositiveIntOrNull(parts[2]),
+      threads: parsePositiveIntOrNull(parts[3]),
+      max_mhz: parsePositiveIntOrNull(parts[4])
+    });
+  } else if (kind === 'board') {
+    acc.board = {
+      manufacturer: parts[1] || null,
+      product: parts[2] || null,
+      serial: sanitizeSerialNumber(parts[3]) ?? null,
+      bios_vendor: parts[4] || null,
+      bios_version: parts[5] || null,
+      bios_date: parts[6] || null
+    };
+  } else if (kind === 'ram' && parts[2]) {
+    const sizeGb = parsePositiveFloatRounded(parts[2]);
+    if (sizeGb === null) return;
+    acc.ramModules.push({
+      slot: parts[1] || `DIMM${String(acc.ramModules.length + 1)}`,
+      size_gb: sizeGb,
+      speed_mhz: parsePositiveIntOrNull(parts[3]),
+      type: parts[4] || null,
+      manufacturer: parts[5] || null,
+      part_number: parts[6] || null
+    });
+  } else if (kind === 'gpu' && parts[1]) {
+    acc.gpus.push({
+      name: parts[1],
+      vram_gb: parsePositiveFloatRounded(parts[2]),
+      driver_version: parts[3] || null
+    });
+  } else if (kind === 'disk' && parts[1] && parts[2]) {
+    const sizeGb = parsePositiveFloatRounded(parts[2]);
+    if (sizeGb === null) return;
+    acc.disks.push({
+      model: parts[1],
+      size_gb: sizeGb,
+      bus: parts[3] || null,
+      media_type: parts[4] || null,
+      health: parts[5] || null,
+      serial: sanitizeSerialNumber(parts[6]) ?? null
+    });
+  }
+}
+
+export function parseHwInventoryLines(
+  raw: string | null | undefined
+): HostHardwareInventory | null {
+  if (!raw) return null;
+  const acc: {
+    cpus: HardwareCpuInfo[];
+    board: HardwareBoardInfo | null;
+    ramModules: HardwareRamModule[];
+    gpus: HardwareGpuInfo[];
+    disks: HardwareDiskInfo[];
+  } = { cpus: [], board: null, ramModules: [], gpus: [], disks: [] };
+
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    applyHwInventoryLine(
+      line.split('|').map((p) => p.trim()),
+      acc
+    );
+  }
+  return buildHardwareInventoryOrNull(acc.cpus, acc.board, acc.ramModules, acc.gpus, acc.disks);
+}
 const MIN_OUTER_TIMEOUT_SEC = 15;
 const TIMEOUT_PAD_SEC = 2;
 
@@ -181,6 +360,44 @@ interface InterfaceQualityMaps {
   outErrM: Map<string, number | null>;
   duplexM: Map<string, LinkDuplexMode>;
   opticalM: Map<string, OpticalDdmMetrics>;
+}
+
+function buildCommonSnmpIdentityFields(
+  baseMap: ReadonlyMap<string, string>,
+  sysDescr: string,
+  isMikrotik: boolean,
+  mtSoftVer: string | null | undefined,
+  chassis: {
+    readonly model: string | null;
+    readonly firmware_version: string | null;
+  }
+): {
+  readonly uptime_sec: number | null;
+  readonly sys_name: string | null;
+  readonly sys_contact?: string;
+  readonly host_description?: string | null;
+  readonly host_description_present?: boolean;
+  readonly model?: string;
+  readonly firmware_version?: string;
+} {
+  const rawLoc = baseMap.has(OID_SYS_LOCATION)
+    ? decodeSnmpText(baseMap.get(OID_SYS_LOCATION))
+    : undefined;
+  const hostDescription = filterSnmpPlaceholder(rawLoc);
+  const sysContact = filterSnmpPlaceholder(decodeSnmpText(baseMap.get(OID_SYS_CONTACT)));
+  const mtVer = mtSoftVer ? filterSnmpPlaceholder(unquote(mtSoftVer)) : null;
+  const model = chassis.model ?? (isMikrotik ? extractMikrotikModelFromDescr(sysDescr) : null);
+  const firmwareVersion = mtVer ?? chassis.firmware_version;
+  return {
+    uptime_sec: parseTimeticksSec(baseMap.get(OID_SYS_UPTIME)),
+    sys_name: decodeSnmpText(baseMap.get(OID_SYS_NAME)) || null,
+    ...(sysContact ? { sys_contact: sysContact } : {}),
+    ...(hostDescription !== null || rawLoc !== undefined
+      ? { host_description: hostDescription, host_description_present: true }
+      : {}),
+    ...(model ? { model } : {}),
+    ...(firmwareVersion ? { firmware_version: firmwareVersion } : {})
+  };
 }
 
 function buildPortQualityFields(
@@ -432,12 +649,20 @@ function parseAvgCpuPct(cpuRows: readonly KvRow[]): number | null {
 }
 
 export class SnmpClient {
-  private readonly s: Settings;
+  private s: Settings;
   private v3Dir: string | null = null;
   private v2Dir: string | null = null;
   private readonly printerConfDirs = new Map<string, string>();
   private readonly printerVersionCache = new Map<string, '2c' | '1'>();
   private readonly printerLangCache = new Map<string, { langs: string[]; expiresAt: number }>();
+  private readonly hwInvCache = new Map<
+    string,
+    {
+      readonly inventory: HostHardwareInventory | null;
+      readonly uptimeSec: number | null;
+      readonly fetchedAtSec: number;
+    }
+  >();
   private readonly activeProcs = new Set<ChildProcess>();
   private readonly activeExitPromises = new Set<Promise<void>>();
   private closing = false;
@@ -451,6 +676,11 @@ export class SnmpClient {
     this.s = settings;
     this.pollSem = new Semaphore(settings.snmpPollConcurrency);
     this.discSem = new Semaphore(settings.snmpDiscoveryConcurrency);
+    this.rebuildRegisteredSecrets(settings);
+  }
+
+  private rebuildRegisteredSecrets(settings: Settings): void {
+    this.registeredSecrets.clear();
     for (const sec of [
       settings.routerSnmpAuthPass,
       settings.routerSnmpPrivPass,
@@ -530,37 +760,77 @@ export class SnmpClient {
   }
 
   public setup(): void {
-    const hasV3 = Boolean(
-      this.s.routerSnmpUser && this.s.routerSnmpAuthPass && this.s.routerSnmpPrivPass
+    this.buildConfDirsForSettings(this.s);
+  }
+
+  public reloadCredentials(nextSettings: Settings): void {
+    const oldDirs = [this.v3Dir, this.v2Dir, ...this.printerConfDirs.values()].filter(
+      (d): d is string => Boolean(d)
     );
-    const hasV2 = Boolean(this.s.switchSnmpCommunity);
-    if (hasV3) {
-      for (const [k, v] of [
-        ['ROUTER_SNMP_USER', this.s.routerSnmpUser],
-        ['ROUTER_SNMP_AUTH_PROTO', this.s.routerSnmpAuthProto],
-        ['ROUTER_SNMP_AUTH_PASS', this.s.routerSnmpAuthPass],
-        ['ROUTER_SNMP_PRIV_PROTO', this.s.routerSnmpPrivProto],
-        ['ROUTER_SNMP_PRIV_PASS', this.s.routerSnmpPrivPass]
-      ] as const) {
-        if (/[\r\n]/.test(v)) throw new Error(`Invalid newline in SNMP config: ${k}`);
+    const prevS = this.s;
+    const prevV3 = this.v3Dir;
+    const prevV2 = this.v2Dir;
+    const prevPrinterConfDirs = new Map(this.printerConfDirs);
+    try {
+      this.s = nextSettings;
+      this.v3Dir = null;
+      this.v2Dir = null;
+      this.printerConfDirs.clear();
+      this.buildConfDirsForSettings(nextSettings);
+      this.rebuildRegisteredSecrets(nextSettings);
+      this.hostVersionCache.clear();
+      this.printerVersionCache.clear();
+      this.printerLangCache.clear();
+      this.hwInvCache.clear();
+    } catch (err) {
+      const createdDirs = [this.v3Dir, this.v2Dir, ...this.printerConfDirs.values()].filter(
+        (d): d is string => typeof d === 'string' && d.length > 0 && !oldDirs.includes(d)
+      );
+      for (const dir of createdDirs) {
+        rmSync(dir, { recursive: true, force: true });
       }
+      this.s = prevS;
+      this.v3Dir = prevV3;
+      this.v2Dir = prevV2;
+      this.printerConfDirs.clear();
+      for (const [k, v] of prevPrinterConfDirs) this.printerConfDirs.set(k, v);
+      throw err;
+    }
+    for (const dir of oldDirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  private buildConfDirsForSettings(settings: Settings): void {
+    const hasV3 = Boolean(
+      settings.routerSnmpUser && settings.routerSnmpAuthPass && settings.routerSnmpPrivPass
+    );
+    const hasV2 = Boolean(settings.switchSnmpCommunity);
+    if (hasV3) {
+      if (!VALID_AUTH_PROTOS.has(settings.routerSnmpAuthProto)) {
+        throw new Error(`Invalid SNMP auth protocol: ${settings.routerSnmpAuthProto}`);
+      }
+      if (!VALID_PRIV_PROTOS.has(settings.routerSnmpPrivProto)) {
+        throw new Error(`Invalid SNMP priv protocol: ${settings.routerSnmpPrivProto}`);
+      }
+      assertSafeSnmpConfValue(settings.routerSnmpUser, 'ROUTER_SNMP_USER');
+      assertSafeSnmpConfValue(settings.routerSnmpAuthPass, 'ROUTER_SNMP_AUTH_PASS');
+      assertSafeSnmpConfValue(settings.routerSnmpPrivPass, 'ROUTER_SNMP_PRIV_PASS');
       this.v3Dir = this.createTempConfDir('snmpv3_', [
         'defVersion 3',
         'defSecurityLevel authPriv',
-        `defSecurityName ${this.s.routerSnmpUser}`,
-        `defAuthType ${this.s.routerSnmpAuthProto}`,
-        `defAuthPassphrase ${this.s.routerSnmpAuthPass}`,
-        `defPrivType ${this.s.routerSnmpPrivProto}`,
-        `defPrivPassphrase ${this.s.routerSnmpPrivPass}`
+        `defSecurityName ${settings.routerSnmpUser}`,
+        `defAuthType ${settings.routerSnmpAuthProto}`,
+        `defAuthPassphrase ${settings.routerSnmpAuthPass}`,
+        `defPrivType ${settings.routerSnmpPrivProto}`,
+        `defPrivPassphrase ${settings.routerSnmpPrivPass}`
       ]);
     }
     if (hasV2) {
-      if (/[\r\n]/.test(this.s.switchSnmpCommunity)) {
-        throw new Error('Invalid newline in SNMP config: SWITCH_SNMP_COMMUNITY');
-      }
+      assertSafeSnmpConfValue(settings.switchSnmpCommunity, 'SWITCH_SNMP_COMMUNITY');
       this.v2Dir = this.createTempConfDir('snmpv2_', [
         'defVersion 2c',
-        `defCommunity ${this.s.switchSnmpCommunity}`
+        `defCommunity ${settings.switchSnmpCommunity}`
       ]);
     }
   }
@@ -596,11 +866,7 @@ export class SnmpClient {
   }
 
   private targetSpec(host: string, portOverride?: number): string {
-    const trimmed = host.trim();
-    if (!trimmed || trimmed.startsWith('-') || /\s/.test(trimmed)) {
-      throw new Error('Invalid SNMP target host');
-    }
-    const bare = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+    const bare = normalizePrinterIp(host, 'SNMP target');
     const cred = portOverride === undefined ? snmpCredentialFor(this.s, bare) : undefined;
     const credPort = cred && cred.port !== DEFAULT_SNMP_PORT ? cred.port : undefined;
     const port = portOverride ?? credPort ?? snmpPortFor(this.s, bare);
@@ -1060,14 +1326,47 @@ export class SnmpClient {
     };
   }
 
+  public clearHwInventoryCache(): void {
+    this.hwInvCache.clear();
+  }
+
+  private async probeHwInventoryCached(
+    version: '3' | '2c',
+    dir: string,
+    host: string,
+    uptimeSec: number | null
+  ): Promise<HostHardwareInventory | null> {
+    const nowSec = Math.floor(Temporal.Now.instant().epochMilliseconds / MS_PER_SECOND);
+    const cached = this.hwInvCache.get(host);
+    const rebooted =
+      cached !== undefined &&
+      uptimeSec !== null &&
+      cached.uptimeSec !== null &&
+      uptimeSec < cached.uptimeSec;
+    if (cached && !rebooted && nowSec - cached.fetchedAtSec < HW_INV_CACHE_TTL_SEC) {
+      return cached.inventory;
+    }
+    const raw = await this.safeGetOne(version, dir, host, OID_EXT_HW_INV);
+    const inventory = parseHwInventoryLines(raw ? unquote(raw) : null);
+    this.hwInvCache.set(host, { inventory, uptimeSec, fetchedAtSec: nowSec });
+    return inventory;
+  }
+
   public async collectRouterMetrics(
     host?: string,
     sysDescr = ''
   ): Promise<{
     uptime_sec: number | null;
     sys_name?: string | null;
+    sys_contact?: string | null;
+    host_description?: string | null;
+    host_description_present?: boolean;
+    model?: string | null;
+    firmware_version?: string | null;
     cpu_pct: number | null;
     mem_used_pct: number | null;
+    memory_used_mb?: number | null;
+    memory_avail_mb?: number | null;
     temp_c: number | null;
     fan_rpm: number | null;
     interfaces: SnmpInterfaceMetric[];
@@ -1079,18 +1378,29 @@ export class SnmpClient {
     const conf = this.resolveHostConf(h, '3');
     if (!conf) throw new Error('SNMPv3 not configured');
     const { version: v, confDir: d } = conf;
-    const [baseMap, cpuRows, stType, stDescr, stUnits, stSize, stUsed] = await Promise.all([
-      this.getMulti(v, d, h, [OID_SYS_UPTIME, OID_SYS_NAME], undefined, undefined, undefined, [
-        '-Ot'
-      ]),
-      this.walk(v, d, h, OID_HR_PROCESSOR_LOAD),
-      this.walk(v, d, h, OID_HR_STORAGE_TYPE),
-      this.walk(v, d, h, OID_HR_STORAGE_DESCR),
-      this.walk(v, d, h, OID_HR_STORAGE_ALLOC_UNITS),
-      this.walk(v, d, h, OID_HR_STORAGE_SIZE),
-      this.walk(v, d, h, OID_HR_STORAGE_USED)
-    ]);
-    const { memUsedPct, storage, storageUsedPct } = parseHrStorage(
+    const isMikrotik = /mikrotik|routeros/i.test(sysDescr);
+    const [baseMap, cpuRows, stType, stDescr, stUnits, stSize, stUsed, chassis, mtSoftVer] =
+      await Promise.all([
+        this.getMulti(
+          v,
+          d,
+          h,
+          [OID_SYS_UPTIME, OID_SYS_NAME, OID_SYS_LOCATION, OID_SYS_CONTACT],
+          undefined,
+          undefined,
+          undefined,
+          ['-Ot']
+        ),
+        this.walk(v, d, h, OID_HR_PROCESSOR_LOAD),
+        this.walk(v, d, h, OID_HR_STORAGE_TYPE),
+        this.walk(v, d, h, OID_HR_STORAGE_DESCR),
+        this.walk(v, d, h, OID_HR_STORAGE_ALLOC_UNITS),
+        this.walk(v, d, h, OID_HR_STORAGE_SIZE),
+        this.walk(v, d, h, OID_HR_STORAGE_USED),
+        this.probeChassisInfo(v, d, h),
+        isMikrotik ? this.safeGetOne(v, d, h, OID_MT_SOFT_VERSION) : Promise.resolve(null)
+      ]);
+    const { memUsedPct, memUsedMb, memAvailMb, storage, storageUsedPct } = parseHrStorage(
       stType,
       stDescr,
       stUnits,
@@ -1130,7 +1440,7 @@ export class SnmpClient {
     });
     const sensors = await this.probeSensors(v, d, h);
     let queues: SnmpQueueMetric[] = [];
-    if (/mikrotik|routeros/i.test(sysDescr)) {
+    if (isMikrotik) {
       try {
         const queueRows = await Promise.all([
           this.walk(v, d, h, OID_MT_QUEUE_SIMPLE_NAME),
@@ -1147,10 +1457,11 @@ export class SnmpClient {
       }
     }
     return {
-      uptime_sec: parseTimeticksSec(baseMap.get(OID_SYS_UPTIME)),
-      sys_name: decodeSnmpText(baseMap.get(OID_SYS_NAME)) || null,
+      ...buildCommonSnmpIdentityFields(baseMap, sysDescr, isMikrotik, mtSoftVer, chassis),
       cpu_pct: parseAvgCpuPct(cpuRows),
       mem_used_pct: memUsedPct,
+      ...(memUsedMb !== null ? { memory_used_mb: memUsedMb } : {}),
+      ...(memAvailMb !== null ? { memory_avail_mb: memAvailMb } : {}),
       temp_c: sensors.temp_c,
       fan_rpm: sensors.fan_rpm,
       interfaces,
@@ -1181,9 +1492,9 @@ export class SnmpClient {
     ]);
 
     const routerMacs = collectRouterOwnMacs(macRows);
+    const chassis = await this.probeChassisInfo(v, d, h);
     const serialNumber =
-      sanitizeSerialNumber(mtSerial ? unquote(mtSerial) : null) ??
-      (await this.probeChassisSerial(v, d, h));
+      sanitizeSerialNumber(mtSerial ? unquote(mtSerial) : null) ?? chassis.serial_number;
     const arpTypes = new Map<string, number | null>();
     for (const [k, raw] of arpTypeRows)
       arpTypes.set(k.slice(OID_ARP_TYPE.length + 1), parseIntVal(raw));
@@ -1232,28 +1543,53 @@ export class SnmpClient {
     }
   }
 
-  private async probeChassisSerial(
+  private async probeChassisInfo(
     version: '3' | '2c',
     dir: string,
     host: string
-  ): Promise<string | null> {
-    const [clsRows, serRows] = await Promise.all([
+  ): Promise<SnmpChassisInfo> {
+    const [clsRows, serRows, modelRows, fwRows, swRows] = await Promise.all([
       this.safeWalkRows(version, dir, host, OID_ENT_PHYSICAL_CLASS),
-      this.safeWalkRows(version, dir, host, OID_ENT_PHYSICAL_SERIAL)
+      this.safeWalkRows(version, dir, host, OID_ENT_PHYSICAL_SERIAL),
+      this.safeWalkRows(version, dir, host, OID_ENT_PHYSICAL_MODEL_NAME),
+      this.safeWalkRows(version, dir, host, OID_ENT_PHYSICAL_FIRMWARE_REV),
+      this.safeWalkRows(version, dir, host, OID_ENT_PHYSICAL_SOFTWARE_REV)
     ]);
     const serialByIdx = new Map<string, string>();
+    const modelByIdx = new Map<string, string>();
+    const fwByIdx = new Map<string, string>();
     for (const [k, raw] of serRows) {
       const idx = k.slice(OID_ENT_PHYSICAL_SERIAL.length + 1);
       const val = sanitizeSerialNumber(unquote(raw));
       if (val) serialByIdx.set(idx, val);
     }
+    for (const [k, raw] of modelRows) {
+      const idx = k.slice(OID_ENT_PHYSICAL_MODEL_NAME.length + 1);
+      const val = filterSnmpPlaceholder(unquote(raw));
+      if (val) modelByIdx.set(idx, val);
+    }
+    for (const [k, raw] of fwRows) {
+      const idx = k.slice(OID_ENT_PHYSICAL_FIRMWARE_REV.length + 1);
+      const val = filterSnmpPlaceholder(unquote(raw));
+      if (val) fwByIdx.set(idx, val);
+    }
+    for (const [k, raw] of swRows) {
+      const idx = k.slice(OID_ENT_PHYSICAL_SOFTWARE_REV.length + 1);
+      if (fwByIdx.has(idx)) continue;
+      const val = filterSnmpPlaceholder(unquote(raw));
+      if (val) fwByIdx.set(idx, val);
+    }
+    let serial_number: string | null = null;
+    let model: string | null = null;
+    let firmware_version: string | null = null;
     for (const [k, raw] of clsRows) {
       if (parseIntVal(raw) !== ENT_CLASS_CHASSIS) continue;
       const idx = k.slice(OID_ENT_PHYSICAL_CLASS.length + 1);
-      const found = serialByIdx.get(idx);
-      if (found) return found;
+      serial_number ??= serialByIdx.get(idx) ?? null;
+      model ??= modelByIdx.get(idx) ?? null;
+      firmware_version ??= fwByIdx.get(idx) ?? null;
     }
-    return null;
+    return { serial_number, model, firmware_version };
   }
 
   private resolveSwitchSession(
@@ -1297,25 +1633,68 @@ export class SnmpClient {
   ): Promise<{
     uptime_sec: number | null;
     sys_name?: string | null;
+    sys_contact?: string | null;
+    host_description?: string | null;
+    host_description_present?: boolean;
+    model?: string | null;
+    firmware_version?: string | null;
+    cpu_pct?: number | null;
+    mem_used_pct?: number | null;
+    memory_used_mb?: number | null;
+    memory_avail_mb?: number | null;
+    storage?: StorageVolume[];
+    storage_used_pct?: number | null;
     temp_c: number | null;
     fan_rpm: number | null;
     ports: SnmpSwitchPortMetric[];
   }> {
     const { h, v, d, bulk } = this.resolveSwitchSession(host, version);
     const isAruba1960 = isAruba1960SysDescr(sysDescr);
-    const [baseMap, descrs, names, statuses, speeds, { inM, outM }, qMaps, ifTypeRows] =
-      await Promise.all([
-        this.getMulti(v, d, h, [OID_SYS_UPTIME, OID_SYS_NAME], undefined, undefined, undefined, [
-          '-Ot'
-        ]),
-        this.walk(v, d, h, OID_IF_DESCR, bulk),
-        this.walk(v, d, h, OID_IF_NAME, bulk),
-        this.walk(v, d, h, OID_IF_OPER_STATUS, bulk),
-        this.walk(v, d, h, OID_IF_HIGH_SPEED, bulk),
-        this.walkOctetMaps(v, d, h, bulk),
-        this.collectInterfaceQualityMaps(v, d, h, sysDescr),
-        isAruba1960 ? this.safeWalkRows(v, d, h, OID_IF_TYPE) : Promise.resolve([])
-      ]);
+    const isMikrotik = /mikrotik|routeros/i.test(sysDescr);
+    const [
+      baseMap,
+      descrs,
+      names,
+      statuses,
+      speeds,
+      { inM, outM },
+      qMaps,
+      ifTypeRows,
+      chassis,
+      mtSoftVer,
+      cpuRows,
+      stType,
+      stDescr,
+      stUnits,
+      stSize,
+      stUsed
+    ] = await Promise.all([
+      this.getMulti(
+        v,
+        d,
+        h,
+        [OID_SYS_UPTIME, OID_SYS_NAME, OID_SYS_LOCATION, OID_SYS_CONTACT],
+        undefined,
+        undefined,
+        undefined,
+        ['-Ot']
+      ),
+      this.walk(v, d, h, OID_IF_DESCR, bulk),
+      this.walk(v, d, h, OID_IF_NAME, bulk),
+      this.walk(v, d, h, OID_IF_OPER_STATUS, bulk),
+      this.walk(v, d, h, OID_IF_HIGH_SPEED, bulk),
+      this.walkOctetMaps(v, d, h, bulk),
+      this.collectInterfaceQualityMaps(v, d, h, sysDescr),
+      isAruba1960 ? this.safeWalkRows(v, d, h, OID_IF_TYPE) : Promise.resolve([]),
+      this.probeChassisInfo(v, d, h),
+      isMikrotik ? this.safeGetOne(v, d, h, OID_MT_SOFT_VERSION) : Promise.resolve(null),
+      this.safeWalkRows(v, d, h, OID_HR_PROCESSOR_LOAD),
+      this.safeWalkRows(v, d, h, OID_HR_STORAGE_TYPE),
+      this.safeWalkRows(v, d, h, OID_HR_STORAGE_DESCR),
+      this.safeWalkRows(v, d, h, OID_HR_STORAGE_ALLOC_UNITS),
+      this.safeWalkRows(v, d, h, OID_HR_STORAGE_SIZE),
+      this.safeWalkRows(v, d, h, OID_HR_STORAGE_USED)
+    ]);
     const nameM = rowsToMap(names, unquote);
     const descrM = rowsToMap(descrs, unquote);
     const statusM = rowsToMap(statuses, parseIntVal);
@@ -1361,9 +1740,26 @@ export class SnmpClient {
       };
     });
     const sensors = await this.probeSensors(v, d, h);
+    const parsedStorage =
+      stType.length > 0
+        ? parseHrStorage(stType, stDescr, stUnits, stSize, stUsed, false)
+        : {
+            memUsedPct: null,
+            memUsedMb: null,
+            memAvailMb: null,
+            storage: [],
+            storageUsedPct: null
+          };
+    const cpuPct = cpuRows.length > 0 ? parseAvgCpuPct(cpuRows) : null;
     return {
-      uptime_sec: parseTimeticksSec(baseMap.get(OID_SYS_UPTIME)),
-      sys_name: decodeSnmpText(baseMap.get(OID_SYS_NAME)) || null,
+      ...buildCommonSnmpIdentityFields(baseMap, sysDescr, isMikrotik, mtSoftVer, chassis),
+      ...(cpuPct !== null ? { cpu_pct: cpuPct } : {}),
+      ...(parsedStorage.memUsedPct !== null ? { mem_used_pct: parsedStorage.memUsedPct } : {}),
+      ...(parsedStorage.memUsedMb !== null ? { memory_used_mb: parsedStorage.memUsedMb } : {}),
+      ...(parsedStorage.memAvailMb !== null ? { memory_avail_mb: parsedStorage.memAvailMb } : {}),
+      ...(parsedStorage.storage.length > 0 && parsedStorage.storageUsedPct !== null
+        ? { storage: parsedStorage.storage, storage_used_pct: parsedStorage.storageUsedPct }
+        : {}),
       temp_c: sensors.temp_c,
       fan_rpm: sensors.fan_rpm,
       ports
@@ -1511,13 +1907,13 @@ export class SnmpClient {
     } catch {
       bridgeMac = null;
     }
-    const [fdb, serialNumber] = await Promise.all([
+    const [fdb, chassis] = await Promise.all([
       this.collectFdbRows(v, d, h, bulk),
-      this.probeChassisSerial(v, d, h)
+      this.probeChassisInfo(v, d, h)
     ]);
     return {
       bridge_mac: bridgeMac,
-      ...(serialNumber ? { serial_number: serialNumber } : {}),
+      ...(chassis.serial_number ? { serial_number: chassis.serial_number } : {}),
       fdb
     };
   }
@@ -1537,6 +1933,227 @@ export class SnmpClient {
       this.safeWalkRows(v, d, h, OID_LLDP_REM_SYS_NAME)
     ]);
     return parseLldpRemRows(locDesc, remChassis, remPort, remName);
+  }
+
+  private async probeHostBaseIdentity(
+    v: '2c' | '3',
+    d: string,
+    host: string
+  ): Promise<{ sysName: string | null; sysContact: string | null; rawLoc: string | undefined }> {
+    try {
+      const baseMap = await this.getMulti(
+        v,
+        d,
+        host,
+        [OID_SYS_NAME, OID_SYS_LOCATION, OID_SYS_CONTACT],
+        this.s.snmpDiscoveryTimeout,
+        this.s.snmpDiscoveryRetries,
+        this.discSem
+      );
+      return {
+        sysName: decodeSnmpText(baseMap.get(OID_SYS_NAME)) || null,
+        sysContact: filterSnmpPlaceholder(decodeSnmpText(baseMap.get(OID_SYS_CONTACT))),
+        rawLoc: baseMap.has(OID_SYS_LOCATION)
+          ? (decodeSnmpText(baseMap.get(OID_SYS_LOCATION)) ?? undefined)
+          : undefined
+      };
+    } catch {
+      return { sysName: null, sysContact: null, rawLoc: undefined };
+    }
+  }
+
+  private async probeHostHrStorage(
+    v: '2c' | '3',
+    d: string,
+    host: string
+  ): Promise<{
+    memUsedPct: number | null;
+    memUsedMb: number | null;
+    memAvailMb: number | null;
+    storage: StorageVolume[];
+    storageUsedPct: number | null;
+  }> {
+    try {
+      const [stType, stDescr, stUnits, stSize, stUsed] = await Promise.all([
+        this.walk(v, d, host, OID_HR_STORAGE_TYPE),
+        this.walk(v, d, host, OID_HR_STORAGE_DESCR),
+        this.walk(v, d, host, OID_HR_STORAGE_ALLOC_UNITS),
+        this.walk(v, d, host, OID_HR_STORAGE_SIZE),
+        this.walk(v, d, host, OID_HR_STORAGE_USED)
+      ]);
+      return parseHrStorage(stType, stDescr, stUnits, stSize, stUsed, true);
+    } catch {
+      return {
+        memUsedPct: null,
+        memUsedMb: null,
+        memAvailMb: null,
+        storage: [],
+        storageUsedPct: null
+      };
+    }
+  }
+
+  private async resolveHostQnapOverrides(
+    v: '2c' | '3',
+    d: string,
+    host: string
+  ): Promise<{ qnapModel: string | null; qnapFirmware: string | null; qVols: StorageVolume[] }> {
+    const [qVols, qModelRaw, qtsModelRaw, qtsFwRaw] = await Promise.all([
+      this.probeQnapVolumes(d, host, v),
+      this.safeGetOne(v, d, host, OID_QNAP_MODEL_NAME),
+      this.safeGetOne(v, d, host, OID_QTS_MODEL),
+      this.safeGetOne(v, d, host, OID_QTS_FIRMWARE)
+    ]);
+    return {
+      qVols,
+      qnapModel:
+        filterSnmpPlaceholder(qModelRaw ? unquote(qModelRaw) : null) ??
+        filterSnmpPlaceholder(qtsModelRaw ? unquote(qtsModelRaw) : null),
+      qnapFirmware: filterSnmpPlaceholder(qtsFwRaw ? unquote(qtsFwRaw) : null)
+    };
+  }
+
+  private formatHostLoadAvg(
+    load1: string | null,
+    load5: string | null,
+    load15: string | null
+  ): string | null {
+    const l1 = load1 ? Number.parseFloat(unquote(load1)) : Number.NaN;
+    const l5 = load5 ? Number.parseFloat(unquote(load5)) : Number.NaN;
+    const l15 = load15 ? Number.parseFloat(unquote(load15)) : Number.NaN;
+    if (!Number.isFinite(l1) || !Number.isFinite(l5) || !Number.isFinite(l15)) return null;
+    return `${l1.toFixed(2)} · ${l5.toFixed(2)} · ${l15.toFixed(2)}`;
+  }
+
+  private async probeHostLinuxAndSensorExtras(
+    v: '2c' | '3',
+    d: string,
+    host: string,
+    sysDescr: string,
+    uptimeSec: number | null,
+    isLinuxLike: boolean
+  ): Promise<{
+    sensors: Awaited<ReturnType<SnmpClient['probeSensors']>>;
+    ifMacRows: KvRow[];
+    ifTypeRows: KvRow[];
+    chassis: Awaited<ReturnType<SnmpClient['probeChassisInfo']>>;
+    rawHwMeta: string | null;
+    hwInventory: HostHardwareInventory | null;
+    load1: string | null;
+    load5: string | null;
+    load15: string | null;
+    ucdPathRows: KvRow[];
+    ucdTotLowRows: KvRow[];
+    ucdTotHighRows: KvRow[];
+    ucdAvailLowRows: KvRow[];
+    ucdAvailHighRows: KvRow[];
+  }> {
+    const emptyRows: Promise<KvRow[]> = Promise.resolve([]);
+    const nullStr: Promise<string | null> = Promise.resolve(null);
+    const [
+      sensors,
+      ifMacRows,
+      ifTypeRows,
+      chassis,
+      rawHwMeta,
+      hwInventory,
+      load1,
+      load5,
+      load15,
+      ucdPathRows,
+      ucdTotLowRows,
+      ucdTotHighRows,
+      ucdAvailLowRows,
+      ucdAvailHighRows
+    ] = await Promise.all([
+      this.probeSensors(v, d, host, sysDescr),
+      this.safeWalkRows(v, d, host, OID_IF_PHYS_ADDR, ['-Ox']),
+      this.safeWalkRows(v, d, host, OID_IF_TYPE),
+      this.probeChassisInfo(v, d, host),
+      isLinuxLike ? this.safeGetOne(v, d, host, OID_EXT_HW_META) : nullStr,
+      isLinuxLike ? this.probeHwInventoryCached(v, d, host, uptimeSec) : Promise.resolve(null),
+      isLinuxLike ? this.safeGetOne(v, d, host, OID_UCD_LOAD_1M) : nullStr,
+      isLinuxLike ? this.safeGetOne(v, d, host, OID_UCD_LOAD_5M) : nullStr,
+      isLinuxLike ? this.safeGetOne(v, d, host, OID_UCD_LOAD_15M) : nullStr,
+      isLinuxLike ? this.safeWalkRows(v, d, host, OID_UCD_DSK_PATH) : emptyRows,
+      isLinuxLike ? this.safeWalkRows(v, d, host, OID_UCD_DSK_TOTAL_LOW) : emptyRows,
+      isLinuxLike ? this.safeWalkRows(v, d, host, OID_UCD_DSK_TOTAL_HIGH) : emptyRows,
+      isLinuxLike ? this.safeWalkRows(v, d, host, OID_UCD_DSK_AVAIL_LOW) : emptyRows,
+      isLinuxLike ? this.safeWalkRows(v, d, host, OID_UCD_DSK_AVAIL_HIGH) : emptyRows
+    ]);
+    return {
+      sensors,
+      ifMacRows,
+      ifTypeRows,
+      chassis,
+      rawHwMeta,
+      hwInventory,
+      load1,
+      load5,
+      load15,
+      ucdPathRows,
+      ucdTotLowRows,
+      ucdTotHighRows,
+      ucdAvailLowRows,
+      ucdAvailHighRows
+    };
+  }
+
+  private async resolveHostVendorAndStorage(
+    v: '2c' | '3',
+    d: string,
+    host: string,
+    sdLow: string,
+    hasHddSensor: boolean,
+    hrStorage: { storage: StorageVolume[]; storageUsedPct: number | null },
+    extras: {
+      readonly ucdPathRows: readonly KvRow[];
+      readonly ucdTotLowRows: readonly KvRow[];
+      readonly ucdTotHighRows: readonly KvRow[];
+      readonly ucdAvailLowRows: readonly KvRow[];
+      readonly ucdAvailHighRows: readonly KvRow[];
+    }
+  ): Promise<{
+    qnapModel: string | null;
+    qnapFirmware: string | null;
+    storage: StorageVolume[];
+    storageUsedPct: number | null;
+  }> {
+    if (hasHddSensor || sdLow.includes('ts-') || sdLow.includes('qnap')) {
+      const qnap = await this.resolveHostQnapOverrides(v, d, host);
+      return {
+        qnapModel: qnap.qnapModel,
+        qnapFirmware: qnap.qnapFirmware,
+        storage: qnap.qVols.length > 0 ? qnap.qVols : hrStorage.storage,
+        storageUsedPct:
+          qnap.qVols.length > 0
+            ? Math.max(...qnap.qVols.map((vol) => vol.used_pct))
+            : hrStorage.storageUsedPct
+      };
+    }
+    if (extras.ucdPathRows.length > 0 && extras.ucdTotLowRows.length > 0) {
+      const ucd = parseUcdDskTable(
+        extras.ucdPathRows,
+        extras.ucdTotLowRows,
+        extras.ucdTotHighRows,
+        extras.ucdAvailLowRows,
+        extras.ucdAvailHighRows
+      );
+      if (ucd.storage.length > 0) {
+        return {
+          qnapModel: null,
+          qnapFirmware: null,
+          storage: ucd.storage,
+          storageUsedPct: ucd.storageUsedPct
+        };
+      }
+    }
+    return {
+      qnapModel: null,
+      qnapFirmware: null,
+      storage: hrStorage.storage,
+      storageUsedPct: hrStorage.storageUsedPct
+    };
   }
 
   public async probeHostSnmpv3(host: string): Promise<Record<string, unknown> | null> {
@@ -1560,79 +2177,66 @@ export class SnmpClient {
     } catch {
       return null;
     }
-    let sysName: string | null = null;
-    try {
-      const rawName = unquote(
-        await this.getOne(
-          v,
-          d,
-          host,
-          OID_SYS_NAME,
-          [],
-          this.s.snmpDiscoveryTimeout,
-          this.s.snmpDiscoveryRetries,
-          this.discSem
-        )
-      ).trim();
-      sysName = rawName || null;
-    } catch {
-      // Optional
-    }
-    let uptimeSec: number | null = null;
+    const { sysName, sysContact, rawLoc } = await this.probeHostBaseIdentity(v, d, host);
+    const uptimeSec = parseTimeticksSec(await this.safeGetOne(v, d, host, OID_SYS_UPTIME));
     let cpuPct: number | null = null;
-    let memUsedPct: number | null = null;
-    let storage: StorageVolume[] = [];
-    let storageUsedPct: number | null = null;
-    try {
-      uptimeSec = parseTimeticksSec(await this.getOne(v, d, host, OID_SYS_UPTIME, ['-Ot']));
-    } catch {
-      // Optional
-    }
     try {
       cpuPct = parseAvgCpuPct(await this.walk(v, d, host, OID_HR_PROCESSOR_LOAD));
     } catch {
-      // Optional
+      // Optional MIB on some hosts
     }
-    try {
-      const [stType, stDescr, stUnits, stSize, stUsed] = await Promise.all([
-        this.walk(v, d, host, OID_HR_STORAGE_TYPE),
-        this.walk(v, d, host, OID_HR_STORAGE_DESCR),
-        this.walk(v, d, host, OID_HR_STORAGE_ALLOC_UNITS),
-        this.walk(v, d, host, OID_HR_STORAGE_SIZE),
-        this.walk(v, d, host, OID_HR_STORAGE_USED)
-      ]);
-      const parsed = parseHrStorage(stType, stDescr, stUnits, stSize, stUsed, true);
-      memUsedPct = parsed.memUsedPct;
-      storage = parsed.storage;
-      storageUsedPct = parsed.storageUsedPct;
-    } catch {
-      // Optional
-    }
-    const sensors = await this.probeSensors(v, d, host, sysDescr);
-    const [ifMacRows, ifTypeRows, hostSerial] = await Promise.all([
-      this.safeWalkRows(v, d, host, OID_IF_PHYS_ADDR, ['-Ox']),
-      this.safeWalkRows(v, d, host, OID_IF_TYPE),
-      this.probeChassisSerial(v, d, host)
-    ]);
-    const hostMacs = filterPhysicalMacs(ifMacRows, ifTypeRows);
+    const hrStorage = await this.probeHostHrStorage(v, d, host);
+    const { memUsedPct, memUsedMb, memAvailMb } = hrStorage;
     const sdLow = sysDescr.toLowerCase();
-    if (sensors.hdd !== null || sdLow.includes('ts-') || sdLow.includes('qnap')) {
-      const qVols = await this.probeQnapVolumes(d, host, v);
-      if (qVols.length > 0) {
-        storage = qVols;
-        storageUsedPct = Math.max(...qVols.map((v) => v.used_pct));
-      }
-    }
+    const isLinuxLike = sdLow.includes('linux') || sdLow.includes('qnap') || sdLow.includes('ts-');
+    const extras = await this.probeHostLinuxAndSensorExtras(
+      v,
+      d,
+      host,
+      sysDescr,
+      uptimeSec,
+      isLinuxLike
+    );
+    const { sensors, ifMacRows, ifTypeRows, chassis, rawHwMeta, hwInventory } = extras;
+    const hwMeta = parseHwMetaOutput(rawHwMeta ? unquote(rawHwMeta) : null);
+    const hostMacs = filterPhysicalMacs(ifMacRows, ifTypeRows);
+    const { qnapModel, qnapFirmware, storage, storageUsedPct } =
+      await this.resolveHostVendorAndStorage(
+        v,
+        d,
+        host,
+        sdLow,
+        sensors.hdd !== null,
+        hrStorage,
+        extras
+      );
+    const loadAvg = this.formatHostLoadAvg(extras.load1, extras.load5, extras.load15);
+    const hostDescription = hwMeta.description ?? hwMeta.location ?? filterSnmpPlaceholder(rawLoc);
+    const hostDescriptionPresent =
+      hwMeta.description !== null || hwMeta.location !== null || rawLoc !== undefined;
+    const model = chassis.model ?? qnapModel ?? hwMeta.model;
+    const serialNumber = chassis.serial_number ?? hwMeta.serial;
+    const firmwareVersion = chassis.firmware_version ?? qnapFirmware ?? hwMeta.bios;
     return {
       sys_descr: sysDescr || null,
       sys_name: sysName,
+      ...(sysContact ? { sys_contact: sysContact } : {}),
+      ...(hostDescriptionPresent
+        ? { host_description: hostDescription, host_description_present: true }
+        : {}),
+      ...(model ? { model } : {}),
+      ...(firmwareVersion ? { firmware_version: firmwareVersion } : {}),
+      ...(loadAvg ? { load_avg: loadAvg } : {}),
       uptime_sec: uptimeSec,
       cpu_pct: cpuPct,
       mem_used_pct: memUsedPct,
+      ...(memUsedMb !== null ? { memory_used_mb: memUsedMb } : {}),
+      ...(memAvailMb !== null ? { memory_avail_mb: memAvailMb } : {}),
       temp_c: sensors.temp_c,
       fan_rpm: sensors.fan_rpm,
       ...(hostMacs.length > 0 ? { macs: hostMacs } : {}),
-      ...(hostSerial ? { serial_number: hostSerial } : {}),
+      ...(serialNumber ? { serial_number: serialNumber } : {}),
+      ...(hwInventory ? { hardware: hwInventory } : {}),
       ...(sensors.hdd_temp_c !== null ? { hdd_temp_c: sensors.hdd_temp_c } : {}),
       ...(sensors.hdd !== null ? { hdd: sensors.hdd } : {}),
       ...(storage.length && storageUsedPct !== null

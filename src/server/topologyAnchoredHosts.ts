@@ -10,7 +10,7 @@ import type { DbPortAnchor } from './db.ts';
 import type { ManagedDevice } from './pollerUtils.ts';
 import { resolveEndpointNodeId, setParentLink } from './topologyEndpointHelpers.ts';
 import { buildHostNode, type HostBuildCtx, pickHostIpAndStats } from './topologyNodes.ts';
-import { firstNonEmpty, MAX_STALE_MISSES } from './topologyNodeUtils.ts';
+import { firstNonEmpty, formatStatsSourceTag, MAX_STALE_MISSES } from './topologyNodeUtils.ts';
 
 interface ResolvedLivePortState {
   readonly portLabel: string;
@@ -69,9 +69,10 @@ function appendSingleAnchoredHost(
   };
   const nid = resolveEndpointNodeId(mac, ctx.input.nodeIdentities);
   const ov = ctx.input.nodeOverrides?.get(nid);
-  const { ip, stats, statsSource, allIps } = pickHostIpAndStats(ctx, mac);
+  const { ip, stats, statsSources, allIps } = pickHostIpAndStats(ctx, mac);
+  const statsTag = formatStatsSourceTag(statsSources);
 
-  if (statsSource !== null) {
+  if (statsTag !== null) {
     const node = buildHostNode(ctx, {
       id: nid,
       mac,
@@ -79,7 +80,7 @@ function appendSingleAnchoredHost(
       stats,
       allIps,
       status: 'up',
-      source: `anchored+${statsSource}`
+      source: `anchored+${statsTag}`
     });
     if (pushNode({ ...node, anchored_port: anchoredPort })) {
       setParentLink(links, {
@@ -184,9 +185,10 @@ export function appendArpFallbackHosts(
   if (!primaryRouter) return;
   for (const [mac, fallbackIp] of ctx.lanArpByMac) {
     if (placedMacs.has(mac)) continue;
-    const { ip, stats, statsSource, allIps } = pickHostIpAndStats(ctx, mac);
+    const { ip, stats, statsSource, statsSources, allIps } = pickHostIpAndStats(ctx, mac);
+    const statsTag = formatStatsSourceTag(statsSources);
     const useIp = ip ?? fallbackIp;
-    const hasStats = statsSource !== null;
+    const hasStats = statsTag !== null;
     const nid = resolveEndpointNodeId(mac, ctx.input.nodeIdentities);
     const node = buildHostNode(ctx, {
       id: nid,
@@ -195,7 +197,7 @@ export function appendArpFallbackHosts(
       stats,
       allIps,
       status: hasStats ? 'up' : 'arp',
-      source: statsSource ? `arp+${statsSource}` : 'arp_fallback'
+      source: statsTag ? `arp+${statsTag}` : 'arp_fallback'
     });
     if (pushNode(node)) {
       const label = formatRouterFallbackLinkLabel(statsSource, node.zone === 'public');

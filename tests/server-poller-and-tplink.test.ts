@@ -6,12 +6,11 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import { MetricsDB } from '../src/server/db.ts';
 import { BridgeState } from '../src/server/poller.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
 import { TplinkClient } from '../src/server/tplinkClient.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const tempDirs: string[] = [];
 const servers: Server[] = [];
@@ -37,7 +36,7 @@ describe('server/poller BridgeState lifecycle', () => {
     const dir = mkdtempSync(join(tmpdir(), 'poller-test-'));
     tempDirs.push(dir);
     const dbPath = join(dir, 'metrics.db');
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: dbPath,
@@ -103,7 +102,8 @@ describe('server/poller BridgeState lifecycle', () => {
       })),
       collectLldpNeighbors: vi.fn(async () => []),
       probeDevice: vi.fn(async () => null),
-      probeHostSnmpv3: vi.fn(async () => null)
+      probeHostSnmpv3: vi.fn(async () => null),
+      clearHwInventoryCache: vi.fn()
     } as unknown as SnmpClient;
 
     const fakeTplink = {
@@ -189,15 +189,17 @@ describe('server/tplinkClient error path', () => {
     servers.push(server);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as AddressInfo).port;
-    const settings = loadSettings({
-      ...TEST_AUTH_ENV,
-      BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
-      ROUTER_ENABLED: 'false',
-      SWITCH_ENABLED: 'false',
-      TPLINK_ENABLED: 'true',
-      TPLINK_HOST: `127.0.0.1:${String(port)}`,
-      TPLINK_PASSWORD: 'pw'
-    });
+    const settings = {
+      ...loadTestSettings({
+        ...TEST_AUTH_ENV,
+        BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
+        ROUTER_ENABLED: 'false',
+        SWITCH_ENABLED: 'false'
+      }),
+      tplinkEnabled: true,
+      tplinkHosts: [`http://127.0.0.1:${String(port)}`],
+      tplinkPassword: 'pw'
+    };
     const client = new TplinkClient(settings);
     const res = await client.poll();
     expect(res.stale).toBe(true);
@@ -212,7 +214,7 @@ function createOfflineTestState(snmpOverride?: Partial<SnmpClient>) {
   const db = new MetricsDB(join(dir, 'metrics.db'), 7);
   db.open();
   openDbs.push(db);
-  const settings = loadSettings({
+  const settings = loadTestSettings({
     ...TEST_AUTH_ENV,
     BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
     BRIDGE_DB_PATH: join(dir, 'metrics.db'),
@@ -383,24 +385,38 @@ describe('server/poller offline transition semantics', () => {
       cameras_total: online === null ? 0 : 1
     });
 
-    state.nvrData = makeNvr(true);
+    state.s = {
+      ...state.s,
+      nvrEnabled: true,
+      nvrTargets: [
+        {
+          host: 'https://192.168.88.34',
+          hostKey: '192.168.88.34',
+          user: 'admin',
+          pass: 'pass',
+          verifyTls: false,
+          timeoutSec: 5
+        }
+      ]
+    };
+    state.nvrResults.set('192.168.88.34', { data: makeNvr(true), lastErr: null });
     state.rebuildTopology(t1);
     const camId = state.topologyPayload.nodes.find((n) => n.type === 'camera')?.id ?? '';
     expect(camId).toBeTruthy();
 
     // Camera disappears at t2 -> recorded in offline_nodes
-    state.nvrData = makeNvr(null);
+    state.nvrResults.set('192.168.88.34', { data: makeNvr(null), lastErr: null });
     state.rebuildTopology(t2);
     expect(db.getOfflineNodes().get(camId)?.last_online_ts).toBe(t1);
     expect(db.getOfflineNodes().get(camId)?.offline_since_ts).toBe(t2);
 
     // Camera reappears at t3 with status: 'down' -> remains in offline_nodes
-    state.nvrData = makeNvr(false);
+    state.nvrResults.set('192.168.88.34', { data: makeNvr(false), lastErr: null });
     state.rebuildTopology(t3);
     expect(db.getOfflineNodes().get(camId)?.offline_since_ts).toBe(t2);
 
     // Camera comes back online at t4 -> cleared from offline_nodes
-    state.nvrData = makeNvr(true);
+    state.nvrResults.set('192.168.88.34', { data: makeNvr(true), lastErr: null });
     state.rebuildTopology(t4);
     expect(db.getOfflineNodes().has(camId)).toBe(false);
   });
@@ -590,7 +606,7 @@ describe('server/poller offline transition semantics', () => {
     const dir = mkdtempSync(join(tmpdir(), 'crit-ret0-'));
     tempDirs.push(dir);
     const dbPath = join(dir, 'metrics.db');
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       DB_PATH: dbPath,
@@ -682,7 +698,7 @@ describe('server/poller offline transition semantics', () => {
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     db.open();
     openDbs.push(db);
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),
@@ -775,7 +791,7 @@ describe('server/poller offline transition semantics', () => {
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     db.open();
     openDbs.push(db);
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),
@@ -858,7 +874,7 @@ describe('server/poller offline transition semantics', () => {
     tempDirs.push(dir);
     const db = new MetricsDB(join(dir, 'metrics.db'), 7);
     db.open();
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: join(dir, 'metrics.db'),
@@ -879,7 +895,8 @@ describe('server/poller offline transition semantics', () => {
       collectSwitchMetrics: vi.fn(),
       collectSwitchTopo: vi.fn(),
       collectLldpNeighbors: vi.fn(async () => []),
-      probeHostSnmpv3: vi.fn(async () => null)
+      probeHostSnmpv3: vi.fn(async () => null),
+      clearHwInventoryCache: vi.fn()
     } as unknown as SnmpClient;
     const poll = vi.fn().mockResolvedValueOnce({
       aps: [
@@ -939,7 +956,7 @@ describe('server/poller offline transition semantics', () => {
     const dir = mkdtempSync(join(tmpdir(), 'poller-ident-timer-'));
     tempDirs.push(dir);
     const dbPath = join(dir, 'metrics.db');
-    const settings = loadSettings({
+    const settings = loadTestSettings({
       ...TEST_AUTH_ENV,
       BRIDGE_API_KEY: 'test-api-key-super-long-and-valid-1234',
       BRIDGE_DB_PATH: dbPath,
@@ -1010,7 +1027,8 @@ describe('server/poller offline transition semantics', () => {
         fdb: []
       })),
       collectLldpNeighbors: vi.fn(async () => []),
-      probeHostSnmpv3: vi.fn(async () => null)
+      probeHostSnmpv3: vi.fn(async () => null),
+      clearHwInventoryCache: vi.fn()
     } as unknown as SnmpClient;
 
     const state = new BridgeState(settings, db, mockSnmp, {

@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { loadSettings } from '../src/server/config.ts';
 import {
   type DbNodeIdentity,
   type DbNodeOverride,
@@ -16,7 +15,7 @@ import type { TplinkClientLike } from '../src/server/pollerUtils.ts';
 import { OuiResolver } from '../src/server/portClassifier.ts';
 import type { SnmpClient } from '../src/server/snmpClient.ts';
 import { buildTopologyPayload } from '../src/server/topologyBuilder.ts';
-import { TEST_AUTH_ENV } from './helpers/testAuth.ts';
+import { TEST_AUTH_ENV, loadTestSettings } from './helpers/testAuth.ts';
 
 const PRIMARY_MAC = '08:B3:39:19:27:89';
 const SECONDARY_MAC = '08:B3:39:9C:27:89';
@@ -33,7 +32,7 @@ const tempDirs: string[] = [];
 const openDbs: MetricsDB[] = [];
 
 function createTestSettings(dbPath = ':memory:') {
-  return loadSettings({
+  return loadTestSettings({
     ...TEST_AUTH_ENV,
     SITE_NAME: 'Test',
     LAN_CIDRS: '192.168.88.0/24',
@@ -247,8 +246,7 @@ describe('linked secondary MAC ghost intruder regression', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(null, '', 7, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: createWifiFixture(nowTs),
       dhcpLeases: new Map(),
       nodeOverrides: createNodeOverrides(nowTs),
@@ -289,8 +287,7 @@ describe('linked secondary MAC ghost intruder regression', () => {
       lldpById: new Map(),
       lastParents: new Map(),
       oui: new OuiResolver(null, '', 7, 1, false),
-      nvrData: null,
-      nvrLastErr: null,
+      nvrResults: new Map(),
       wifiData: { aps: [], clients: [], stale: false },
       dhcpLeases: new Map(),
       nodeOverrides: createNodeOverrides(nowTs),
